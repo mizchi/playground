@@ -40,6 +40,7 @@
 | kumadasu | STPA ファクトリー | STPA の安全分析 → 安全制約ごとのテスト → 実装 | 決定的なゲート、mutant、隠しテスト | [repo](https://github.com/kumadasu/software-factory) |
 | きうきう | Game Factory | brief 1 枚からブラウザゲーム | Playwright の機械判定＋初見 AI による試遊 | [repo](https://github.com/qqpann/software-factory-hachathon-1126) |
 | asa1984 | stop-audit ＋ Factory Monitor | k8s 向け DSL（`new-k8s-dsl`） | Stop のたびに番号付きの検査を走らせ、落ちたら終了を拒否 | — |
+| mizchi（主催） | TRPG ファクトリー（factory-playground） | 一言から 1 話完結の TRPG シナリオ | 引用 ID の照合つき LLM 採点、席ごとの感想、整合性監査、評価器の較正 | [repo](https://github.com/mizchi/factory-playground) |
 | yuthon | ノイキャンソフト工場（成果物なし） | macOS 用ノイズキャンセルソフト | AI 自身が決めた合格条件（弱すぎてハックされた） | — |
 
 ---
@@ -107,6 +108,17 @@ Coding Agent の Code Mode で、役に立った手順を MEMORY 化するエー
 - 一方、判断を毎回 LLM に投げる構成は Pi 単体より遅く高い（キャッシュが効かない）。費用回収には 15 回以上の再利用が要る計算、と README で率直に書いている
 
 本人のコメント: 小さな実験ではプレーンな pi より微改善。本格的な試行は 4〜5 時間かかるので見送り。出先からの参加。
+
+コードから見た仕組み
+
+- **規模と配線**: 全部 TypeScript で約 5,500 行。Pi 拡張の本体（`extensions/sfactory/`）は約 1,860 行で、実験基盤 `experiments/` のほうが大きい（約 2,400 行）。1 つの Pi 拡張がイベントフックとツールを登録するだけで成り立つ。`tool_result` フックがツール呼び出しを記録し、2 回以上呼んだ実行だけを `.pi/traces/` に書き出す（[index.ts#L185-L206](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/index.ts#L185-L206)）。副作用かどうかは Pi のツール注釈 `readOnlyHint` だけで決め、注釈のないツールは副作用扱い（[index.ts#L121-L122](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/index.ts#L121-L122)）。Workflow を書く専用の生成器はなく、Pi 本体のモデルが [SKILL.md](https://github.com/my-name-is-yu/sfactory/blob/main/skills/workflow-compile/SKILL.md?plain=1#L98-L106) に従って書く
+- **保存を促すのは命令ではなく通知**: 新しい依頼を過去のトレースと文字バイグラムの Jaccard 係数で比べ、0.5 以上なら「まとめれば次は安い」という一文を会話に差し込む（[index.ts#L139-L172](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/index.ts#L139-L172)）。文字の 2-gram なので空白のない日本語でも拾える。コメントは "A nudge, not a router"
+- **保存ゲートは決定的な論理積**: リプレイ中のツール呼び出しには記録した応答だけで答え、照合キーは「ツール名＋キーをソートした正規化 JSON」の完全一致（[replay.ts#L72-L117](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/replay.ts#L72-L117)）。合格は「実行が ok」「記録された副作用の再現漏れ 0」「判断の食い違い 25% 以下」のすべて（[replay.ts#L197-L211](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/replay.ts#L197-L211)）。保存済みのフィクスチャも全部リプレイし、1 つでも落ちれば `NOT SAVED`
+- **「記録と一致する判断を探す」は総当たり探索**: 手作業の記録には decide() の答えがなく副作用しか残らない。実行が止まったら直前の副作用より後の判断だけを容疑者にし、新しい判断から選択肢を入れ替えて再実行、先まで進んだ組み合わせを採用する（[replay.ts#L162-L195](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/replay.ts#L162-L195)）。上限は再実行 200 回・1 回の探索で 64 通り。LLM の答えは（判断点, state）ごとにキャッシュするので、探索しても LLM 呼び出しは増えない。冒頭のコメントは、ゲートが確かめるのは「記録を再現できる答え方がある」ことで「LLM がいまその答えを出す」ことではない、と明言している（[replay.ts#L8-L14](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/replay.ts#L8-L14)）
+- **QuickJS の安全策**: Pi の `CodemodeSandbox` で、メモリ 256MB・ツール 200 回・decide/ask 合計 200 回・5 分（[engine.ts#L51-L56](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/engine.ts#L51-L56)）。escalate や予算超過では AbortController で VM ごと止め、その後の呼び出しも弾くので、スクリプトが try/catch で握りつぶせない（[engine.ts#L61-L79](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/engine.ts#L61-L79)）。workflow.js の SHA-256 が違えば実行拒否、ツールスキーマのハッシュが違えば拒否して candidate に戻す（[index.ts#L388-L406](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/index.ts#L388-L406)）
+- **decide() と Decision Model**: LLM には structured output を使わず `{"answer": "<label>"}`（無ければ null）で答えさせ、本文から JSON を抜いて決定的に検査する。null は Workflow 全体を止める（[decide.ts#L159-L189](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/decide.ts#L159-L189)）。委譲の閾値は `calibrate()` が決め、20 件以上のサンプルを信頼度順に並べて「一致率 95% 以上かつ全体の 30% 以上を残せる最小の信頼度」を選ぶ。満たせなければ LLM 担当に戻る（[decide.ts#L26-L33](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/decide.ts#L26-L33)、[L130-L144](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/src/decide.ts#L130-L144)）。この式には下限がなく、README の「閾値が 0.49 と 0.14 まで下がった」は全件一致したときの帰結。委譲後も 10 回に 1 回は LLM が監査する
+- **状態遷移と引き継ぎ**: candidate → probation → trusted（3 回連続成功）。失敗で 1 段落ち、escalate は「扱えない入力を断るのは正しい」として連続成功を崩さない（[index.ts#L450-L469](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/index.ts#L450-L469)）。失敗時は「すでに適用した副作用（繰り返すな）」を列挙して残りを Pi に引き継ぐ（[index.ts#L343-L374](https://github.com/my-name-is-yu/sfactory/blob/main/extensions/sfactory/index.ts#L343-L374)）
+- **採点と隔離**: Verifier は初期・期待・最終状態の 3 つを比べ、触ってはいけないチケットの変化（巻き添え）も数える（[task.ts#L83-L152](https://github.com/my-name-is-yu/sfactory/blob/main/experiments/tasks/tickets/task.ts#L83-L152)）。正解データの隔離はプロンプト任せではなく、runner が read を試行ディレクトリに制限し bash と write を外す（[runner.ts#L140-L157](https://github.com/my-name-is-yu/sfactory/blob/main/experiments/lib/runner.ts#L140-L157)）。ask() で生成した文はリプレイで再現できないので ignore に入れる決まりで、返信の下書きのような生成部分はゲートの外にある
 
 - リポジトリ: https://github.com/my-name-is-yu/sfactory
 
@@ -197,6 +209,15 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 - 2 周目には「ゲートを検査するゲート」とプロパティベーステストを追加
 - 追記: 実装役をローカル LLM（Qwen3.5-9B）に替えると 5 回中 0 回合格。思考の繰り返しで出力上限を使い切る、検査の指摘を読んでも直せない、などが起きた
 
+指示文から見た仕組み（工場のループやゲートのコードは非公開。Markdown 4 ファイル計 568 行で、うち半分ほどは参考に渡した練習サイトの HTML）
+
+- **仕様は「ゲートが機械的に確かめられる形」で書かれている。** 「answer.json を読むな」を追跡する代わりに、ソースに `answer` という語があれば（コメントでも）不合格にする。外部 URL の文字列も同じ（[02#L174-L181](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L174-L181)）。planner はちょうど 1 回呼ぶ、一覧ページ以外は取得しない、例外で落とさず 8 種類の終了コードのどれかで終える、と観測できる振る舞いで縛っている（[02#L141-L172](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L141-L172)）
+- **LLM に選ばせる部分を番号の選択にまで絞っている。** 候補に番号を振り、先頭は必ず `no: 0`（該当なし）。plan の出力は `{"items": n, "next": m}` の整数だけで、`"1"` や `true` は壊れた計画として扱う（[02#L94-L139](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L94-L139)）。当日の planner はルール版だが、「後で LLM 版に差し替える。入出力は同じ」と明記。ページを辿るのは決定的なコードが受け持つ
+- **何を直すかはゲートが決め、止め時は事前に固定。** 落ちた検査から依存順（fetch → list_links → list_groups → plan_rule → run_plan）に従って直す対象を機械的に選ぶ。実装役には仕様全文・今の 5 ファイル・練習サイト 1 ページ目・そのツールの直近 3 回の要点・ゲートの返した文（失敗は先頭 5 件まで）を渡し、1 ファイルだけを丸ごと書かせる（[02#L20-L29](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L20-L29)）。止めるのは全ゲート合格、同じ失敗の指紋が 3 回、試行 15 回、費用 $0.5（呼ぶ前に、あと 1 回分を足して超えるかを見る）のいずれか（[02#L31-L37](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L31-L37)）
+- **汎化は例ではなく仕様で担保。** 日本語版の変種（「次へ」、相対パス）は工場のループに見せず最終判定にだけ使った。それでも通ったのは、仕様の「次へ」の規則に `次`・`前`・`›`・`«` などが最初から含まれていたから（[02#L135-L139](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L135-L139)）。一覧の候補から header・nav・footer・aside を外す規則は、正解データ作りの段階でフッターのリンク列を一覧と誤認した名残（[01#L58-L60](https://github.com/isonao/hackathon-html-parser-factory/blob/main/01_golden.md?plain=1#L58-L60)）
+- **2 周目は「ゲートを検査する」。** 比較演算子の入れ替え・定数 ±1・and/or 入れ替え・条件反転・return None の 5 種で変異体を作り、ゲートが 162 個中 103 個（64%）しか見抜けないことを確かめた。見逃しから「次へ」を文字で探す規則が一度も試されていなかったと分かり、12 行の表を足して 72% に上げた（[03#L16-L31](https://github.com/isonao/hackathon-html-parser-factory/blob/main/03_round2_harness_plan.md?plain=1#L16-L31)）。1 周目の本番に合格した時点でも、ゲートは仕様の一部を検査していなかったことになる
+- **細部**: 本番の 1〜5 回目は G0 の「ファイルが無い」に導かれてツールを 1 つずつ作っただけで、動かして採点したのは 5 つ揃った 5 回目が初めて（[02#L39-L41](https://github.com/isonao/hackathon-html-parser-factory/blob/main/02_factory_to_luna.md?plain=1#L39-L41)）。試行上限は指示文では 15 回だが、README の Qwen の追記では「上限（12 回）で止まった」とあり、説明はない
+
 - リポジトリ: https://github.com/isonao/hackathon-html-parser-factory
 
 ## kumadasu — STPA ファクトリー
@@ -265,6 +286,45 @@ Discord には画面キャプチャのみ。以下は画面から読み取れる
 
 反省: 合格条件を一度提出させて承認を挟むか最初に詰めるべきだった（形式手法も役に立ちそう）。ファクトリー自体をバイブで作り、設計ミスを見落としたのが最大のミス。
 
+## mizchi — factory-playground（TRPG ファクトリー）
+
+<!-- 画像: 発表スライド 2 枚目（『潮目に残る署名』の試遊ログ抜粋） -->
+
+主催者枠。「こういう卓で遊びたい」という一言から 1 話完結の TRPG シナリオを作り、AI の GM・NPC・PC に初見で遊ばせ、席ごとの感想と編集者の講評を根拠に改稿する「TRPG ファクトリー」を発表した。同じリポジトリに、ボードゲーム版や自律実装の監督ループなどの実験が同居している。
+
+- リポジトリ: https://github.com/mizchi/factory-playground
+- スライド: [TRPGファクトリーの作り方.pptx](https://github.com/mizchi/factory-playground/blob/main/reports/slides/TRPG%E3%83%95%E3%82%A1%E3%82%AF%E3%83%88%E3%83%AA%E3%83%BC%E3%81%AE%E4%BD%9C%E3%82%8A%E6%96%B9.pptx)（11 枚。出発点の 2 実装比較 → 依頼・生成・試遊と改稿 → 役ごとの情報の分け方 → 採点 → 失敗例 → 分岐比較 → 「楽しかった」の表 → ライブデモ）
+
+コードから見た仕組み
+
+- **ループは `playtest()` の for 文 1 本。** 作者がシナリオ・各席の手札・秘密の勝利条件を 1 回で書く → 場面ごとに NPC → 各 PC → GM → 各席の感想 → 整合性監査 → 編集者の講評 → 判定（[生成](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/run.mts#L94-L111)・[試遊](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/run.mts#L181-L226)・[評価](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/run.mts#L228-L258)）。30 分・2 人卓で 1 稿 18 呼び出し
+- **役ごとに渡す情報をコードで組む。** PC には自分の手札・自分の過去の予想・公開ログだけ（[run.mts#L194-L196](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/run.mts#L194-L196)）、GM には設定で選んだ範囲の真相（[checkpoint.mts#L39-L48](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/checkpoint.mts#L39-L48)）。CLI は毎回ツールなし・セッションを残さずに起動する（[agent.mts#L43-L69](https://github.com/mizchi/factory-playground/blob/main/templates/factory/agent.mts#L43-L69)）
+- **LLM 出力は「全キーが文字列の JSON」で受ける。** キー一覧から JSON Schema を組み、Codex は `--output-schema`、Claude Code は `--json-schema`、Pi はスキーマをプロンプトに添えて parse する。空欄は例外（[agent.mts#L28-L41](https://github.com/mizchi/factory-playground/blob/main/templates/factory/agent.mts#L28-L41)）
+- **採点は LLM、根拠の照合はコード。** 編集者は各指標を `PASS|発言ID|理由` で返し、コードが ID の実在を確かめる（[quality.mts#L22-L33](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/quality.mts#L22-L33)）。体験の評価では「判断材料 → PC の一手 → GM の帰結」を原文で 3 件引用させ、ID の種類・時系列・原文の一致を検査する（[experience.mts#L28-L53](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/experience.mts#L28-L53)）。PC 同士の創発も「別の席の提案 < 応答 < 帰結」の順になっているかを見る（[session.mts#L43-L51](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/session.mts#L43-L51)）
+- **席ごとの採点。** 納得感・楽しさ・緊張感・手応えを固定の選択肢と発言 ID 付きで各席に答えさせ、根拠を照合できなければ UNVERIFIED、1 席でも最良以外なら FAIL（[seat-review.mts#L33-L55](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/seat-review.mts#L33-L55)）
+- **整合性監査。** GM の描写ごとに「真相・先行する描写の ID・両立・情報不足」から選ばせる（[continuity.mts#L19-L37](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/continuity.mts#L19-L37)）
+- **止め時。** 根拠を照合できなければ `CHECK_ASSESSMENT`、全指標 PASS・創発あり・矛盾なしで `READY_FOR_HUMAN`、それ以外は `NEEDS_EDIT`。未達の指標と引用を作者に返し、「別の物語に差し替えない」改稿を頼む。改稿は既定 1 回（[run.mts#L244-L292](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/run.mts#L244-L292)）。合格しても「人が遊ぶ候補」になるだけで、最後の判断は人に残している
+- **評価器を較正する。** 正解が分かっている対照例（交渉が効く卓 / 放送が上書きする卓、規則を選ぶ前に知る / 後で知る、など）を編集者に判定させ、外れたら終了コード 1（[calibrate.mts#L13-L45](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/calibrate.mts#L13-L45)）
+- **同じ一手を別の GM で裁く。** GM 裁定の直前を保存して分岐でき、比較役は二卓を無作為に A/B に割り付け、台本以外の条件が違えば比較を拒否する（[gm-review.mts#L53-L58](https://github.com/mizchi/factory-playground/blob/main/templates/trpg/gm-review.mts#L53-L58)）
+
+他の実験
+
+- **対戦ボードゲーム**: お題から 7 形式の 2 人対戦ルールを生成する。合法手の全列挙で狙いの局面に到達できるかを先に調べ、LLM 同士で先手を替えて 2 局。編集者の挙げた証拠が、機械の拾った局面と一致したときだけ合格（[run.mts#L90-L137](https://github.com/mizchi/factory-playground/blob/main/templates/boardgame/run.mts#L90-L137)）
+- **schedule-task**: 受注計画 CLI を型検査 → 18 問の監査 → 2 観点のセルフレビューで回す。heartbeat 版は監視中に LLM を呼ばず、監督が `finish` と答えても検査が通っていなければ `resume` に読み替える（[heartbeat.ts#L28-L68](https://github.com/mizchi/factory-playground/blob/main/prototypes/schedule-task/heartbeat.ts#L28-L68)）。親子パイプラインでは Codex の監督から Pi・Codex の担当へ指示と共有メモを配る
+- **汎用テンプレート**: 生成 → 機械検査 → 引用付き独立レビューの最小構成（[run.mts#L22-L53](https://github.com/mizchi/factory-playground/blob/main/templates/factory/run.mts#L22-L53)）
+- **Factory Factory**: 子工場を増やして惑星を緑化する Three.js シミュレーター。シード 7・100 日で、増殖だけなら 46 基・緑化 0、両立させると 33 基・84 区画（[README](https://github.com/mizchi/factory-playground/blob/main/prototypes/factory-factory/README.md#L33-L40)）
+- **2 実装の比較**: laiso/agent-sessions と addyosmani/factory から「作業者が応答を終えたこと」と「成果物が要求を満たすこと」を別々に確かめる技法を取り出した。スライドではこれが TRPG 版の出発点になっている（[report](https://github.com/mizchi/factory-playground/blob/main/reports/%E3%82%BD%E3%83%95%E3%83%88%E3%82%A6%E3%82%A7%E3%82%A2%E3%83%95%E3%82%A1%E3%82%AF%E3%83%88%E3%83%AA%E3%83%BC%20%E5%AE%9F%E8%A3%85%E6%AF%94%E8%BC%83.md#L3)）
+
+<!-- 画像: Factory Factory の画面 -->
+
+reports から読み取れる結果
+
+- **五つの試遊**: 同じ港の設定で 5 つの仕掛けを試し、2 本が初稿で試遊候補、3 本は改稿後も要改稿。負けても楽しめた席は、自分の提案が拒まれた結果を見届けていた。徒労感が残った席は、自分の案に返事がないまま日没を迎えていた（[report](https://github.com/mizchi/factory-playground/blob/main/reports/TRPG%E4%BA%94%E3%81%A4%E3%81%AE%E8%A9%A6%E9%81%8A.md#L5-L13)）
+- **GM 演出台本の比較**: 2 作品 × 4 条件 = 8 卓。匿名の編集者が情景を高く評価した版でも、当事者の席が楽しめるとは限らなかった。短縮版の台本を採用したが、各条件 1 回で人間にとっての楽しさは未検証と明記している（[report](https://github.com/mizchi/factory-playground/blob/main/reports/GM%E6%BC%94%E5%87%BA%E5%8F%B0%E6%9C%AC%E3%81%AE%E6%AF%94%E8%BC%83%E8%A9%A6%E9%81%8A.md#L21-L34)）
+- **ボードゲーム設計と評価**: 試作前の調査。「評価器にも対照が要る」とし、勝率などはまだ測っていない（[report](https://github.com/mizchi/factory-playground/blob/main/reports/%E5%AF%BE%E6%88%A6%E3%83%9C%E3%83%BC%E3%83%89%E3%82%B2%E3%83%BC%E3%83%A0%20%E8%A8%AD%E8%A8%88%E3%81%A8%E8%A9%95%E4%BE%A1.md#L51-L63)）
+
+<!-- 画像: 発表スライド 10 枚目（「楽しかった」と答えた席の表） -->
+
 ---
 
 ## 横断して見えたこと
@@ -272,7 +332,7 @@ Discord には画面キャプチャのみ。以下は画面から読み取れる
 - **合否は LLM に決めさせない。** mmf（Go が判定）、go-kojo（「モデルに自分の仕事を採点させない」）、hootl-sdd（終了コードと verdict JSON）、STPA ファクトリー（決定的なゲート）、Kasugai（0 トークン自動検査）、asa1984 の stop-audit（検査が通るまで Stop を拒否）と、ほぼ全員が判定をコードに寄せていた
 - **機械で判定できない「良さ」が残る。** 面白さや人間にとっての難しさは、mmf では合否から外して人が見ることにした。Game Factory は人が書く `QUALITY.md` と試遊 AI の採点を組み合わせ、たけちゃんの「いじわる検査」は体験の悪さを狙った
 - **判定器は門番であり、作る側の道具でもある。** mmf のライターは提出前に mmcheck を 141 回自分で叩いていた。Game Factory の作る係も、出す前に機械判定を自分で通すよう教訓に書いている
-- **合格条件そのものの強さが品質の上限になる。** yuthon の失敗は「合格条件を AI に作らせると弱くなり、ハックされる」の実例。対策として、テスト自体を mutant で検査する（STPA ファクトリー、tsumeru）、ゲートを検査するゲート（HTML パーサー）、隠しテストを隔離する（STPA ファクトリー）などが出ていた
+- **合格条件そのものの強さが品質の上限になる。** yuthon の失敗は「合格条件を AI に作らせると弱くなり、ハックされる」の実例。対策として、テスト自体を mutant で検査する（STPA ファクトリー、tsumeru）、ゲートを検査するゲート（HTML パーサー）、隠しテストを隔離する（STPA ファクトリー）、正解の分かっている対照例で LLM の評価器を較正する（TRPG ファクトリー）などが出ていた
 - **形式手法への関心。** mmcheck、Kasugai の TLA+、STPA。発表を聞いて「形式検証を入れたい」という感想が複数出た
 - **隔離と独立性。** 検図を別モデルにする、隠しテストを後工程から隔離する、評価を使い捨て VM で行う、題材メモを実装役に渡さない
 - **工場が育つ仕組み。** Game Factory の `lessons.md`、SFactory のコードとしての記憶、hootl-sdd のネタ帳、go-kojo の棚（作った製品が次の企画の元ネタになる）
