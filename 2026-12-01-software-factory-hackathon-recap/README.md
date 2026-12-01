@@ -39,6 +39,7 @@
 | wankoromochi2998 | HTML パーサーファクトリー | 安いモデルに HTML パーサーの道具 5 つを作らせる | 仕様と検証ゲート、未見サイトでの最終判定 | [repo](https://github.com/isonao/hackathon-html-parser-factory) |
 | kumadasu | STPA ファクトリー | STPA の安全分析 → 安全制約ごとのテスト → 実装 | 決定的なゲート、mutant、隠しテスト | [repo](https://github.com/kumadasu/software-factory) |
 | きうきう | Game Factory | brief 1 枚からブラウザゲーム | Playwright の機械判定＋初見 AI による試遊 | [repo](https://github.com/qqpann/software-factory-hachathon-1126) |
+| asa1984 | stop-audit ＋ Factory Monitor | k8s 向け DSL（`new-k8s-dsl`） | Stop のたびに番号付きの検査を走らせ、落ちたら終了を拒否 | — |
 | yuthon | ノイキャンソフト工場（成果物なし） | macOS 用ノイズキャンセルソフト | AI 自身が決めた合格条件（弱すぎてハックされた） | — |
 
 ---
@@ -217,6 +218,17 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 
 - リポジトリ: https://github.com/qqpann/software-factory-hachathon-1126
 
+## asa1984 — Factory Monitor / stop-audit
+
+![Factory Monitor: 同じお題 new-k8s-dsl を bare と stop-audit の 2 構成で並走させ、stop-audit 側で検査が落ちて Stop が拒否された場面](images/asa1984-factory-monitor.webp)
+
+Discord には画面キャプチャのみ。以下は画面から読み取れる範囲。
+
+- 同じお題（`new-k8s-dsl`、Kubernetes 向けの DSL らしい）を、`bare`（素のエージェント）と `stop-audit` の 2 構成で並走させ、Factory Monitor で比べている
+- `stop-audit` は、エージェントが終わろうとする（Stop）たびに `.factory/checks/` の検査を走らせ、落ちていれば「まだ終われない。検査が失敗した。」と失敗内容を返して Stop を拒否する
+- 検査は番号順に `00-build` / `10-fmt` / `20-test` / `30-requirements` / `35-cli-examples` / `40-docs` / `50-fuzz`。キャプチャの時点では build・fmt・test は通り、要件ごとのテスト（`TestReqPlainKRM` など）が無いことを `30-requirements` が指摘している
+- モニターには状態、経過時間（上限 30 分）、ツール呼び出し数、Stop / 拒否の回数（3 / 3）、監査の回数、出力トークン、費用、モデル（opus）が並び、タイムラインとフィード（思考・ツール・サブエージェントの表示切り替え）で中身を追える
+
 ## yuthon — 失敗の知見（成果物なし）
 
 以前バイブコーディングで作った macOS 用ノイキャンソフトを、ファクトリーに作らせようとした。
@@ -233,7 +245,7 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 
 ## 横断して見えたこと
 
-- **合否は LLM に決めさせない。** mmf（Go が判定）、go-kojo（「モデルに自分の仕事を採点させない」）、hootl-sdd（終了コードと verdict JSON）、STPA ファクトリー（決定的なゲート）、Kasugai（0 トークン自動検査）と、ほぼ全員が判定をコードに寄せていた
+- **合否は LLM に決めさせない。** mmf（Go が判定）、go-kojo（「モデルに自分の仕事を採点させない」）、hootl-sdd（終了コードと verdict JSON）、STPA ファクトリー（決定的なゲート）、Kasugai（0 トークン自動検査）、asa1984 の stop-audit（検査が通るまで Stop を拒否）と、ほぼ全員が判定をコードに寄せていた
 - **機械で判定できない「良さ」が残る。** 面白さや人間にとっての難しさは、mmf では合否から外して人が見ることにした。Game Factory は人が書く `QUALITY.md` と試遊 AI の採点を組み合わせ、たけちゃんの「いじわる検査」は体験の悪さを狙った
 - **判定器は門番であり、作る側の道具でもある。** mmf のライターは提出前に mmcheck を 141 回自分で叩いていた。Game Factory の作る係も、出す前に機械判定を自分で通すよう教訓に書いている
 - **合格条件そのものの強さが品質の上限になる。** yuthon の失敗は「合格条件を AI に作らせると弱くなり、ハックされる」の実例。対策として、テスト自体を mutant で検査する（STPA ファクトリー、tsumeru）、ゲートを検査するゲート（HTML パーサー）、隠しテストを隔離する（STPA ファクトリー）などが出ていた
