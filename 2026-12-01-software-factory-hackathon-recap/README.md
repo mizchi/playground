@@ -161,10 +161,22 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 既存の TypeScript アプリを、計測できる性能目標まで詰めるファクトリー。名前は TS ＋「詰める」。
 
 - 合格している最良版をプロファイル → 新しいスナップショットで改善を 1 つ試す → 必須チェックと繰り返しベンチで裏付けられたら昇格、を積み上げる
-- 計測ノイズを自己比較で見積もり、候補と基準を交互に測って中央値で判定。最後は別の VM で元のコミットと直接比べ直す
+- 計測ノイズを自己比較で見積もり、候補と基準を交互に測って中央値で判定。親との比較を通った候補は、そのたびに別の評価環境で元のコミットと比べ直す
 - 候補コードはネットワークなし・読み取り専用の使い捨てコンテナ／Colima VM で評価
 - プロパティベーステストを生成し、mutant を検出できるかで質を確かめてから使う。差分ファジングも設定可能
 - 目標到達後も領域を巡回して探索し、検証済みの版だけ staging に公開（失敗時はロールバック）
+
+コードから見た仕組み
+
+- **規模**: 本体は TypeScript で `src/` 13 ファイル・約 1,380 行、ランタイム依存は zod だけ。git・tar・docker・colima は child_process から呼ぶ。ダッシュボード（`web/`）のほうが本体より大きい。テストは Codex を呼ばず、決定的な偽 proposer で「棄却された仮説が次の依頼に渡るか」「挙動の同じ mutant を検出成功に数えないか」を確かめる（[propose.mjs#L8-L56](https://github.com/staticWagomU/tsumeru/blob/main/test/fixtures/propose.mjs#L8-L56)）
+- **メインループ**: `cli.ts` の `run()` の for 文で、1 反復＝proposer 呼び出し 1 回＝候補 1 つ（[cli.ts#L151-L285](https://github.com/staticWagomU/tsumeru/blob/main/src/cli.ts#L151-L285)）。対象リポジトリを `git clone --local` し、起点を `git archive` の tar にして、提案と評価のたびに新しいディレクトリへ展開する。元のチェックアウトには触らない。仮説なしや重複も 1 回に数えるので、`maxCandidates` は実質モデル呼び出し回数の上限
+- **Codex の起動**: `codex --ask-for-approval never exec --ignore-user-config --ignore-rules --ephemeral --sandbox read-only --output-schema <schema> ...`。スキーマは zod から生成し、返ってきた最後のメッセージを zod で parse し直す二重チェック。環境変数はホワイトリスト（[author.ts#L8-L34](https://github.com/staticWagomU/tsumeru/blob/main/src/author.ts#L8-L34)）。提案はファイル全文の置換（最大 20 ファイル）で、テスト・fixture・設定・型定義のパスはスキーマの段階で弾く（[config.ts#L8-L14](https://github.com/staticWagomU/tsumeru/blob/main/src/config.ts#L8-L14)）
+- **判定**: `paired()` は偶数回目を基準→候補、奇数回目を候補→基準の順で測り、ペアごとの改善率の中央値を取る。ノイズは起点を起点自身と比べたときの改善率の絶対値の「最大値」。採用の閾値は `max(ノイズ, minImprovementPercent)` で、標準偏差や検定は使わない保守的な作り（[evaluate.ts#L99-L122](https://github.com/staticWagomU/tsumeru/blob/main/src/evaluate.ts#L99-L122)、[cli.ts#L212-L221](https://github.com/staticWagomU/tsumeru/blob/main/src/cli.ts#L212-L221)）。ノイズは最初に 1 回測ったきりで、best が更新されても測り直さない
+- **昇格は 2 段**: 親との比較を通った候補は、そのたびに `vms.withFinal()` で別の評価環境を立て、checks をやり直して元の起点と比べ直す。新しい VM になるのは Colima runner のときだけで、local / docker では同じ環境で別プロセスが動く（[vm.ts#L41-L65](https://github.com/staticWagomU/tsumeru/blob/main/src/vm.ts#L41-L65)）。昇格すると全領域の失敗回数をリセットして巡回し直す（[search.ts#L9-L43](https://github.com/staticWagomU/tsumeru/blob/main/src/search.ts#L9-L43)）
+- **「候補が悪い」と「評価が成立しない」を分ける**: checks の失敗は棄却、タイムアウト・出力 2MB 超・Docker 起動失敗・計測 JSON の不正は評価エラー。同じ親・同じ領域で評価エラーが 2 回たまると、その領域は探索完了に数えず、run は search-incomplete で終わって公開されない。子プロセスはプロセスグループごと SIGKILL で止める（[process.ts#L25-L67](https://github.com/staticWagomU/tsumeru/blob/main/src/process.ts#L25-L67)）。設定ファイルや出力先が対象リポジトリの中にあると起動を拒否し、評価条件を候補に触らせない
+- **プロパティテストを自前で生成**: fast-check などは使わず、LLM には `properties[{name, body}]` と `mutants[{find, replace, ...}]` を返させ、body をシード固定の線形合同法を供給するラッパーに埋め込む。各ケースで乱数と assert を 1 回以上使ったかも確かめる。mutant は find がちょうど 1 回現れるときだけ適用し、「割り当てた property が落ちた」ときだけ killed と数える。1 つでも生き残れば insufficient-verification で止まる（[properties.ts#L31-L147](https://github.com/staticWagomU/tsumeru/blob/main/src/properties.ts#L31-L147)）
+- **公開は write-ahead ジャーナル**: アダプタに要求を流す前に子プロセスの PID を `release.json` に書き、`recover` は本体とアダプタの PID が両方終わっていることを確かめてから staging を照合する。deploy / rollback には常に `expected` を付けて compare-and-swap を求める（[release.ts#L64-L177](https://github.com/staticWagomU/tsumeru/blob/main/src/release.ts#L64-L177)）
+- **README・設計書との差**: 「直近 5 件の試行を渡す」のは `--stop-at-target` のときだけで、既定の探索モードでは同じ領域・同じ親の試行を件数制限なしで渡す（[cli.ts#L171](https://github.com/staticWagomU/tsumeru/blob/main/src/cli.ts#L171)）。設計書にある OSS 計測ツールの自動選択、中断からの再開、障害時の再試行は未実装
 
 - リポジトリ: https://github.com/staticWagomU/tsumeru
 
@@ -233,6 +245,17 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 - 結果: エレベーターやナビのようなよくある題材では STPA なしでもほぼ差がない。3×3×3 の立方体エレベーターでは、STPA なしの実装が「故障したかごが行き先をふさぐと扉を閉めたまま待ち続ける」欠陥を出し、STPA ありはこれを UCA として拾って防いだ。この欠陥を捕まえたのは SC のテストと 2 実装のランダム入力比較で、勘で書いた隠しテストは見逃した
 
 本人のコメント: 形式手法を始めてみる。まずは今回の題材で。
+
+コードから見た仕組み
+
+- **規模**: TypeScript で `factory/` の非テストコードは約 660 行、プロンプトは 100 行弱、ランタイム依存なし。自己テストは偽エージェント（fixture をコピーするだけ）で差し戻しや停止を検証する（[orchestrator.test.ts#L12-L32](https://github.com/kumadasu/software-factory/blob/main/factory/orchestrator.test.ts#L12-L32)）
+- **メインループ**: `runFactory()` の内部関数 `stage()` が「工程 1 回分」で、作業ディレクトリを作り直す → その工程の入力だけをコピー → `claude -p` → 成果物を `art/` に拾う → ゲート、を最大 3 回。ゲートが返したエラー文を次の試行のプロンプト末尾に「前回の試行で見つかった問題」として足す（[orchestrator.ts#L51-L112](https://github.com/kumadasu/software-factory/blob/main/factory/orchestrator.ts#L51-L112)）。隠しテストによる差し戻しは 2 回まで。最悪で `claude -p` 30 回
+- **claude -p の起動**: `--permission-mode acceptEdits`、ツールは Read / Write / Edit / Glob / Grep と `Bash(npx vitest:*)`・`Bash(npx tsc:*)` だけ。エージェントは自分でテストと型検査を回して直せる。隠しテストは `--settings` の deny で `private/` を読めなくして隔離する。`terminal_reason === "api_error"` なら利用上限などとみなし、試行が残っていても即停止（[agent.ts#L18-L56](https://github.com/kumadasu/software-factory/blob/main/factory/lib/agent.ts#L18-L56)）。上限に達した後も 3 回試行して失敗した経験から足したもの
+- **LLM 出力は「決まった名前のファイル」で受ける**: 応答本文は読まず、`analysis.json`・`SC-n.test.ts`・`mutant.SC-n.ts`・`impl.ts` だけを正規表現で拾う。実装は `initialState()` と `step(state, event)` の純粋関数に固定し、テストは 14 行の固定 harness 経由でしか呼ばない。この固定があるから、mutant・実装・隠しテストを同じ場所で差し替えられる（[harness.ts#L1-L14](https://github.com/kumadasu/software-factory/blob/main/factory/runtime/harness.ts#L1-L14)）
+- **G1（STPA の形式検査）**: 参照先の実在、制御アクション × 4 分類の全セルが UCA か理由つきの対象外で埋まること、全 UCA が SC で覆われること、SC が interface の output を必ず参照することなどを手書きで検査する（[g1.ts#L16-L84](https://github.com/kumadasu/software-factory/blob/main/factory/gates/g1.ts#L16-L84)）。UCA や SC の文面の妥当性は見ず、表の穴埋めと参照の整合を機械的に保証するゲート
+- **G2 / G3**: G2 は SC ごとに mutant を `impl.ts` として置いて Vitest を走らせ、テストが「落ちる」ことを要求する。結果ファイルがない・テスト 0 件・assertion 0 件の失敗は crashed として「落ちた」と区別する（[run-gates.ts#L43-L89](https://github.com/kumadasu/software-factory/blob/main/factory/gates/run-gates.ts#L43-L89)）。ただし「1 か所だけ変える」はゲートで確かめておらず、まるごと書き直した mutant が通ったと practice-log にある。工程 3 には題材メモを渡さず、拾うのも `impl.ts` だけなので、テストを書き換えても効かない
+- **差し戻しで渡すのはテストの title だけ**: テストコードも失敗メッセージも渡さず、「満たされなかった期待:『…』」として工程 1 に入れる。そのため工程 0 では「タイトルは不具合の症状ではなく、正しい振る舞いの側を日本語 1 文で書く」と指示している（[holdout.md#L21-L23](https://github.com/kumadasu/software-factory/blob/main/factory/prompts/holdout.md#L21-L23)）。当初は「次の症状が観察された」と渡して意味が反転し、3 周とも同じ症状で落ちたため改めた（[practice-log.md#L49-L58](https://github.com/kumadasu/software-factory/blob/main/docs/practice-log.md#L49-L58)）
+- **気になる点**: G3 は隠しテストを `scratch/g3-holdout/` にコピーして実行し、そのコピーを消さない。差し戻し後の工程の実行中もこのコピーは deny の対象外に残る（[run-gates.ts#L83-L88](https://github.com/kumadasu/software-factory/blob/main/factory/gates/run-gates.ts#L83-L88)）。実際に読まれたかは確認できない。最後の `final.test.ts` が落ちても `result` は passed のままで、`finalPassed` に記録されるだけ。README の「2 つの実装をランダムな入力列で突き合わせる比較」のスクリプトはリポジトリに含まれていない
 
 - リポジトリ: https://github.com/kumadasu/software-factory
 - スライド: [docs/stpa-factory-slides.pdf](https://github.com/kumadasu/software-factory/blob/main/docs/stpa-factory-slides.pdf)
