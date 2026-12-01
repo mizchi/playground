@@ -1,0 +1,44 @@
+{
+  "category": "fern",
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "timeline": {
+      "passed": true,
+      "checked_frames": 33,
+      "fps": 24.0
+    },
+    "paired_leaflets": {
+      "passed": true,
+      "pairs": 16,
+      "consistent_left_right": true
+    },
+    "blade_taper": {
+      "passed": true,
+      "ratio": 0.17724760357771838
+    },
+    "frond_height": {
+      "passed": true,
+      "height_m": 0.5699999928475563
+    },
+    "tip_sways": {
+      "passed": true,
+      "motion_m": 0.06268174168571274
+    },
+    "leaflets_follow": {
+      "passed": true,
+      "motion_m": {
+        "L": 0.06240575144525085,
+        "R": 0.06216959106857733
+      }
+    },
+    "frond_returns": {
+      "passed": true,
+      "max_error_m": 0.0
+    },
+    "root_stays": {
+      "passed": true,
+      "max_drift_m": 1.7674175695758073e-10
+    }
+  }
+}

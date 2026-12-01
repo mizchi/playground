@@ -1,0 +1,45 @@
+{
+  "category": "lamp",
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "timeline": {
+      "passed": true,
+      "checked_frames": 33,
+      "fps": 24.0
+    },
+    "light_source": {
+      "passed": true,
+      "type": "SPOT",
+      "power_w": 9.0
+    },
+    "rigid_links": {
+      "passed": true,
+      "lengths_m": [
+        0.2649999936909045,
+        0.2950001353833324
+      ],
+      "max_length_change_m": 3.1629825925083566e-08
+    },
+    "connected_hinges": {
+      "passed": true,
+      "max_gap_m": 1.7377590849587216e-07
+    },
+    "shade_lowers": {
+      "passed": true,
+      "drop_m": 0.19643664360046387
+    },
+    "downward_beam": {
+      "passed": true,
+      "max_tilt_deg": 0
+    },
+    "base_fixed": {
+      "passed": true,
+      "max_drift_m": 7.805639807386445e-12
+    },
+    "lamp_returns": {
+      "passed": true,
+      "error_m": 0.0
+    }
+  }
+}

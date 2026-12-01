@@ -1,0 +1,92 @@
+{
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "head_resolution": {
+      "passed": true,
+      "vertices": 15202
+    },
+    "socket_L": {
+      "passed": true,
+      "outward_m": [
+        -0.03930362316922348,
+        -0.039010369732047856,
+        -0.03879707073741573,
+        -0.03874098823071698,
+        -0.03809882838407941
+      ]
+    },
+    "socket_R": {
+      "passed": true,
+      "outward_m": [
+        -0.03931351754025619,
+        -0.038815309758717,
+        -0.039007389499809086,
+        -0.03874599502087811,
+        -0.03809489447752423
+      ]
+    },
+    "muzzle": {
+      "passed": true,
+      "outward_m": [
+        0.07014968599275945,
+        0.06952640421080775,
+        0.06952783472228236,
+        0.06959342261515478,
+        0.068799209623502
+      ]
+    },
+    "back_surface": {
+      "passed": true,
+      "max_error_m": 0.00010825831572003342
+    },
+    "two_bone_ik": {
+      "passed": true,
+      "armature_modifier": true,
+      "valid_constraints": 1
+    },
+    "skin_weights": {
+      "passed": true,
+      "blended_vertices": 520,
+      "vertices": 2080,
+      "max_weight_sum_error": 2.9802322387695312e-08
+    },
+    "timeline": {
+      "passed": true,
+      "frames": [
+        1,
+        49
+      ],
+      "fps": 24.0
+    },
+    "ik_tracking": {
+      "passed": true,
+      "frames_tested": 49,
+      "max_error_m": 3.193012531366603e-05
+    },
+    "paw_skin_tracking": {
+      "passed": true,
+      "max_error_m": 1.0753900750894041e-06
+    },
+    "contact_hold": {
+      "passed": true,
+      "frames_tested": 9,
+      "max_error_m": 2.425323176579402e-05,
+      "max_distance_to_visible_skin_m": 1.9151964806951582e-05
+    },
+    "lift": {
+      "passed": true,
+      "lift_m": 0.6200124621391296,
+      "max_frame_step_m": 0.04965640532706593
+    },
+    "return": {
+      "passed": true,
+      "error_m": 0.0
+    },
+    "editable_ik": {
+      "passed": true,
+      "bone_delta_error_m": 8.141843535551395e-06,
+      "skin_delta_error_m": 7.661343894469498e-06
+    }
+  }
+}

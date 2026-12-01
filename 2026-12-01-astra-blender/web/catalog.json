@@ -1,0 +1,11 @@
+[
+  {"id":"bellows","group":"人工物","name":"蛇腹カメラ","en":"Folding camera","tech":"伸縮機構","description":"レンズを繰り出すと、前板の移動に合わせて蛇腹の折り目が開きます。","angle":[0.63,0.42,1]},
+  {"id":"cellist","group":"人物","name":"チェロ奏者","en":"Cellist","tech":"運弓","description":"椅子に腰掛けた奏者が、弦に弓を当てたまま右手で弓を往復させます。","angle":[0.28,0.17,1]},
+  {"id":"poppy","group":"自然物","name":"ポピー","en":"Poppy","tech":"開花","description":"重なった花弁が外側へ開き、中心のおしべが見えてきます。","angle":[0.27,0.39,1]},
+  {"id":"porter","group":"人物","name":"配達員","en":"Parcel handler","tech":"両手での把持","description":"両手で小包を支え、荷物を持ち上げて元の高さへ戻します。","angle":[0.44,0.21,1]},
+  {"id":"jelly","group":"自然物","name":"クラゲ","en":"Jellyfish","tech":"拍動","description":"傘が縮んで広がる動きに合わせて、口腕と触手が揺れます。","angle":[0.28,0.13,1]},
+  {"id":"fan","group":"人工物","name":"卓上扇風機","en":"Desk fan","tech":"回転機構","description":"保護ケージと台座を固定したまま、内側で羽根が一回転します。","angle":[0.37,0.17,1]},
+  {"id":"human","group":"人物","name":"ダンサー","en":"Dancer","tech":"両脚 IK","description":"両足を床につけたまま膝を曲げ、腕を開いてプリエします。","angle":[0.28,0.15,1]},
+  {"id":"fern","group":"自然物","name":"シダ","en":"Fern","tech":"風による変形","description":"株元を固定したシダがしなります。主葉の先端と左右の羽片を見比べられます。","angle":[0.13,0.23,1]},
+  {"id":"lamp","group":"人工物","name":"デスクランプ","en":"Task lamp","tech":"二節アーム","description":"二つのヒンジでアームを折りたたみ、傘を真下に向けたまま下げます。","angle":[0.30,0.23,1]}
+]

@@ -1,0 +1,56 @@
+blender := env("BLENDER", `command -v blender || echo /Applications/Blender.app/Contents/MacOS/Blender`)
+
+# 取付プレートを生成し、保存後の形状を検査して2方向から描画する
+reproduce:
+    "{{blender}}" --background --factory-startup --python-exit-code 1 --python trial.py
+
+# 粘土のキツネを生成し、再読込検査後に動画と静止画を描画する
+fox: fox-build && fox-check fox-preview
+
+fox-build:
+    "{{blender}}" --background --factory-startup --python-exit-code 1 --python character/build.py
+
+fox-check:
+    "{{blender}}" --background --factory-startup character/output/fox.blend --python-exit-code 1 --python character/verify.py
+
+fox-preview:
+    "{{blender}}" --background --factory-startup character/output/fox.blend --python-exit-code 1 --python character/render.py
+
+# 人物・シダ・ランプを再生成し、同じフレームを並べて比較する
+categories: (category "human") (category "fern") (category "lamp") && category-gallery
+
+category name: (category-build name) && (category-check name) (category-render name)
+
+category-build name:
+    "{{blender}}" -b --factory-startup --python-exit-code 1 --python categories/build.py -- "{{name}}"
+
+category-check name:
+    "{{blender}}" -b --factory-startup "categories/output/{{name}}/{{name}}.blend" --python-exit-code 1 --python categories/verify.py -- "{{name}}"
+
+category-render name:
+    "{{blender}}" -b --factory-startup "categories/output/{{name}}/{{name}}.blend" --python-exit-code 1 --python categories/render.py
+
+category-gallery:
+    ffmpeg -v error -y -i categories/output/human/still.png -i categories/output/fern/still.png -i categories/output/lamp/still.png -filter_complex "hstack=inputs=3,scale=1500:500" -frames:v 1 -q:v 2 categories/output/comparison.jpg
+    ffmpeg -v error -y -i categories/output/human/motion.mp4 -i categories/output/fern/motion.mp4 -i categories/output/lamp/motion.mp4 -filter_complex "hstack=inputs=3:shortest=1" -c:v libx264 -crf 17 -pix_fmt yuv420p -movflags +faststart categories/output/comparison.mp4
+
+# ブラウザで9モデルと地形アトラスを操作する
+web:
+    pnpm --dir web dev
+
+# モデルを再生成し、検査に通ったシーンをブラウザに書き出す
+web-model name: (category-build name) && (category-check name) (web-export name)
+
+web-export name:
+    "{{blender}}" -b --factory-startup "categories/output/{{name}}/{{name}}.blend" --python-exit-code 1 --python web/prepare.py
+
+web-check:
+    pnpm --dir web check
+
+# 地形の継ぎ目・生成予算・ブラウザ操作・OBJのBlender再読込を検査する
+terrain-check:
+    BLENDER="{{blender}}" pnpm --dir web run check:terrain
+
+# 観測塔への直行・採水経由の踏査をブラウザで再生する
+trail-check:
+    pnpm --dir web run check:trail

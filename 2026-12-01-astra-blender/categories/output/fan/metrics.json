@@ -1,0 +1,36 @@
+{
+  "category": "fan",
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "timeline": {
+      "passed": true,
+      "checked_frames": 33,
+      "fps": 24.0
+    },
+    "rotor_turn": {
+      "passed": true,
+      "peak_deg": 179.99999499104388
+    },
+    "fixed_guard": {
+      "passed": true,
+      "motion_m": 0
+    },
+    "return": {
+      "passed": true,
+      "error_deg": 0.0
+    }
+  },
+  "measurements": [
+    [
+      "\u4e2d\u9593\u306e\u56de\u8ee2\u89d2",
+      179.99999499104388,
+      "\u00b0"
+    ],
+    [
+      "\u5fa9\u5e30\u8aa4\u5dee",
+      0.0,
+      "\u00b0"
+    ]
+  ]
+}

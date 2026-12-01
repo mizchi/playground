@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#203b36"><link rel="icon" href="data:,">
+<title>峠の観測隊 | Astra Model Lab</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/trail/style.css"></head>
+<body><header class="mast"><div class="brand"><span>Astra <strong>Model Lab</strong></span></div><nav class="lab-nav" aria-label="実験を選択"><a href="/">モデル</a><a id="back" href="/terrain.html">地形</a><a href="/trail.html" aria-current="page">探索</a></nav></header>
+<main class="expedition"><header class="heading"><div><p class="eyebrow">Field expedition</p><h1>峠の観測隊</h1></div><label>コース <select id="course"><option value="alpine">高山</option><option value="canyon">峡谷</option><option value="volcanic">火山島</option></select></label></header>
+<div class="exp-grid"><section class="play-column"><div class="world" id="world">
+<canvas id="scene" tabindex="0" aria-label="探索ゲームの3Dビュー。WASDで移動、左右ドラッグで見回す"></canvas>
+<div class="hud"><div class="objective"><i></i><span id="mission">遠くの観測塔を探す</span></div><div class="vitals"><span>体力</span><meter id="energy" min="0" max="100" value="100"></meter><b id="energy-value">100</b></div></div>
+<button id="pause" hidden aria-label="一時停止">Ⅱ</button>
+<div id="toast" role="status" hidden></div>
+<div class="touch" id="touch" hidden><button data-key="w" aria-label="前進">▲</button><button data-key="a" aria-label="左へ">◀</button><button data-key="s" aria-label="後退">▼</button><button data-key="d" aria-label="右へ">▶</button></div>
+<div class="gate" id="gate"><div><small id="gate-label">踏査の目的</small><h2 id="gate-title">峠の向こうの観測塔へ</h2><p id="gate-copy">尾根を越えるか、橙の道標をたどって水場を探すか。ルートは自由です。</p></div><button id="start">踏査を始める　→</button></div>
+</div><div class="instructions"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移動</span><span>ドラッグ / <kbd>Q</kbd><kbd>E</kbd> 視点</span><span><kbd>Shift</kbd> 駆け足</span><span><kbd>Esc</kbd> 休止</span></div></section>
+<aside class="notebook"><div class="book-head"><div><p class="eyebrow">Field notes</p><h2 id="course-title">雪稜の観測塔</h2></div><span id="seed-label"></span></div>
+<canvas id="chart" width="400" height="344" aria-label="等高線図。通った道・現在地・観測塔を表示"></canvas>
+<p class="legend"><span>● 現在地</span><span>▲ 観測塔</span><span>━ 足跡</span></p>
+<dl class="run-stats"><div><dt>踏査時間</dt><dd id="clock">0:00</dd></div><div><dt>移動距離</dt><dd id="distance">0 m</dd></div><div><dt>累積上昇</dt><dd id="climb">0 m</dd></div></dl>
+<div class="note"><h3 id="note-title">野帳</h3><p id="note">急坂を登ると体力を使います。水場に立ち寄ると採水でき、体力も戻ります。</p><p id="record"></p></div>
+<button id="retry" type="button" hidden>↺　同じコースで再挑戦</button></aside></div>
+</main><script type="module" src="/trail/app.js"></script></body></html>
