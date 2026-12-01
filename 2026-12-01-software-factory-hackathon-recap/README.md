@@ -228,6 +228,18 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 - 人の品質基準（`QUALITY.md`）と AI の教訓（`lessons.md`、ランごとに AI が更新）を分け、工場が育つ
 - 出荷するのは最後の周ではなくベストの周。成果物は `paperclip` と `sheepdog`（牧羊犬, ベスト 0.78 で費用上限終了）
 
+コードから見た仕組み
+
+- **メインループは素朴な for ループ**（[run.mjs#L91-L109](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/run.mjs#L91-L109)）。各係は `claude -p --output-format json` を子プロセスで起動し、プロンプトは stdin で渡す。費用は返ってきた `total_cost_usd` を足し上げる（[claude.mjs#L18-L52](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/lib/claude.mjs#L18-L52)）
+- **周のスコアは「機械判定の通過率 × 0.3 ＋ 試遊点 × 0.7」**で、クリアが早すぎれば試遊点を割り引く（[run.mjs#L41-L45](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/run.mjs#L41-L45)）。ベストは厳密に上回ったときだけ更新し、同点は停滞に数える。費用上限は周の終わりに判定するので、sheepdog は上限 $15 に対して $17.04 で止まった
+- **直す起点はベストの周ではなく、常に直前の周。** 作る係は同じ作業ディレクトリの `index.html` を上書きし続け、渡されるのは直前の周の評価とスクショだけ。道具は Read / Write / Edit のみで Bash はない（[build.mjs#L58-L63](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/build.mjs#L58-L63)）。そのため `lessons.md` にある「出す前に機械判定を自分で通す」「点が下がったら最高点の版に戻す」は、今のコードでは作る係が実行できない教訓になっている
+- **機械判定は「同じ条件で撮り比べる」作り。** `Math.random` を種付きの乱数に差し替え、時計を止めて、入力なし 2 回と入力あり 1 回を撮って比べる（[browser.mjs#L6-L17](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/lib/browser.mjs#L6-L17)、[gate.mjs#L62-L91](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/gate.mjs#L62-L91)）。レイアウトシフトは PerformanceObserver で取り、標準の CLS が除外する入力直後のシフトも数えて、ずれた要素を「タグ＋文字列（数字は # に伏せる）」で報告する（[browser.mjs#L24-L52](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/lib/browser.mjs#L24-L52)）
+- **試遊はページ 1 枚を抱えた localhost の HTTP サーバー**（[play-server.mjs#L56-L113](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/play-server.mjs#L56-L113)）。リクエストを Promise のキューで 1 つずつ処理し、行動回数の上限もサーバー側で強制する。1 手ごとにスクショ・新しいエラー・その手で起きたシフト量・state を返す。試遊 AI が叩く `play.mjs` は POST を 1 回送るだけの 20 行で、試遊 AI に許すツールは `Bash(node play.mjs:*)` と Read だけ。採点は返答の最後の json ブロックから拾う（[playtest.mjs#L6-L37](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/playtest.mjs#L6-L37)）
+- **lessons.md は AI に全文を書き直させる。** 先頭行が `# 工場の教訓` でなければ結果を捨て、更新前後をランのディレクトリに残す（[lessons.mjs#L36-L48](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/lessons.mjs#L36-L48)）
+- **工場自体が当日中に育っている。** 1 本目の paperclip ランは試遊 6 項目でシフト判定もクリア時間の計測もないが、2 本目のランでは 9 項目・シフト判定・ボリューム実測が入り、0.73 → 0.85 で完成した。1 周目の指摘「10 万本は遠すぎる、3〜4 万本に下げる」に対し、作る係は逆に目標を 20 万本に上げて生産の伸びを強め、試遊 AI は 7 分 19 秒でクリアした（[report.md](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/runs/paperclip/20261126-120221/report.md#L9-L28)）
+- **sheepdog は 6 周中 3 周が「ランダム操作で何も変化しない」で落ちた**（[report.md](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/runs/sheepdog/20261126-132726/report.md#L9-L24)）。現行の判定は「画面が動いていれば進行あり」に緩められており、ランの後に判定を直したと見られる（推測）。試遊 AI は一度も全ステージをクリアしておらず、その場合ボリュームは「測定不能」として合格を妨げない（[volume.mjs#L19-L25](https://github.com/qqpann/software-factory-hachathon-1126/blob/main/factory/volume.mjs#L19-L25)）
+- **規模**: `factory/` は自己テスト込みで約 1,340 行、プロンプト約 110 行、依存は playwright だけ。3 ランで計 13 周、総費用 $34.46。ゲームは単一 HTML で 892 行（まがりがね工房）と 638 行（ひつじ追いの丘）
+
 - リポジトリ: https://github.com/qqpann/software-factory-hachathon-1126
 
 ## asa1984 — Factory Monitor / stop-audit
