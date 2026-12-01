@@ -67,11 +67,23 @@ mmcheck について（Zenn 記事 1 本目より）
 
 - 肝は「AI にどう作らせるか」ではなく「できたものを誰が、どうやって合否判定するか」
 - 機械的にジャッジできる判定器は、門番であると同時に書き手の道具になる。Go の門番による mmcheck 検査は 15 回中不合格 0 回だったが、ライターエージェントは提出前に自分で mmcheck を 141 回叩き、22 回の違反を事前に潰していた（`--format agent` で直し方のヒントを JSON で返す）
-- 機械的にジャッジできない部分で無限ループに陥った。AI 同士のテストプレイで「簡単すぎる」を判定させると、LLM プレイヤーは資料を忘れず証言の時刻を機械的に突き合わせるので、10 回中 8 回が「簡単すぎる」で不合格。難しくしても突破できず、3 時間回して手動で止め、判定を「トリックが解けるか」だけに甘くした
+- 機械的にジャッジできない部分で無限ループに陥った。AI 同士のテストプレイで「簡単すぎる」を判定させると、LLM プレイヤーは資料を忘れず証言の時刻を機械的に突き合わせるので、10 回中 8 回が「簡単すぎる」で不合格。難しくしても突破できず、3 時間回して手動で止め、判定を甘くした（記事では「トリックが解けるかどうかの判定だけにした」。コード上の変更点は下記）
 - 結論として、ジャッジは 3 つに分けられる
   - 機械的にジャッジできる（矛盾、規模、PV の尺や音量）→ Go の門番に置き、書き手の道具としても渡す
   - 条件に落とせばほぼ機械的にジャッジできる（資料から真相が漏れていないか等）→ LLM の判定役に、ログで確かめられる条件として渡す
   - 機械的にジャッジできない（面白さ、人間にとっての難しさ）→ 合否に使わず、参考情報として人間が見る
+
+コードから見た仕組み
+
+- **規模**: ほぼ Go で約 4,800 行、プロンプトの Markdown が約 1,400 行。一番大きいのは `mmf serve` のダッシュボード（Go 約 1,600 行＋HTML 約 1,100 行）で、ループ・ゲート・状態管理の中核は合わせて 1,000 行強
+- **メインループ**: 本体は `Runner.Run` の `for` 一つ。毎回 `state.json` を読み直し、今のフェーズがゲートなら Go の検査を、そうでなければマスターを 1 回だけ動かす（[loop.go#L48-L71](https://github.com/henteko/murder-mystery-factory/blob/main/internal/loop/loop.go#L48-L71)）。マスターは `claude -p --output-format stream-json` を hc の端末でバックグラウンド起動し、ポーリングで待つ。hc の前面実行が claude の途中で「正常終了」を返す現象を当日観察したため、とコメントにある（[loop.go#L185-L205](https://github.com/henteko/murder-mystery-factory/blob/main/internal/loop/loop.go#L185-L205)、[hcx.go#L51-L56](https://github.com/henteko/murder-mystery-factory/blob/main/internal/hcx/hcx.go#L51-L56)）
+- **遷移の制約**: マスターが選べる次のフェーズは Go の表 `Next` で決まり、先頭の要素だけが「前に進む」遷移（[phases.go#L28-L60](https://github.com/henteko/murder-mystery-factory/blob/main/internal/state/phases.go#L28-L60)）。前に進もうとしてレビューが pass でなければ、Go が 2 番目の遷移へ強制的に戻す。差し戻し先はレビュアーの書いた `target` ではなく表で固定（[loop.go#L153-L161](https://github.com/henteko/murder-mystery-factory/blob/main/internal/loop/loop.go#L153-L161)）
+- **レビューのゲート**: 読むのは `feedback/<phase>-<attempt><suffix>.json` の `verdict` だけ。ファイル名に試行回数が入るので、前の回の pass を使い回せない（[gate.go#L246-L269](https://github.com/henteko/murder-mystery-factory/blob/main/internal/gate/gate.go#L246-L269)）。一方「must が 1 件でもあれば fail」はプロンプトに書いてあるだけで、Go 側では確かめていない（[_common.md#L12-L29](https://github.com/henteko/murder-mystery-factory/blob/main/prompts/agents/_common.md#L12-L29)）
+- **決定的なゲート**: mmcheck の合格条件は 4 人用の 20 項目をコードに直書きし、イベント数などは人数に比例させる（[gate.go#L45-L103](https://github.com/henteko/murder-mystery-factory/blob/main/internal/gate/gate.go#L45-L103)）。PV は hyperframes check、ffprobe の尺 30〜75 秒、ラウドネス -17〜-13 LUFS、true peak とクリップを数値で判定する（[gate.go#L273-L345](https://github.com/henteko/murder-mystery-factory/blob/main/internal/gate/gate.go#L273-L345)）。ライターが手元で叩く `mmf gate scenario` は門番と同じ関数を呼ぶ（[main.go#L537-L561](https://github.com/henteko/murder-mystery-factory/blob/main/cmd/mmf/main.go#L537-L561)）
+- **テストプレイの合否**: Go が見るのは judge が書く JSON の真偽値で、`culprit_ok && motive_ok && trick_ok && !too_easy` なら合格（[gate.go#L176-L191](https://github.com/henteko/murder-mystery-factory/blob/main/internal/gate/gate.go#L176-L191)）。犯人と動機の正解は今も必須で、緩めたのは `too_easy` の定義のほう。「議論が早く終わった」「詰まらなかった」を理由にせず、資料から真相が漏れている・決め手が 1 点に集中している、というシナリオの欠陥だけを `too_easy` にする、とプロンプトで定めている（[testplay-judge.md#L7-L20](https://github.com/henteko/murder-mystery-factory/blob/main/prompts/agents/testplay-judge.md#L7-L20)）。プレイ回数は定数 `Plays = 2`
+- **プレイヤーとの会話の中継**: プレイヤーはツールなしの対話型 claude で、作業ディレクトリには自分の資料しか置かない。返答は hc から受け取れないので、`~/.claude/projects/<slug>/*.jsonl` の会話記録を読んで新しい返答を取り出す（[agent.go#L223-L310](https://github.com/henteko/murder-mystery-factory/blob/main/internal/agent/agent.go#L223-L310)）。ダッシュボードの mmcheck 使用回数も同じ記録から数えている（[stats.go#L21-L33](https://github.com/henteko/murder-mystery-factory/blob/main/internal/web/stats.go#L21-L33)）
+- **上限と予算**: フェーズごとの入場回数の上限（既定 15、`scenario.testplay` は 4 など、[config.go#L82-L96](https://github.com/henteko/murder-mystery-factory/blob/main/internal/config/config.go#L82-L96)）、最初の mmcheck 合格までの実時間の予算（既定 20 分。マスターのタイムアウトは 1 反復の上限と予算の残りの短いほう、[loop.go#L75-L90](https://github.com/henteko/murder-mystery-factory/blob/main/internal/loop/loop.go#L75-L90)）、`report.json` の不備（無い・壊れている・許されない遷移）が 3 回続いたら error、の 3 つ。不備の理由は `feedback/mmf-iter-NNN.json` に書いて次のマスターに読ませる（[loop.go#L137-L149](https://github.com/henteko/murder-mystery-factory/blob/main/internal/loop/loop.go#L137-L149)）。金額の予算はない
+- **小さな工夫**: 反復ごとの状態は作業ツリーの外に置いた git（`.history`）に commit する。`runs/<id>` を普通の git リポジトリにすると、claude が別プロジェクトとみなして trust の確認で止まるため（[loop.go#L315-L341](https://github.com/henteko/murder-mystery-factory/blob/main/internal/loop/loop.go#L315-L341)）。プロンプトはバイナリに埋め込み、`missingkey=error` で変数の入れ忘れをエラーにする（[prompts.go#L10-L28](https://github.com/henteko/murder-mystery-factory/blob/main/prompts/prompts.go#L10-L28)）
 
 リンク
 
