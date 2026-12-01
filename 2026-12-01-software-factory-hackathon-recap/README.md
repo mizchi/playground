@@ -138,6 +138,15 @@ Coding Agent の Code Mode で、役に立った手順を MEMORY 化するエー
 
 収穫は「他の人のファクトリーを見て形式検証を入れたくなった」こと。
 
+コードから見た仕組み（生成物 plcemu。ファクトリー本体は非公開）
+
+- **規模**: Rust で約 1,970 行（`engine.rs` 871 行、`tui.rs` 366 行など）。依存は serde・serde_json・ratatui の 3 つだけで、CLI パーサも MCP SDK も使わない。成功 0・シミュレーション異常 1・入力の誤り 2 の終了コードと、エラー時も stdout に `{"ok":false,...}` を出す作りで、機械から呼ばれる前提になっている（[main.rs#L18-L27](https://github.com/takeshiD/plcemu/blob/main/src/main.rs#L18-L27)）
+- **スキャンサイクル**: `Plc::scan()` が入力イメージを X に一括コピー → ラングを上から実行 → 時刻を `scan_ms` だけ進める（[engine.rs#L665-L687](https://github.com/takeshiD/plcemu/blob/main/src/engine.rs#L665-L687)）。壁時計を見ないので、CLI・テスト・MCP で結果が再現する。命令リストはそのままスタックマシンで解釈し、MPS/MRD/MPP は別スタックで分岐点を保存する（[engine.rs#L689-L728](https://github.com/takeshiD/plcemu/blob/main/src/engine.rs#L689-L728)）
+- **境界の扱い**: タイマは最初のスキャンでは加算しない（「経過時間＝スキャン時間×(実行回数−1)」）。16bit の加減算はラップ、乗算は 2 ワード格納、0 除算は演算エラーでラッチ。それぞれ単体テストで固定している（[tests.rs#L96-L177](https://github.com/takeshiD/plcemu/blob/main/src/tests.rs#L96-L177)）。一方、読込時の静的検査は「各ラングに出力命令がある」ことだけで、先頭の AND のような構造エラーは実行時まで分からない（[format.rs#L50-L52](https://github.com/takeshiD/plcemu/blob/main/src/format.rs#L50-L52)）
+- **CI の否定テスト**: fmt・`clippy -D warnings`・単体テスト・全サンプルのテストに加え、わざと落ちる `failing.test.json` が「成功してしまったら CI を落とす」（[ci.yml#L13-L19](https://github.com/takeshiD/plcemu/blob/main/.github/workflows/ci.yml#L13-L19)）。テストランナーが本当に失敗を検出できるかを確かめている
+- **MCP サーバは自前の 70 行**: 標準入力を 1 行 1 JSON-RPC で読み、`simulate`・`run_tests`・`check_program` を CLI と同じ関数で処理する。`program` はファイルパスでもインライン JSON でもよく、LLM がその場で書いたラダーを試せる（[main.rs#L168-L228](https://github.com/takeshiD/plcemu/blob/main/src/main.rs#L168-L228)）
+- **ファクトリーの痕跡**: ルートの [order.json](https://github.com/takeshiD/plcemu/blob/main/order.json) はスキーマ名 `kenshu-loop/order@1` の発注書で、R1〜R11 の要件（goal / constraint、must 付き）と対象外が並び、「GitHub への push と紹介スライドは発注者側が担当」と役割分担まで書いてある。`.gitignore` には `.kenshu/` がある。要件と成果物はほぼ 1 対 1 で、R2 が三菱資料との相違表（[docs/melsec-compat.md](https://github.com/takeshiD/plcemu/blob/main/docs/melsec-compat.md)）、R9 が tmux でキーを送って GIF を撮る [record-demo.sh](https://github.com/takeshiD/plcemu/blob/main/scripts/record-demo.sh) に対応する
+
 - リポジトリ: https://github.com/takeshiD/plcemu
 
 ## そゆっけ — Kasugai（鎹）
@@ -151,6 +160,19 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 - コアの状態遷移は、生成した TLA+ 仕様を TLC で網羅検証
 - 汎用ランナー `scripts/factory/`（meta-factory / factory-optimizer など）を同梱
 - 技術スタックを問わず真似できる設計図として `REPRODUCIBLE_GUIDE.md` を Discord で共有（リポジトリには未収録）
+
+コードから見た仕組み
+
+- **規模とプロセス構成**: Swift 約 37,500 行、Kizu 約 11,700 行が中心で、ファクトリーランナー（.mjs 4 本）は約 3,700 行。アプリが `node <runner> run ...` を子プロセスで起動し、ランナーは進捗を `trace.json` にアトミックに書き、アプリが 0.8 秒ごとに読み直す（[FactoryModels.swift#L1179-L1264](https://github.com/soyukke/kasugai/blob/main/app/Sources/FactoryModels.swift#L1179-L1264)）。逆向きはランナーが Unix ソケットでアプリにエージェントのスレッドを作らせる。ファイルをメッセージバスにしているので、アプリを再起動してもランナーは走り続ける
+- **エージェントの起動**: ソケットに `launch` → `wait`（30 秒ずつ、`auto_approve:true`）→ `read` を送る（[meta-factory.mjs#L149-L209](https://github.com/soyukke/kasugai/blob/main/scripts/factory/meta-factory.mjs#L149-L209)）。承認待ちは自動で許可される。既定モデルは opencode 経由の glm。トークン量は API の実測ではなく文字数からの見積もりで、`tokens_estimated:true` を付けている
+- **差し戻すと工場の設計からやり直す**: 1 工場モードの 1 周は、設計エージェントが専用工場（`blueprint.json`・`spec.json`・`lint.mjs`）を書く → 工場を検査 → 実装エージェントが作品を作る → GATE 1 → GATE 2。レビューの `factory_improvements` は工場側へ、`issues` は作品側へ返る（[meta-factory.mjs#L645-L952](https://github.com/soyukke/kasugai/blob/main/scripts/factory/meta-factory.mjs#L645-L952)）
+- **GATE 1 の lint も LLM が書く**: 工場ごとの `lint.mjs` を生成させ、`fetch(` や外部 URL がないこと、`--self-test`（正常サンプルが通り、壊したサンプルが落ちる）が通ることを要求する（[meta-factory.mjs#L450-L509](https://github.com/soyukke/kasugai/blob/main/scripts/factory/meta-factory.mjs#L450-L509)）。続く CDP 検査はヘッドレス Chrome でスクショを撮り、同じ Chrome の canvas で縮小して輝度の標準偏差・黒画素の比率を計算する。画像ライブラリを使わずブラウザ自身に解析させている（[check-artifact-cdp.mjs#L149-L200](https://github.com/soyukke/kasugai/blob/main/scripts/factory/check-artifact-cdp.mjs#L149-L200)）。ただしクリック前後の差分は合否に入っておらず、Chrome が見つからなければ検査は `skipped` で合格扱いになる
+- **GATE 2 の「隔離」はセッションの分離**: レビュアーは新しく起動したスレッドで、実装側の会話履歴を持たない（cwd は同じ run ディレクトリ）。合否は `score >= min_review_score` だけ。返答が JSON として読めないと `score: 84` を仮に入れるので、既定の合格ライン 82 を上回ってそのまま合格する、フェイルオープンの作りになっている（[meta-factory.mjs#L850-L858](https://github.com/soyukke/kasugai/blob/main/scripts/factory/meta-factory.mjs#L850-L858)）
+- **量産モードには GATE 2 がない**: お題に「3 個」「5 工場」のような数があると量産モードになり、最大 4 並列で製造して全候補に GATE 1 をかける。UI に「独立レビュー」と出る段では LLM を呼ばず、点数は `70 + 合格率×22` の計算値（[meta-factory.mjs#L1106-L1108](https://github.com/soyukke/kasugai/blob/main/scripts/factory/meta-factory.mjs#L1106-L1108)）
+- **入れ子の子工場**: メタ工場が生成した工場は正規化され、カタログの「採用する」で工場一覧にコピーされ、同じランナーで実行できる。組込みの「ゲーム工場」は子工場 `mv-music` を持つ定義だが、`child_run_ids` を書くランナーは公開リポジトリに見当たらず、UI スナップショット用のダミーだけが書いている
+- **工場改善工場（factory-optimizer.mjs）**: 山登り法。変異役に「仮説を 1 つだけ」入れたパッチを書かせ、`0.65×品質 + 0.2×GATE 1 − 時間ペナルティ − トークンペナルティ` が前回の最良を上回れば KEEP して工場の正本を上書きする（[factory-optimizer.mjs#L358-L368](https://github.com/soyukke/kasugai/blob/main/scripts/factory/factory-optimizer.mjs#L358-L368)）。各世代の計測は 1 回だけなので、LLM の採点のぶれがそのまま KEEP / REVERT に効く
+- **TLA+ の対象はアプリ側の状態機械**: Swift の `FactoryRunMachine`（8 状態 × 11 イベント）と Kizu のターン・セッションの状態機械を、全組の遷移表として JSON に出し、TLA+ に変換する。生成し直した結果とコミット済みの .tla がずれたら CI で落とす（[machine-tla](https://github.com/soyukke/kasugai/blob/main/scripts/machine-tla#L144-L171)）。不変条件に加えて `never*` という到達可能性の証人を置き、違反が出る（＝その状態に到達できる）ことを期待する。不変条件が中身のない真になって「検証したつもり」になるのを防ぐ工夫（[spec-verify#L36-L64](https://github.com/soyukke/kasugai/blob/main/core/scripts/spec-verify#L36-L64)）
+- **Kizu**: リポジトリにあるのは処理系ではなく、Kizu で書いた Kasugai のコア。処理系は `kugi.toml` で GitHub から取ってくる。`kizu build --emit obj` で `kasugai.o` を出し、Swift が `@_silgen_name` でリンクする。標準ライブラリの `std::machine` が遷移関数から表を作り、上の TLA+ 生成に流れ込む（[main.kizu#L49-L79](https://github.com/soyukke/kasugai/blob/main/core/spec/src/main.kizu#L49-L79)）
 
 - リポジトリ: https://github.com/soyukke/kasugai
 
