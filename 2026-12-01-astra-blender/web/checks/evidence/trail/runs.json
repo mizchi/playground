@@ -1,0 +1,29 @@
+{
+  "direct": {
+    "phase": "finished",
+    "x": "0.00",
+    "z": "-350.03",
+    "heading": "0.000",
+    "samples": "0",
+    "seen": "1",
+    "stamina": "0",
+    "lowest": "0",
+    "climb": "202",
+    "distance": "690",
+    "seconds": "24.96"
+  },
+  "detour": {
+    "phase": "finished",
+    "x": "-16.68",
+    "z": "-359.73",
+    "heading": "0.000",
+    "samples": "1",
+    "seen": "1",
+    "stamina": "38",
+    "lowest": "38",
+    "climb": "123",
+    "distance": "839",
+    "seconds": "24.95"
+  },
+  "record42": "このコースの最短記録　24.9 秒"
+}

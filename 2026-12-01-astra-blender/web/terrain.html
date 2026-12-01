@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#203b36">
+  <link rel="icon" href="data:,">
+  <title>地形アトラス | Astra Model Lab</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/terrain/style.css">
+</head>
+<body>
+  <header class="mast">
+    <div class="brand"><svg viewBox="0 0 38 38" width="38" height="38" fill="none" aria-hidden="true"><path d="m19 3 14 8v16l-14 8-14-8V11zM5 11l14 8 14-8M19 19v16" stroke="currentColor" stroke-width="1.7"/><path d="m12 7.2 14 8v8" stroke="currentColor" stroke-width="1.1"/></svg><span>Astra <strong>Model Lab</strong></span></div>
+    <nav class="lab-nav" aria-label="実験を選択"><a href="/">モデル</a><a href="/terrain.html" aria-current="page">地形</a><a id="trail-link" href="/trail.html">探索</a></nav>
+  </header>
+  <main class="atlas">
+    <header class="atlas-heading">
+      <div><div class="overline" lang="en">Procedural Terrain</div><h1>地形アトラス</h1></div>
+      <div class="world-scale"><span>生成範囲</span><strong>1,024 × 1,024 <small>km</small></strong></div>
+    </header>
+    <div class="atlas-layout">
+      <section class="view-panel" aria-label="地形ビュー">
+        <div class="viewport-top"><div class="view-title"><i></i><h2 id="terrain-title">高山の稜線</h2></div>
+          <div class="tabs"><button id="surface" aria-pressed="true">地表</button><button id="lod" aria-pressed="false" title="タイルの詳細度を色で表示する">LOD</button></div>
+        </div>
+        <div id="viewport" class="viewport">
+          <canvas id="landscape" tabindex="0" aria-label="地形の3Dビュー。ドラッグで旋回、ホイールでズーム、WASDまたは矢印キーで移動"></canvas>
+          <div id="render-status" role="status">地形を生成中…</div>
+          <div id="compass" title="北の方角"><span>N</span><span class="needle">▲</span></div>
+          <div id="lod-key" hidden>格子間隔 <i></i> 近景 62.5 m → 遠景</div>
+          <div class="location-stamp"><span id="coordinate">X 0.0　Z 0.0 km</span><span id="elevation">標高 — m</span></div>
+          <div class="zoom-tools"><button type="button" id="closer" aria-label="ズームイン">＋</button><button type="button" id="further" aria-label="ズームアウト">−</button></div>
+        </div>
+        <div class="viewport-footer"><p id="description"></p><button id="home" title="この地形の原点と初期の視点に戻す"><span>↺</span> 原点に戻る</button></div>
+        <dl class="telemetry">
+          <div><dt>地形タイル</dt><dd id="tiles">—</dd></div>
+          <div><dt>描画三角形 <small>地表</small></dt><dd id="triangles">—</dd></div>
+          <div><dt>最小格子間隔</dt><dd id="spacing">—</dd></div>
+          <div><dt>タイル生成時間</dt><dd id="generation">—</dd></div>
+        </dl>
+      </section>
+      <aside class="atlas-controls" aria-label="地形と移動の設定">
+        <section class="control-section"><h2>地形を選ぶ</h2>
+          <div class="preset-list">
+            <button class="preset" data-preset="alpine" aria-pressed="true"><canvas width="72" height="56" aria-hidden="true"></canvas><span><b>高山の稜線</b><small>Alpine ridges</small></span><i></i></button>
+            <button class="preset" data-preset="canyon" aria-pressed="false"><canvas width="72" height="56" aria-hidden="true"></canvas><span><b>砂岩の峡谷</b><small>Sandstone canyon</small></span><i></i></button>
+            <button class="preset" data-preset="volcanic" aria-pressed="false"><canvas width="72" height="56" aria-hidden="true"></canvas><span><b>火山群島</b><small>Volcanic islands</small></span><i></i></button>
+          </div>
+          <form id="seed-form"><label for="seed">シード</label><div class="seed-entry"><input id="seed" type="number" min="0" max="4294967295" step="1" required value="42"><button type="submit" title="入力したシードで地形を生成する">適用</button></div></form>
+        </section>
+        <section class="control-section navigation"><div class="map-heading"><h2>地形図</h2><select id="map-span" aria-label="地形図の表示範囲"><option value="48000">周辺 48 km</option><option value="1024000">全域 1,024 km</option></select></div>
+          <button id="map-target" aria-label="地形図の地点へ移動。キーボードでは矢印キーで移動"><canvas id="map" width="256" height="144" aria-hidden="true"></canvas></button>
+          <div class="travel-row"><span>地図を押して移動</span><button id="jump">東へ 256 km <span>→</span></button></div>
+        </section>
+      </aside>
+    </div>
+    <footer class="atlas-footer"><p>ドラッグで旋回 · スクロールでズーム · WASD / 矢印で移動</p><div class="export-tools"><select id="export-area" aria-label="OBJの保存範囲"><option value="patch">周辺 4 km</option><option value="world">全域 1,024 km（LOD）</option></select><button id="export">↓ &nbsp;OBJ 保存</button></div></footer>
+  </main>
+  <script type="module" src="/terrain/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+{
+  "common": {"units": "metres, +Z up", "frames": [1, 33], "fps": 24, "hero_frame": 17},
+  "cellist": {"min_travel_m": 0.030, "max_return_m": 0.003},
+  "porter": {"min_travel_m": 0.080, "max_return_m": 0.003},
+  "bellows": {"min_travel_m": 0.035, "min_extension_m": 0.025, "max_return_m": 0.003},
+  "poppy": {"min_open_ratio": 1.25, "max_return_m": 0.002},
+  "jelly": {"max_pulse_ratio": 0.88, "max_return_m": 0.002},
+  "fan": {"min_half_turn_deg": 170, "max_return_deg": 1, "max_guard_motion_m": 0.001},
+  "human": {
+    "brief": "服を着た成人のダンサーが、両足を接地したまま浅いプリエをして元の立ち姿に戻る。正面は -Y。",
+    "height_m": [1.60, 1.85], "min_pelvis_drop_m": 0.14,
+    "max_sole_drift_m": 0.006, "max_floor_error_m": 0.008,
+    "min_knee_bend_change_deg": 22, "max_ankle_ik_error_m": 0.006,
+    "max_return_error_m": 0.005, "min_blended_vertices_per_leg": 8,
+    "supplemental": {"cheek_peak_outward_m": [0.002, 0.008], "max_back_change_m": 0.0002,
+                     "ankle_edit_m": 0.030, "max_edit_error_m": 0.006}
+  },
+  "fern": {
+    "brief": "株元から複数の羽状の葉が伸びたシダ。風の一吹きで主葉がしなり、先端の小葉ごと戻る。",
+    "frond_height_m": [0.36, 0.72], "min_leaflet_pairs": 9,
+    "max_terminal_to_middle_span": 0.72, "min_tip_sway_m": 0.040,
+    "max_base_drift_m": 0.002, "min_terminal_leaflet_sway_m": 0.025,
+    "max_return_error_m": 0.002
+  },
+  "lamp": {
+    "brief": "2節の可動アームを備えた卓上作業灯。台座の位置を保ち、傘を下げても真下を照らし、開始姿勢に戻る。",
+    "min_link_length_m": 0.14, "max_pivot_gap_m": 0.003, "max_link_length_change_m": 0.002,
+    "min_emitter_drop_m": 0.10, "max_beam_tilt_deg": 12,
+    "max_base_drift_m": 0.001, "max_return_error_m": 0.003
+  }
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#203b36">
+  <title>Astra Model Lab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='9' fill='%23203b36'/%3E%3Cpath d='M20 7 32 14v13l-12 7-12-7V14z M8 14l12 7 12-7 M20 21v13' fill='none' stroke='%23e9aa6c' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="mast">
+    <div class="brand"><svg viewBox="0 0 38 38" width="38" height="38" fill="none" aria-hidden="true"><path d="m19 3 14 8v16l-14 8-14-8V11zM5 11l14 8 14-8M19 19v16" stroke="currentColor" stroke-width="1.7"/><path d="m12 7.2 14 8v8" stroke="currentColor" stroke-width="1.1"/></svg><span>Astra <strong>Model Lab</strong></span></div>
+    <nav class="lab-nav" aria-label="実験を選択"><a href="/" aria-current="page">モデル</a><a href="/terrain.html">地形</a><a id="trail-link" href="/trail.html">探索</a></nav>
+  </header>
+  <div class="layout">
+    <aside class="library" aria-label="モデルライブラリ">
+      <div class="library-title"><h2>モデルライブラリ</h2><span id="count"></span></div>
+      <div class="filters" id="filters" aria-label="カテゴリで絞り込み"></div>
+      <nav id="items" aria-label="モデル選択"></nav>
+    </aside>
+    <main>
+      <section class="intro">
+        <div><div class="overline"><span id="group"></span><b>/</b><span id="english" lang="en"></span></div><h1 id="title">蛇腹カメラ</h1></div>
+        <a class="download" id="download" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg>GLB を保存</a>
+      </section>
+      <div class="stage-card">
+        <div class="toolbar">
+          <div class="modes" aria-label="表示モード"><button id="mode-live" aria-pressed="true">3D ビュー</button><button id="mode-reference" aria-pressed="false">検証画像</button></div>
+          <button id="reset" class="reset" title="カメラを初期位置に戻す">↺ <span>視点を戻す</span></button>
+        </div>
+        <div id="stage" class="stage">
+          <canvas tabindex="0" aria-label="3Dモデル。ドラッグで回転、スクロールでズーム"></canvas>
+          <div id="status" role="status" hidden></div>
+          <div class="view-tools">
+            <div id="angles" aria-label="視点"></div>
+            <button id="grid" aria-label="床のグリッド" title="床のグリッド" aria-pressed="true">▦</button>
+          </div>
+        </div>
+        <div id="references" hidden></div>
+        <div id="transport" class="transport">
+          <button id="play" class="play" aria-label="再生">▶</button>
+          <button id="prev" class="step" aria-label="前のフレーム">‹</button>
+          <output id="frame" for="scrub">17 / 33</output>
+          <button id="next" class="step" aria-label="次のフレーム">›</button>
+          <input id="scrub" type="range" min="1" max="33" value="17" aria-label="フレーム">
+          <select id="speed" aria-label="再生速度"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        </div>
+      </div>
+      <section class="details"><div><h2 id="tech"></h2><p id="description"></p></div><dl id="metrics"></dl></section>
+    </main>
+  </div>
+  <dialog id="lightbox"><button id="close" aria-label="画像を閉じる">×</button><img alt=""><p></p></dialog>
+  <script type="module" src="/main.js"></script>
+</body>
+</html>

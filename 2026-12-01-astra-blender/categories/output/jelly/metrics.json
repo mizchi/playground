@@ -1,0 +1,34 @@
+{
+  "category": "jelly",
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "timeline": {
+      "passed": true,
+      "checked_frames": 33,
+      "fps": 24.0
+    },
+    "deformation": {
+      "passed": true,
+      "initial_m": 0.20266173779964447,
+      "peak_m": 0.15807615220546722,
+      "ratio": 0.779999983824004
+    },
+    "return": {
+      "passed": true,
+      "error_m": 0.0
+    }
+  },
+  "measurements": [
+    [
+      "\u5098\u306e\u53ce\u7e2e\u7387",
+      22.000001617599597,
+      "%"
+    ],
+    [
+      "\u6700\u5927\u5e45",
+      20.266173779964447,
+      "cm"
+    ]
+  ]
+}

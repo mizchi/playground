@@ -1,0 +1,30 @@
+{
+  "brief": "丸い粘土のキツネ。彫り込んだ左右の眼窩と盛り上げた口元を持つ。片方の前足を上げて光の目印に触れ、ひと呼吸おいて元の姿勢に戻る。",
+  "units": "metres, +Z up, front towards -Y",
+  "sculpt": {
+    "head_object": "FoxHead",
+    "base_center": [0, 0, 1.62],
+    "base_radii": [0.42, 0.34, 0.35],
+    "probes": [
+      {"label": "socket_L", "xz": [-0.15, 1.69], "outward_range_m": [-0.065, -0.015]},
+      {"label": "socket_R", "xz": [0.15, 1.69], "outward_range_m": [-0.065, -0.015]},
+      {"label": "muzzle", "xz": [0, 1.54], "outward_range_m": [0.035, 0.11]}
+    ],
+    "probe_patch_radius_m": 0.01,
+    "back_max_error_m": 0.012,
+    "min_head_vertices": 4000
+  },
+  "rig": {
+    "armature": "FoxRig", "arm_mesh": "ReachArm", "upper": "Upper.Reach",
+    "lower": "Fore.Reach", "tip_group": "PawTip", "target": "ReachTarget",
+    "min_blended_vertices": 12, "max_weight_sum_error": 0.001,
+    "max_tip_skin_error_m": 0.035,
+    "target_nudge_m": [0, -0.03, 0], "max_nudge_error_m": 0.005
+  },
+  "motion": {
+    "fps": 24, "frames": [1, 49], "hold": [21, 29],
+    "contact_world_m": [0.72, -0.09, 1.48], "max_contact_error_m": 0.01,
+    "max_ik_error_m": 0.005, "max_return_error_m": 0.01,
+    "min_lift_m": 0.42
+  }
+}

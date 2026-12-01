@@ -1,0 +1,32 @@
+{
+  "category": "cellist",
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "timeline": {
+      "passed": true,
+      "checked_frames": 33,
+      "fps": 24.0
+    },
+    "prop_travel": {
+      "passed": true,
+      "travel_m": 0.10300000011920929
+    },
+    "return": {
+      "passed": true,
+      "error_m": 0.0
+    }
+  },
+  "measurements": [
+    [
+      "\u5f13\u306e\u79fb\u52d5",
+      10.300000011920929,
+      "cm"
+    ],
+    [
+      "\u5fa9\u5e30\u8aa4\u5dee",
+      0.0,
+      "mm"
+    ]
+  ]
+}

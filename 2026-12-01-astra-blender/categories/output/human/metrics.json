@@ -1,0 +1,65 @@
+{
+  "category": "human",
+  "blender": "5.0.1",
+  "passed": true,
+  "checks": {
+    "timeline": {
+      "passed": true,
+      "checked_frames": 33,
+      "fps": 24.0
+    },
+    "standing_height": {
+      "passed": true,
+      "height_m": 1.705999732017517
+    },
+    "leg_rig_L": {
+      "passed": true,
+      "blended_vertices": 96,
+      "live_ik": true
+    },
+    "leg_rig_R": {
+      "passed": true,
+      "blended_vertices": 96,
+      "live_ik": true
+    },
+    "pelvis_drop": {
+      "passed": true,
+      "drop_m": 0.16699999570846558
+    },
+    "both_knees_bend": {
+      "passed": true,
+      "gain_deg": {
+        "L": 54.233161962836334,
+        "R": 54.233161962836334
+      }
+    },
+    "feet_planted": {
+      "passed": true,
+      "max_floor_error_m": 0,
+      "max_sole_vertex_drift_m": 0
+    },
+    "ankles_track": {
+      "passed": true,
+      "max_ik_error_m": 6.959158321745433e-05
+    },
+    "pelvis_returns": {
+      "passed": true,
+      "error_m": 0.0
+    },
+    "editable_ankles": {
+      "passed": true,
+      "max_delta_error_m": {
+        "L": 5.343256286985027e-06,
+        "R": 1.981056877110208e-06
+      }
+    },
+    "sculpted_cheeks": {
+      "passed": true,
+      "peak_relief_m": {
+        "L": 0.004640810191631317,
+        "R": 0.00464080274105072
+      },
+      "max_back_change_m": 0
+    }
+  }
+}
