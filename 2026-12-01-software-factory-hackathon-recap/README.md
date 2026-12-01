@@ -258,5 +258,6 @@ Discord には画面キャプチャのみ。以下は画面から読み取れる
 - [Anvil: Building Kubernetes Controllers That Do Not Break](https://www.usenix.org/publications/loginonline/anvil-building-formally-verified-kubernetes-controllers)（形式検証された k8s コントローラ）
 - [バイブ形式手法のハマりどころ2選](https://blog.kuniwak.com/entry/vibe-fm)（Kuniwak）
 - [プログラミング言語の形式的意味論入門](https://www.amazon.co.jp/dp/4621307630)（G. ウィンスケル）
+- [トレーディングカードゲームの開発プロセス - Xross Starsの実例より学ぶマイルストーン管理とプロトタイピング](https://note.com/jey_p/n/nc8b8ef71a9ab#c027f05a-18bd-4cb1-8dac-1f3155306c6b)（Jey.P. / 吉田賢志、CEDEC2026 の講演録）。開発をフェイズに区切り、フェイズごとに「目標・制作内容・評価基準」を決め、マイルストーンで成果物を検証して次へ進むか決める（フェイズゲート）。リンク先のマスターフェイズでは、最初に「バランスが良い状態」を優先順位つきで定義し（先攻・後攻の勝率、決着ターンの分布、デッキやカードの選択肢など）、終盤ほど定量データを重視する。人の感覚では数 % の勝率差に気づけないので、試合結果をスプレッドシートに記録し続けて先攻有利を見つけた。「面白さ」のような機械で判定しにくい良さを、測れる指標に落としてゲートにする実例
 - masayannuu: [TLA+ / Quint の検証結果を図と画面イメージ付きの 1 枚 HTML に出すスキル](https://x.com/masayannu/status/2126306965794275764)（実ログの突合、変異体の反例トレース付き）
 - mizchi: [idealis](https://github.com/mizchi/idealis)（Quint と Alloy を混ぜたような、形式モデル駆動の検証ツールキット。Rust/Wasm, TypeScript, Go）
