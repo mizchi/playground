@@ -194,6 +194,18 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 
 本人のコメント: 実際に動かしたらヘンテコなゴミファクトリーだったが、仕組み自体は作りたかったものなので満足。
 
+コードから見た仕組み
+
+- **規模**: Python 標準ライブラリだけ（依存なし）。本体は約 4,100 行だが、夜間ループの核（runner / queue / guard / gates / agents / gitops）は合わせて約 770 行で、Web 管理画面（`web.py` 1,045 行）や新規アプリ作成・ひな形カタログのほうが大きい。テスト関数は 59 個（README の「6 passed なら OK」は古いまま）
+- **メインループ**: `Runner.run` が `ThreadPoolExecutor` で concurrency 本のワーカーを立て、各ワーカーがロックの中で `claim_next` してタスクを処理する（[runner.py#L49-L89](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/runner.py#L49-L89)）。止まるのは期限・件数上限・停止・「取れるタスクがなく running も 0」のとき。依存先が blocked になった後続は todo のまま取り出されず、夜は静かに終わる
+- **差し戻しで渡るのは文字列だけ**: `create_worktree` は毎回 `task/<ID>` ブランチを消して main の最新から作り直す（[gitops.py#L28-L35](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/gitops.py#L28-L35)）。前回のコードは残らず、次の試行にはゲート出力の末尾 4,000 字・安全柵の違反・レビューの指摘が「前回の試行からの差し戻し（最優先で対応すること）」としてプロンプトに入る（[runner.py#L230-L238](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/runner.py#L230-L238)）。前回のコードを渡して直させる go-kojo とは対照的
+- **エージェントの起動**: `run_agent` はベンダーを知らず、`hootl.toml` のコマンド配列をそのまま実行してプロンプトを stdin で渡す（[agents.py#L25-L46](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/agents.py#L25-L46)）。既定は計画が `claude -p --model opus`、実装が `claude -p --model sonnet --max-turns 80 --settings <権限>`、レビューが `codex exec --sandbox read-only`（[base.toml#L14-L32](https://github.com/fukudat412/hootl-sdd/blob/main/stacks/_common/base.toml#L14-L32)）。権限設定にはハーネス自身と `~/.config/hootl` への拒否を毎回必ず足し、採点する側を書き換えられないようにしている（[stacks.py#L196-L238](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/stacks.py#L196-L238)）
+- **安全柵の範囲**: 見るのは `git diff --name-status --no-renames base..HEAD` と差分本文だけ。変更なし・保護パスの変更・許可パス外の変更・テストの削除・`it.skip` や `@ts-ignore` などの追加を違反にする（[guard.py#L25-L54](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/guard.py#L25-L54)）。既存テストの期待値の書き換えは捕まえられず、レビューの「期待値が実装の写しなら fail」という基準に任せている
+- **verdict の読み取り**: 正規表現で `"verdict": "pass|fail"` を含むブロックを全部拾い、後ろから `json.loads` を試して最初に読めたものを採る。プロンプトの見本も正規表現には掛かるが JSON として読めないので捨てられる。読めなければ fail（[agents.py#L69-L82](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/agents.py#L69-L82)）。判定が返らないときは実装をやり直さず、レビューだけを 20 秒おきに最大 3 回再実行し、レビュー役の不調を実装の失点にしない（[runner.py#L165-L194](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/runner.py#L165-L194)）
+- **承認の代わりの機械の確認**: おまかせでは、仕様の凍結は `## やること` 見出しの有無、計画は stdout から `{"id"` で始まる行だけを拾い、id の重複・件数上限・存在しない依存・依存の輪（DFS）・空の受け入れ条件を確かめる（[specs.py#L139-L176](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/specs.py#L139-L176)）
+- **ネタ帳は 1 行のプロトコル**: エージェントは出力に `::idea {"title":..., "body":...}` を書くだけでよく、read-only のレビュー役でも案を出せる。タイトルから作った key を UNIQUE にして、一度捨てた案は二度と入らない（[ideas.py#L131-L144](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/ideas.py#L131-L144)）
+- **気になる点**: `merge_to_main` は `--no-ff` マージをロックで直列化し、衝突したら abort するだけ（[gitops.py#L93-L107](https://github.com/fukudat412/hootl-sdd/blob/main/hootl/gitops.py#L93-L107)）。マージ後の main でゲートを走らせ直す処理はなく、concurrency 2 以上では、別々に合格した変更が組み合わさった状態で検査されないまま main に入りうる（推測）
+
 - リポジトリ: https://github.com/fukudat412/hootl-sdd
 
 ## ゴメス@ジロウ — go-kojo
@@ -210,6 +222,18 @@ macOS 向けのネイティブ AI エージェント操作パネル兼ソフト�
 - 「モデルに自分の仕事を採点させない」。検品は import・行数・gofmt・依存・build・vet・受け入れケース実行・go test をコードで確認。どの担当もツールを持たず JSON を返すだけ
 - 企画会議モード（`kojo mix`）: 元ネタに無関係な素材をくじで掛け合わせ、企画係が案を書き、選考係が採点、上位を無人で製造し、最後に審査係が「面白かった 3 選」を選ぶ。斬新さをモデルに頼むとありがちな案に寄るので、組み合わせは乱数で決める
 - 当日だけで 22 本の CLI を出荷し、リポジトリに収録（`alignre`, `nengochk`, `rainbowqr`, `sl` など）
+
+コードから見た仕組み
+
+- **規模**: すべて Go。本体（`cmd/`・`internal/`）は約 5,800 行で、うち TUI（bubbletea 製のベルトコンベア画面）が約 2,350 行と 4 割を占める。工場の頭脳（受付・設計・検図・製造・検品・企画会議）は約 2,300 行
+- **モデルとの接点は 1 か所**: `internal/engine` が「プロンプトと JSON Schema を入れると JSON 値が 1 つ出てくる」形に絞ってある。呼び出しは `claude -p --safe-mode --tools "" --output-format json --no-session-persistence --json-schema …` で、`structured_output` だけを使う（[engine.go#L91-L97](https://github.com/dorako321/go-kojo/blob/main/internal/engine/engine.go#L91-L97)）。作業ディレクトリは空の一時フォルダ、環境変数は 8 個だけ通す。`kojo demo` の偽エンジンはスキーマ文字列から役を見分けて録画を返し、ビルドと検品は本物が走る
+- **モデルはファイルに触れない**: 製造係は `{status: ok|cannot|dispute, reason, main_go}` を返し、工場がそれを `main.go` に書く（[factory.go#L106-L110](https://github.com/dorako321/go-kojo/blob/main/internal/factory/factory.go#L106-L110)）。`dispute` は「受け入れケースが振る舞いと矛盾している」と製造係が異議を出す出口。go.mod や受け入れケースから作る表駆動の `main_test.go` はテンプレートから生成するので、テスト改ざんの検出が要らない構造になっている（[main_test.go.tmpl](https://github.com/dorako321/go-kojo/blob/main/internal/mold/templates/main_test.go.tmpl#L51-L69)）
+- **手直しは前回のコードを渡す**: 前回の `main.go` 全文と、落ちたゲートの Detail と Hint を付けて最大 2 回。最後の 1 回だけ救援モデルに替わる（[factory.go#L187-L190](https://github.com/dorako321/go-kojo/blob/main/internal/factory/factory.go#L187-L190)）。出力には `format.Source` を機械的に当て、「スタイルを手直しの理由にしない」
+- **検品**: import（`os/exec`・`syscall`・`unsafe` などを禁止。ここで落ちたら何もダウンロードも実行もしない）→ 行数・gofmt → 依存 → build → vet → 受け入れケース → go test の順（[inspect.go#L53-L93](https://github.com/dorako321/go-kojo/blob/main/internal/inspect/inspect.go#L53-L93)）。全製品共通の契約として `-h` に "Usage:"、`-version` が 1 行、未知のフラグで exit 2、の 3 件を足す。ケースは空の一時フォルダ・最小限の環境変数・10 秒で実行し、標準入力を待って止まる製品を落とす
+- **検図は期待値を見せずに解かせる**: 仕様から期待値を抜いた版を検図係に渡してケースごとの exit と stdout を導かせ、設計側の期待値の判定関数（検品で実際の出力に当てるのと同じもの）を検図の答えに当てる。どちらが正しいかはモデルに聞かない（[order.go#L415-L469](https://github.com/dorako321/go-kojo/blob/main/internal/order/order.go#L415-L469)）。乱数や時刻が絡むケースは除外し、食い違いがあれば設計係に 1 回だけ戻す
+- **対話と無人の差**: 対話モードでは製造の失敗が会話に積まれ、受付を飛ばして設計係に直行し、直した仕様を人がもう一度承認する。無人の `order.Auto` は受付の質問に推奨の選択肢（先頭）で答え、企画会議では製造に落ちたらディレクトリごと消して終わる（[mix.go#L312-L364](https://github.com/dorako321/go-kojo/blob/main/internal/mix/mix.go#L312-L364)）
+- **企画会議のくじと選抜**: 棚の製品と内蔵の定番 7 件を交互に並べ、52 件の素材を重複なく割り当てる（シードは起動時刻）。選考の点数は `2×面白い + 2×作れる + 使う + 新しい`（[mix.go#L72](https://github.com/dorako321/go-kojo/blob/main/internal/mix/mix.go#L72)）で並べ、「作れる」が 3 以上の案だけを上から採る。採った案は goroutine で並行製造する。回数の上限は「目標本数 ÷ 1 回の本数 + 3」回で、1 本もできない回が 2 回続いたら打ち切る
+- **生成物**: `sl` は 6 行の静止画を exact で固定した仕様で、本家のように走りはしない（「`main.go` 1 枚、全画面は作らない」の制約に丸めた結果）。`alignre` は全角を 2 桁と数えて正規表現の一致位置を揃え、実用になる出来
 
 - リポジトリ: https://github.com/dorako321/go-kojo
 
