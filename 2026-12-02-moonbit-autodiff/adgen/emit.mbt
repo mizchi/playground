@@ -218,7 +218,8 @@ fn Printer::stmt(self : Printer, s : IStmt) -> Unit {
                 self.counter += 1
                 let t = "__o\{self.counter}"
                 pats.push(t)
-                moves.push("\{v} = \{t}")
+                let kw = if self.inline.contains(v) { "let " } else { "" }
+                moves.push("\{kw}\{v} = \{t}")
               }
             }
           }

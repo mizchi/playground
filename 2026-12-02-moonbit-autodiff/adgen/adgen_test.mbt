@@ -393,26 +393,23 @@ test "errors: struct values" {
       #|in fn `f` (line 6): missing field `b` in a `P` literal
     ),
   )
-  inspect(
-    gen_error(
-      defs +
-      (
-        #|#autodiff.forward(d, Dual, Dual)
-        #|fn mk(x : Double) -> P {
-        #|  { a: x, b: x }
-        #|}
-        #|
-        #|#autodiff.forward(d2, Dual, Dual)
-        #|fn w(x : Double) -> Double {
-        #|  let (p, _) = d(x, 1.0)
-        #|  p.a
-        #|}
-      ),
-    ),
-    content=(
-      #|in fn `w` (line 11): `d` has struct parameters or results; calling it from differentiated code is not supported
+  // a derivative with a struct interface is called through its flattened form
+  let out = @adgen.generate(
+    defs +
+    (
+      #|#autodiff.forward(d, Dual, Dual)
+      #|fn mk(x : Double) -> P {
+      #|  { a: x, b: x }
+      #|}
+      #|
+      #|#autodiff.forward(d2, Dual, Dual)
+      #|fn w(x : Double) -> Double {
+      #|  let (p, _) = d(x, 1.0)
+      #|  p.a
+      #|}
     ),
   )
+  assert_true(out.contains("fn __ad_fwd_d("))
   inspect(
     gen_error(
       defs +

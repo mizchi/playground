@@ -482,11 +482,25 @@ pub fn generate(
             wrap_reverse(ctx, iface, lf, a.out_name, d.vis, doc, acts, ret)
         }
         ctx.lfns.set(a.out_name, gen)
+        // a wrapper is called from differentiated code through its
+        // flattened form
+        let (flat_name, flat_writes) = if wrapped {
+          let fname = flat_prefix + mangle(a.out_name)
+          match ctx.flatten_wrapper(gen, fname) {
+            Some((flf, w)) => {
+              ctx.lfns.set(fname, flf)
+              (fname, w)
+            }
+            None => ("", [])
+          }
+        } else {
+          (a.out_name, [])
+        }
         sigs.set(a.out_name, {
           params: gen.param_types(),
           rets: gen.ret_types(),
-          flat: if wrapped { "" } else { a.out_name },
-          writes: [],
+          flat: flat_name,
+          writes: flat_writes,
         })
         outputs[i].push(gen)
       }
