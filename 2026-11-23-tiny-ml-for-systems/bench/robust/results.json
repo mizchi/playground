@@ -1,0 +1,1322 @@
+[
+ {
+  "seed": 2026,
+  "cap": 0.0025,
+  "rows": {
+   "LRU (admit all)": [
+    10.69,
+    5.06
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    14.66,
+    8.06
+   ],
+   "moka 0.12 (TinyLFU)": [
+    30.54,
+    7.91
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    16.39,
+    9.39
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    18.79,
+    10.97
+   ],
+   "LRU + rust-own-logreg p>0.2 (tuned)": [
+    21.44,
+    13.05
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    20.43,
+    12.19
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    20.09,
+    12.53
+   ],
+   "LRU + oracle (future)": [
+    21.11,
+    13.77
+   ],
+   "TTL cache, constant TTL=773": [
+    10.38,
+    4.9
+   ],
+   "LRU + TinyLFU gate (own)": [
+    22.29,
+    11.47
+   ],
+   "TTL cache, learned jax-bhr": [
+    20.19,
+    13.0
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    22.76,
+    12.67
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    26.57,
+    11.56
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    27.66,
+    11.72
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    30.32,
+    10.84
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    29.96,
+    11.42
+   ],
+   "TTL cache, learned jax-ohr": [
+    33.25,
+    6.81
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    33.14,
+    7.06
+   ]
+  },
+  "moka_span": [
+   30.34,
+   30.71,
+   7.53,
+   8.2
+  ]
+ },
+ {
+  "seed": 2026,
+  "cap": 0.005,
+  "rows": {
+   "LRU (admit all)": [
+    14.66,
+    8.08
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    20.23,
+    12.86
+   ],
+   "moka 0.12 (TinyLFU)": [
+    35.81,
+    11.69
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    22.52,
+    15.07
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    23.85,
+    14.75
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    23.51,
+    15.25
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    25.41,
+    17.52
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    25.54,
+    17.25
+   ],
+   "LRU + oracle (future)": [
+    27.13,
+    19.14
+   ],
+   "TTL cache, constant TTL=1546": [
+    14.22,
+    7.72
+   ],
+   "LRU + TinyLFU gate (own)": [
+    25.08,
+    13.23
+   ],
+   "TTL cache, learned jax-bhr": [
+    24.14,
+    16.84
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    28.53,
+    16.86
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    32.3,
+    16.57
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    34.33,
+    16.71
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    35.76,
+    15.84
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    36.3,
+    16.08
+   ],
+   "TTL cache, learned jax-ohr": [
+    40.0,
+    8.76
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    40.32,
+    10.12
+   ]
+  },
+  "moka_span": [
+   35.76,
+   35.85,
+   11.49,
+   11.89
+  ]
+ },
+ {
+  "seed": 2026,
+  "cap": 0.01,
+  "rows": {
+   "LRU (admit all)": [
+    20.03,
+    12.74
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    28.28,
+    19.93
+   ],
+   "moka 0.12 (TinyLFU)": [
+    41.37,
+    16.68
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    31.23,
+    22.69
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    30.06,
+    20.13
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    30.41,
+    21.62
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    31.79,
+    23.41
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    32.14,
+    23.87
+   ],
+   "LRU + oracle (future)": [
+    35.41,
+    26.44
+   ],
+   "TTL cache, constant TTL=3093": [
+    19.28,
+    12.07
+   ],
+   "LRU + TinyLFU gate (own)": [
+    27.27,
+    16.44
+   ],
+   "TTL cache, learned jax-bhr": [
+    30.73,
+    22.33
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    36.77,
+    22.36
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    38.98,
+    21.96
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    42.09,
+    22.2
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    41.95,
+    21.33
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    43.67,
+    21.62
+   ],
+   "TTL cache, learned jax-ohr": [
+    47.6,
+    13.15
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    47.32,
+    16.5
+   ]
+  },
+  "moka_span": [
+   41.2,
+   41.7,
+   15.62,
+   17.36
+  ]
+ },
+ {
+  "seed": 2026,
+  "cap": 0.02,
+  "rows": {
+   "LRU (admit all)": [
+    27.45,
+    19.08
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    39.12,
+    29.39
+   ],
+   "moka 0.12 (TinyLFU)": [
+    46.82,
+    22.96
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    41.89,
+    31.93
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    37.75,
+    27.08
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    40.19,
+    29.81
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    38.5,
+    30.19
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    41.61,
+    32.11
+   ],
+   "LRU + oracle (future)": [
+    44.12,
+    33.89
+   ],
+   "TTL cache, constant TTL=6185": [
+    25.91,
+    17.72
+   ],
+   "LRU + TinyLFU gate (own)": [
+    32.31,
+    20.92
+   ],
+   "TTL cache, learned jax-bhr": [
+    40.09,
+    29.62
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    45.67,
+    29.8
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    46.68,
+    29.29
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    49.52,
+    29.3
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    49.21,
+    28.58
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    50.87,
+    28.66
+   ],
+   "TTL cache, learned jax-ohr": [
+    52.93,
+    22.78
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    53.03,
+    23.89
+   ]
+  },
+  "moka_span": [
+   46.64,
+   47.17,
+   22.65,
+   23.13
+  ]
+ },
+ {
+  "seed": 2026,
+  "cap": 0.05,
+  "rows": {
+   "LRU (admit all)": [
+    40.21,
+    30.35
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    53.95,
+    42.11
+   ],
+   "moka 0.12 (TinyLFU)": [
+    52.9,
+    30.91
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    53.27,
+    41.48
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    48.35,
+    36.01
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    47.71,
+    36.57
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    46.7,
+    36.58
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    51.52,
+    39.35
+   ],
+   "LRU + oracle (future)": [
+    52.84,
+    41.3
+   ],
+   "TTL cache, constant TTL=15463": [
+    37.07,
+    27.66
+   ],
+   "LRU + TinyLFU gate (own)": [
+    39.15,
+    27.25
+   ],
+   "TTL cache, learned jax-bhr": [
+    53.72,
+    41.33
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    54.79,
+    40.31
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    56.12,
+    40.94
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    56.69,
+    39.92
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    57.6,
+    40.03
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    57.82,
+    39.15
+   ],
+   "TTL cache, learned jax-ohr": [
+    58.37,
+    35.27
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    58.42,
+    35.24
+   ]
+  },
+  "moka_span": [
+   52.7,
+   53.19,
+   30.73,
+   31.2
+  ]
+ },
+ {
+  "seed": 1,
+  "cap": 0.0025,
+  "rows": {
+   "LRU (admit all)": [
+    10.88,
+    5.57
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    15.02,
+    8.76
+   ],
+   "moka 0.12 (TinyLFU)": [
+    29.83,
+    8.82
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    16.98,
+    9.91
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    17.95,
+    9.94
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    19.74,
+    11.9
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    19.04,
+    11.3
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    20.5,
+    12.88
+   ],
+   "LRU + oracle (future)": [
+    21.96,
+    13.95
+   ],
+   "TTL cache, constant TTL=781": [
+    10.56,
+    5.34
+   ],
+   "LRU + TinyLFU gate (own)": [
+    21.89,
+    11.48
+   ],
+   "TTL cache, learned jax-bhr": [
+    21.06,
+    12.85
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    23.66,
+    12.79
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    28.72,
+    12.2
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    29.09,
+    12.26
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    31.51,
+    11.04
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    30.93,
+    11.72
+   ],
+   "TTL cache, learned jax-ohr": [
+    32.99,
+    6.84
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    33.17,
+    8.6
+   ]
+  },
+  "moka_span": [
+   29.73,
+   29.91,
+   8.12,
+   9.76
+  ]
+ },
+ {
+  "seed": 1,
+  "cap": 0.005,
+  "rows": {
+   "LRU (admit all)": [
+    14.98,
+    8.73
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    20.74,
+    13.38
+   ],
+   "moka 0.12 (TinyLFU)": [
+    35.98,
+    12.13
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    23.31,
+    15.38
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    23.31,
+    14.17
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    24.1,
+    15.78
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    24.91,
+    16.38
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    25.93,
+    17.69
+   ],
+   "LRU + oracle (future)": [
+    27.84,
+    19.41
+   ],
+   "TTL cache, constant TTL=1562": [
+    14.53,
+    8.41
+   ],
+   "LRU + TinyLFU gate (own)": [
+    25.66,
+    13.81
+   ],
+   "TTL cache, learned jax-bhr": [
+    25.31,
+    16.98
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    29.8,
+    16.93
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    33.04,
+    16.57
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    34.84,
+    16.7
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    36.31,
+    15.64
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    36.8,
+    16.17
+   ],
+   "TTL cache, learned jax-ohr": [
+    39.78,
+    8.95
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    40.32,
+    12.04
+   ]
+  },
+  "moka_span": [
+   35.89,
+   36.14,
+   11.9,
+   12.28
+  ]
+ },
+ {
+  "seed": 1,
+  "cap": 0.01,
+  "rows": {
+   "LRU (admit all)": [
+    20.49,
+    13.21
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    28.91,
+    20.39
+   ],
+   "moka 0.12 (TinyLFU)": [
+    41.48,
+    17.17
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    31.91,
+    23.08
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    30.99,
+    20.84
+   ],
+   "LRU + rust-own-logreg p>0.2 (tuned)": [
+    33.22,
+    23.59
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    31.82,
+    23.37
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    32.66,
+    24.15
+   ],
+   "LRU + oracle (future)": [
+    36.28,
+    26.59
+   ],
+   "TTL cache, constant TTL=3125": [
+    19.69,
+    12.54
+   ],
+   "LRU + TinyLFU gate (own)": [
+    28.09,
+    16.73
+   ],
+   "TTL cache, learned jax-bhr": [
+    30.73,
+    22.26
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    37.23,
+    22.89
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    39.33,
+    21.94
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    42.37,
+    22.49
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    42.56,
+    21.48
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    44.07,
+    22.01
+   ],
+   "TTL cache, learned jax-ohr": [
+    47.65,
+    13.65
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    47.51,
+    16.82
+   ]
+  },
+  "moka_span": [
+   41.36,
+   41.55,
+   17.05,
+   17.3
+  ]
+ },
+ {
+  "seed": 1,
+  "cap": 0.02,
+  "rows": {
+   "LRU (admit all)": [
+    28.02,
+    19.61
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    39.73,
+    29.93
+   ],
+   "moka 0.12 (TinyLFU)": [
+    46.87,
+    23.11
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    42.34,
+    32.26
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    39.35,
+    28.32
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    40.53,
+    29.99
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    39.92,
+    30.72
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    40.53,
+    30.19
+   ],
+   "LRU + oracle (future)": [
+    44.53,
+    34.25
+   ],
+   "TTL cache, constant TTL=6249": [
+    26.46,
+    18.25
+   ],
+   "LRU + TinyLFU gate (own)": [
+    32.31,
+    20.82
+   ],
+   "TTL cache, learned jax-bhr": [
+    39.77,
+    30.17
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    45.81,
+    30.52
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    46.51,
+    29.84
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    49.69,
+    30.01
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    49.23,
+    29.11
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    51.12,
+    29.57
+   ],
+   "TTL cache, learned jax-ohr": [
+    53.21,
+    23.27
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    53.26,
+    24.4
+   ]
+  },
+  "moka_span": [
+   46.56,
+   47.19,
+   23.05,
+   23.19
+  ]
+ },
+ {
+  "seed": 1,
+  "cap": 0.05,
+  "rows": {
+   "LRU (admit all)": [
+    40.64,
+    30.68
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    54.43,
+    42.52
+   ],
+   "moka 0.12 (TinyLFU)": [
+    53.18,
+    31.39
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    53.7,
+    41.78
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    49.16,
+    36.65
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    47.67,
+    36.77
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    48.81,
+    37.96
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    51.74,
+    39.77
+   ],
+   "LRU + oracle (future)": [
+    53.09,
+    41.44
+   ],
+   "TTL cache, constant TTL=15623": [
+    37.55,
+    27.96
+   ],
+   "LRU + TinyLFU gate (own)": [
+    35.72,
+    24.5
+   ],
+   "TTL cache, learned jax-bhr": [
+    54.17,
+    41.73
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    55.08,
+    40.84
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    56.37,
+    41.18
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    56.8,
+    40.4
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    57.05,
+    40.89
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    57.34,
+    39.96
+   ],
+   "TTL cache, learned jax-ohr": [
+    58.4,
+    35.85
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    58.46,
+    35.68
+   ]
+  },
+  "moka_span": [
+   52.94,
+   53.47,
+   31.16,
+   31.58
+  ]
+ },
+ {
+  "seed": 2,
+  "cap": 0.0025,
+  "rows": {
+   "LRU (admit all)": [
+    10.71,
+    9.34
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    14.75,
+    12.08
+   ],
+   "moka 0.12 (TinyLFU)": [
+    30.8,
+    12.34
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    16.61,
+    13.19
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    17.55,
+    14.01
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    19.3,
+    14.95
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    19.32,
+    15.09
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    20.99,
+    16.45
+   ],
+   "LRU + oracle (future)": [
+    21.42,
+    17.33
+   ],
+   "TTL cache, constant TTL=755": [
+    10.29,
+    9.09
+   ],
+   "LRU + TinyLFU gate (own)": [
+    21.6,
+    15.3
+   ],
+   "TTL cache, learned jax-bhr": [
+    20.37,
+    16.09
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    22.93,
+    16.06
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    28.66,
+    15.26
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    28.91,
+    15.46
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    31.22,
+    13.88
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    30.55,
+    14.97
+   ],
+   "TTL cache, learned jax-ohr": [
+    31.73,
+    5.94
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    33.2,
+    11.7
+   ]
+  },
+  "moka_span": [
+   30.73,
+   30.85,
+   11.9,
+   12.65
+  ]
+ },
+ {
+  "seed": 2,
+  "cap": 0.005,
+  "rows": {
+   "LRU (admit all)": [
+    14.69,
+    12.05
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    20.39,
+    16.42
+   ],
+   "moka 0.12 (TinyLFU)": [
+    35.74,
+    15.87
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    22.89,
+    18.28
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    22.42,
+    17.11
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    23.97,
+    18.82
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    23.98,
+    19.48
+   ],
+   "LRU + rust-own-mlp16 p>0.2 (tuned)": [
+    25.45,
+    20.46
+   ],
+   "LRU + oracle (future)": [
+    27.48,
+    22.14
+   ],
+   "TTL cache, constant TTL=1511": [
+    14.06,
+    11.57
+   ],
+   "LRU + TinyLFU gate (own)": [
+    23.79,
+    16.79
+   ],
+   "TTL cache, learned jax-bhr": [
+    25.3,
+    20.2
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    29.97,
+    20.15
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    32.9,
+    19.7
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    34.88,
+    19.83
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    36.22,
+    18.89
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    36.75,
+    19.4
+   ],
+   "TTL cache, learned jax-ohr": [
+    38.53,
+    8.11
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    40.29,
+    14.53
+   ]
+  },
+  "moka_span": [
+   35.53,
+   35.93,
+   15.56,
+   16.05
+  ]
+ },
+ {
+  "seed": 2,
+  "cap": 0.01,
+  "rows": {
+   "LRU (admit all)": [
+    20.1,
+    16.16
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    28.38,
+    22.82
+   ],
+   "moka 0.12 (TinyLFU)": [
+    41.27,
+    20.99
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    31.51,
+    25.37
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    29.9,
+    22.57
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    30.52,
+    24.24
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    30.85,
+    25.13
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    30.84,
+    24.68
+   ],
+   "LRU + oracle (future)": [
+    35.68,
+    28.72
+   ],
+   "TTL cache, constant TTL=3021": [
+    19.09,
+    15.41
+   ],
+   "LRU + TinyLFU gate (own)": [
+    26.99,
+    19.46
+   ],
+   "TTL cache, learned jax-bhr": [
+    31.91,
+    24.88
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    37.89,
+    25.29
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    40.45,
+    24.66
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    43.04,
+    25.03
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    43.08,
+    24.07
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    44.43,
+    24.53
+   ],
+   "TTL cache, learned jax-ohr": [
+    47.67,
+    17.19
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    47.36,
+    20.2
+   ]
+  },
+  "moka_span": [
+   40.95,
+   41.44,
+   20.11,
+   21.54
+  ]
+ },
+ {
+  "seed": 2,
+  "cap": 0.02,
+  "rows": {
+   "LRU (admit all)": [
+    27.45,
+    22.06
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    39.06,
+    31.56
+   ],
+   "moka 0.12 (TinyLFU)": [
+    46.52,
+    26.44
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    41.99,
+    33.96
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    38.02,
+    28.67
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    40.13,
+    32.03
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    37.52,
+    30.85
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    40.36,
+    32.52
+   ],
+   "LRU + oracle (future)": [
+    44.35,
+    35.84
+   ],
+   "TTL cache, constant TTL=6042": [
+    25.61,
+    20.51
+   ],
+   "LRU + TinyLFU gate (own)": [
+    31.86,
+    23.88
+   ],
+   "TTL cache, learned jax-bhr": [
+    39.5,
+    31.73
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    46.35,
+    32.29
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    47.34,
+    31.48
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    50.27,
+    31.67
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    49.87,
+    30.72
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    51.36,
+    31.2
+   ],
+   "TTL cache, learned jax-ohr": [
+    52.7,
+    24.35
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    52.73,
+    24.85
+   ]
+  },
+  "moka_span": [
+   46.4,
+   46.61,
+   26.35,
+   26.5
+  ]
+ },
+ {
+  "seed": 2,
+  "cap": 0.05,
+  "rows": {
+   "LRU (admit all)": [
+    40.11,
+    32.44
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    53.84,
+    43.93
+   ],
+   "moka 0.12 (TinyLFU)": [
+    53.19,
+    33.1
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    53.36,
+    43.39
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    48.52,
+    37.51
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    50.57,
+    40.66
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    45.92,
+    36.99
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    51.32,
+    41.28
+   ],
+   "LRU + oracle (future)": [
+    52.65,
+    43.03
+   ],
+   "TTL cache, constant TTL=15106": [
+    36.64,
+    29.58
+   ],
+   "LRU + TinyLFU gate (own)": [
+    37.52,
+    29.07
+   ],
+   "TTL cache, learned jax-bhr": [
+    53.08,
+    42.79
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    54.35,
+    41.94
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    55.92,
+    42.63
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    56.84,
+    41.41
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    57.22,
+    41.82
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    57.54,
+    40.78
+   ],
+   "TTL cache, learned jax-ohr": [
+    58.57,
+    37.59
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    58.62,
+    37.43
+   ]
+  },
+  "moka_span": [
+   53.02,
+   53.28,
+   32.93,
+   33.36
+  ]
+ }
+]

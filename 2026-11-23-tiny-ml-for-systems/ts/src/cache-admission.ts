@@ -5,7 +5,8 @@
 // これはトレースを後から見れば自動で付く (人手のアノテーション不要) のが重要なポイント。
 import { auc, MLP, mulberry32, type Rng } from "./nn.ts";
 
-const rng = mulberry32(2026);
+// トレースの乱数の種。SEED で差し替えられる (頑健性の確認で、トレースを変えるため)
+const rng = mulberry32(Number(process.env.SEED ?? 2026));
 const T = 600_000;
 const TRAIN_FRAC = 0.3;
 
@@ -144,7 +145,9 @@ const catalogBytes = (() => {
 
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`.padStart(7);
 
-for (const capFrac of [0.005, 0.02]) {
+// DUMP_DIR のときは、DUMP_CAP (既定 0.005) の容量 1 つだけを書き出す
+const capFracs = process.env.DUMP_DIR ? [Number(process.env.DUMP_CAP ?? 0.005)] : [0.005, 0.02];
+for (const capFrac of capFracs) {
   const capacity = Math.floor(catalogBytes * capFrac);
   // ラベルの地平線 H: キャッシュ容量 ÷ 平均オブジェクトサイズ ≒ LRU で生き残れるリクエスト数の目安
   const meanReqSize = trace.reduce((s, r) => s + r.size, 0) / T;
