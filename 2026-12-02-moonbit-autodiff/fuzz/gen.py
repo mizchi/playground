@@ -6,7 +6,9 @@ With `ext`, the functions also use the syntax added later: break / continue /
 early return / guard, for-each loops, local array literals, allocation inside
 loops, `.copy()`, min / max / abs, global constants and `@math.PI`.
 `full` adds closures (lambdas, arrow functions, local `fn`s with an early
-return, `map` / `fold` / `eachi`, mutation of captured variables) and struct
+return, `map` / `fold` / `eachi`, mutation of captured variables), function
+values (higher-order functions, closures returned from functions or chosen
+by `if` / `match`, arrays of closures) and struct
 values (literals, locals, field reads / writes, calls returning or writing a
 struct).
 
@@ -191,7 +193,7 @@ class Gen:
         r = self.rng
         p = "  " * ind
         e = lambda d=2: self.expr(scope, d)
-        k = r.randrange(14 if self.full else 8)
+        k = r.randrange(17 if self.full else 8)
         if k >= 8:
             return self.full_stmt(scope, depth, ind, k)
         if k == 0 and scope.get("loop") == "for":
@@ -298,11 +300,62 @@ class Gen:
             line = f"{p}let {v} = xs.fold(init={e(1)}, (acc, t) => acc * 0.5 + {body})"
             scope["dbl"].append(v)
             return [line]
+        if k == 14:
+            # a function value chosen at run time
+            g = self.fresh("fv")
+            a, b = self.fn_value(scope), self.fn_value(scope)
+            if r.random() < 0.5:
+                line = f"{p}let {g} = if {e(1)} > {e(1)} {{ {a} }} else {{ {b} }}"
+            else:
+                line = f"{p}let {g} = match {self.idx(scope)} {{ 0 => {a}; 1 => {b}; _ => {self.fn_value(scope)} }}"
+            scope["fns"].append((g, 1))
+            return [line]
+        if k == 15:
+            # an array of function values, indexed and iterated
+            fs = self.fresh("fs")
+            n = r.randrange(2, 4)
+            items = ", ".join(self.fn_value(scope) for _ in range(n))
+            v = self.fresh("v")
+            lines = [f"{p}let {fs} = [{items}]"]
+            if scope["muts"] and r.random() < 0.5:
+                m = r.choice(scope["muts"])
+                lines += [
+                    f"{p}for fe in {fs} {{",
+                    f"{p}  {m} = {m} * 0.5 + fe({e(1)})",
+                    f"{p}}}",
+                ]
+            lines.append(f"{p}let {v} = {fs}[{self.idx(scope)} % {n}]({e()})")
+            scope["dbl"].append(v)
+            return lines
+        if k == 16:
+            # higher-order top-level functions
+            v = self.fresh("v")
+            if r.random() < 0.5:
+                line = f"{p}let {v} = hof_apply({self.fn_value(scope)}, {e()})"
+                scope["dbl"].append(v)
+            else:
+                line = f"{p}let {v} = hof_compose({self.fn_value(scope)}, {self.fn_value(scope)})"
+                scope["fns"].append((v, 1))
+            return [line]
         if k == 13 and scope["muts"]:
             m = r.choice(scope["muts"])
             body = self.expr(self.body_scope(scope, ["t"]), 2)
             return [f"{p}xs.eachi(fn(ii, t) {{ {m} = {m} * 0.5 + 0.1 * ii.to_double() * {body} }})"]
         return None
+
+    def fn_value(self, scope):
+        """An expression denoting a `(Double) -> Double`."""
+        r = self.rng
+        unary = [f for f, n in scope["fns"] if n == 1]
+        k = r.randrange(5)
+        if k == 0 and unary:
+            return r.choice(unary)
+        if k == 1:
+            return "fn_sq"
+        if k == 2:
+            return f"hof_scale({self.expr(scope, 1)})"
+        body = self.expr(self.body_scope(scope, ["t"]), 2)
+        return f"fn(t : Double) {{ {body} }}"
 
     def function(self, name):
         r = self.rng
@@ -360,6 +413,27 @@ fn pt_mix(s : Pt, k : Double) -> Pt {
 #autodiff.differentiable
 fn pt_push(s : Pt, k : Double) -> Unit {
   s.a = s.a + @math.tanh(k * s.b)
+}
+
+///|
+#autodiff.differentiable
+fn fn_sq(t : Double) -> Double {
+  t * @math.tanh(t)
+}
+
+///|
+fn hof_apply(f : (Double) -> Double, x : Double) -> Double {
+  f(x) + 0.5 * f(0.5 * x)
+}
+
+///|
+fn hof_scale(k : Double) -> (Double) -> Double {
+  fn(t) { @math.tanh(k) * t }
+}
+
+///|
+fn hof_compose(f : (Double) -> Double, g : (Double) -> Double) -> (Double) -> Double {
+  fn(t) { f(0.5 * g(t)) }
 }
 """
 

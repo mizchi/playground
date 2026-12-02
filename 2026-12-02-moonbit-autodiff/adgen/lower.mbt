@@ -760,9 +760,18 @@ fn Lowerer::closure_ret(self : Lowerer, h : String, args : Array[Arg]) -> Ty? {
       m.set(p.0, t)
     }
   }
+  // the body is typed in the closure's own scope
+  let saved_scopes = self.scopes
+  let saved_hints = self.hint_scopes.copy()
+  self.scopes = c.scopes
+  self.hint_scopes.clear()
   self.hint_scopes.push(m)
   let r = self.hint_block(c.body)
-  self.hint_scopes.pop() |> ignore
+  self.hint_scopes.clear()
+  for x in saved_hints {
+    self.hint_scopes.push(x)
+  }
+  self.scopes = saved_scopes
   self.hinting.remove(h)
   r
 }
