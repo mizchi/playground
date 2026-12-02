@@ -15,7 +15,17 @@ use std::fs;
 use std::time::Instant;
 use tiny_ml::{hashed_ngrams, urls, Mlp, Rng};
 
-const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../data");
+/// データの置き場所。環境変数 BENCH_DATA で差し替えられる (条件ごとにデータを分けて回すため)
+struct DataDir;
+impl std::fmt::Display for DataDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match std::env::var("BENCH_DATA") {
+            Ok(d) => f.write_str(&d),
+            Err(_) => f.write_str(concat!(env!("CARGO_MANIFEST_DIR"), "/../data")),
+        }
+    }
+}
+const DATA: DataDir = DataDir;
 
 fn write_f32(path: &str, xs: &[f32]) {
     fs::write(path, xs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
@@ -172,6 +182,9 @@ fn write_scores() {
         let s: Vec<f32> = (0..n).map(|i| m.predict(&x[i * d..(i + 1) * d])).collect();
         write_f32(&format!("{DATA}/scores/{name}.f32"), &s);
         println!("wrote scores/{name}.f32");
+    }
+    if std::env::var("SKIP_PERPETUAL").is_ok() {
+        return;
     }
     let xcol = col_major(xtr, train, d);
     let y64: Vec<f64> = ytr.iter().map(|&v| v as f64).collect();
@@ -374,16 +387,32 @@ fn simulate() {
     // 特徴量 9 列目 = 過去に見たことがあるか
     rows.push(("LRU + doorkeeper (2nd hit)".into(), lru_with(&ids, &sizes, cap, |t| x[t * 11 + 9] > 0.5)));
 
-    let moka: moka::sync::Cache<u32, u32> =
-        moka::sync::Cache::builder().max_capacity(cap).weigher(|_k, v: &u32| *v).build();
-    rows.push(("moka 0.12 (TinyLFU)".into(), measure(&ids, &sizes, |t| {
-        let hit = moka.get(&ids[t]).is_some();
-        if !hit {
-            moka.insert(ids[t], sizes[t]);
-        }
-        moka.run_pending_tasks();
-        hit
-    })));
+    // moka は実行ごとに結果が少し揺れるので、MOKA_RUNS 回 (既定 1) 回して平均と幅を出す
+    let runs: usize = std::env::var("MOKA_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut mk = vec![];
+    for _ in 0..runs {
+        let moka: moka::sync::Cache<u32, u32> =
+            moka::sync::Cache::builder().max_capacity(cap).weigher(|_k, v: &u32| *v).build();
+        mk.push(measure(&ids, &sizes, |t| {
+            let hit = moka.get(&ids[t]).is_some();
+            if !hit {
+                moka.insert(ids[t], sizes[t]);
+            }
+            moka.run_pending_tasks();
+            hit
+        }));
+    }
+    let avg = |f: fn(&Hit) -> f64| mk.iter().map(f).sum::<f64>() / mk.len() as f64;
+    let span = |f: fn(&Hit) -> f64| {
+        let v: Vec<f64> = mk.iter().map(f).collect();
+        (v.iter().cloned().fold(f64::MAX, f64::min), v.iter().cloned().fold(f64::MIN, f64::max))
+    };
+    if runs > 1 {
+        let (lo, hi) = span(|h| h.ohr);
+        let (blo, bhi) = span(|h| h.bhr);
+        println!("moka over {runs} runs: OHR {:.2}-{:.2}%, BHR {:.2}-{:.2}%", lo * 100.0, hi * 100.0, blo * 100.0, bhi * 100.0);
+    }
+    rows.push(("moka 0.12 (TinyLFU)".into(), Hit { ohr: avg(|h| h.ohr), bhr: avg(|h| h.bhr) }));
 
     let mut qc = quick_cache::unsync::Cache::with_weighter(100_000, cap, SizeWeighter);
     rows.push(("quick_cache 0.7 (S3-FIFO)".into(), measure(&ids, &sizes, |t| {
