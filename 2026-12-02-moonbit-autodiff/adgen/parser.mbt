@@ -2,6 +2,8 @@
 priv struct Parser {
   toks : Array[Token]
   mut pos : Int32
+  /// inside a `match` guard, `x =>` ends the guard instead of starting a lambda
+  mut in_guard : Bool
 }
 
 ///|
@@ -368,13 +370,14 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
           BoolLit(false)
         }
         "if" => self.parse_if()
+        "match" => self.parse_match()
         "fn" => {
           ignore(self.next())
           self.parse_fn_lambda(None)
         }
         _ => {
           ignore(self.next())
-          if self.at("=>") {
+          if self.at("=>") && !self.in_guard {
             return Lambda([(t.text, None)], None, self.parse_arrow_body(), None)
           }
           if self.at("::") {
@@ -392,7 +395,7 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
         }
       }
     Sym =>
-      if t.text == "(" && self.at_arrow_params() {
+      if t.text == "(" && !self.in_guard && self.at_arrow_params() {
         let ps = self.parse_lambda_params()
         Lambda(ps, None, self.parse_arrow_body(), None)
       } else if t.text == "(" {
@@ -458,6 +461,183 @@ fn Parser::parse_if(self : Parser) -> Expr raise ParseError {
   } else {
     If(cond, thn, None)
   }
+}
+
+///|
+fn Parser::parse_match(self : Parser) -> Expr raise ParseError {
+  self.expect("match")
+  let scrut = self.parse_expr()
+  self.expect("{")
+  let arms = []
+  self.skip_semis()
+  while !self.at("}") {
+    let pat = self.parse_pattern()
+    let guard_ = if self.at("if") {
+      ignore(self.next())
+      self.in_guard = true
+      let g = self.parse_expr()
+      self.in_guard = false
+      Some(g)
+    } else {
+      None
+    }
+    self.expect("=>")
+    // an arm body may be any statement (`x += 1`, `return e`, ..)
+    let body = match self.parse_stmt() {
+      ExprS(e) => e
+      s => BlockE({ stmts: [s], tail: None })
+    }
+    arms.push((pat, guard_, body))
+    while self.at(";") || self.at(",") {
+      ignore(self.next())
+    }
+  }
+  self.expect("}")
+  Match(scrut, arms)
+}
+
+///|
+fn Parser::parse_pattern(self : Parser) -> Pat raise ParseError {
+  let first = self.parse_pat_as()
+  if !self.at("|") {
+    return first
+  }
+  let alts = [first]
+  while self.at("|") {
+    ignore(self.next())
+    alts.push(self.parse_pat_as())
+  }
+  POr(alts)
+}
+
+///|
+fn Parser::parse_pat_as(self : Parser) -> Pat raise ParseError {
+  let p = self.parse_pat_atom()
+  if self.at("as") {
+    ignore(self.next())
+    PAs(p, self.ident())
+  } else {
+    p
+  }
+}
+
+///|
+fn Parser::parse_pat_lit(self : Parser) -> Expr raise ParseError {
+  let neg = if self.at("-") {
+    ignore(self.next())
+    true
+  } else {
+    false
+  }
+  let t = self.next()
+  let sign = if neg { "-" } else { "" }
+  match t.kind {
+    IntLit => Num(sign + t.text, false)
+    FloatLit => Num(sign + t.text, true)
+    _ => raise ParseError("line \{t.line}: expected a literal pattern")
+  }
+}
+
+///|
+fn Parser::parse_pat_atom(self : Parser) -> Pat raise ParseError {
+  let t = self.peek()
+  if t.kind == IntLit || t.kind == FloatLit || self.at("-") {
+    let lo = self.parse_pat_lit()
+    if self.at("..<") || self.at("..=") {
+      let inclusive = self.next().text == "..="
+      return PRange(lo, self.parse_pat_lit(), inclusive)
+    }
+    return PLit(lo)
+  }
+  if self.at("(") {
+    ignore(self.next())
+    let ps = []
+    let mut comma = false
+    while !self.at(")") {
+      ps.push(self.parse_pattern())
+      if self.at(",") {
+        comma = true
+        ignore(self.next())
+      } else {
+        break
+      }
+    }
+    self.expect(")")
+    return if ps.length() == 1 && !comma { ps[0] } else { PTuple(ps) }
+  }
+  if self.at("{") {
+    ignore(self.next())
+    let fields = []
+    let mut rest = false
+    while !self.at("}") {
+      if self.at("..") {
+        ignore(self.next())
+        rest = true
+      } else {
+        let f = self.ident()
+        if self.at(":") {
+          ignore(self.next())
+          fields.push((f, self.parse_pattern()))
+        } else {
+          fields.push((f, PVar(f)))
+        }
+      }
+      if self.at(",") || self.at(";") {
+        ignore(self.next())
+      } else {
+        break
+      }
+    }
+    self.expect("}")
+    return PStruct(fields, rest)
+  }
+  let name = self.ident()
+  match name {
+    "_" => return PWild
+    "true" => return PLit(BoolLit(true))
+    "false" => return PLit(BoolLit(false))
+    _ => ()
+  }
+  let upper = match name.iter().next() {
+    Some(c) => c >= 'A' && c <= 'Z'
+    None => false
+  }
+  if !upper && !self.at("::") {
+    return PVar(name)
+  }
+  let mut cname = name
+  if self.at("::") {
+    ignore(self.next())
+    cname = name + "::" + self.ident()
+  }
+  let args = []
+  let mut rest = false
+  if self.at("(") {
+    ignore(self.next())
+    while !self.at(")") {
+      if self.at("..") {
+        ignore(self.next())
+        rest = true
+      } else if self.peek().kind == Ident && self.peek_at(1).text == "~" {
+        let l = self.ident()
+        ignore(self.next())
+        args.push((Some(l), PVar(l)))
+      } else if self.peek().kind == Ident && self.peek_at(1).text == "=" {
+        let l = self.ident()
+        ignore(self.next())
+        args.push((Some(l), self.parse_pattern()))
+      } else {
+        args.push((None, self.parse_pattern()))
+      }
+      if self.at(",") {
+        ignore(self.next())
+      } else {
+        break
+      }
+    }
+    self.expect(")")
+  }
+  PCtor(cname, args, rest)
 }
 
 // ---------------------------------------------------------------------------
@@ -729,10 +909,15 @@ fn Parser::parse_fn(
     self.skip_to_body_end()
     return None
   }
-  let name = self.ident()
-  if self.at("::") || !self.at("(") {
+  let mut name = self.ident()
+  if self.at("::") {
+    // a method `fn Type::name(self : Type, ..)`
+    ignore(self.next())
+    name = name + "::" + self.ident()
+  }
+  if !self.at("(") {
     if attrs.length() > 0 {
-      raise self.fail("methods are not supported by autodiff")
+      raise self.fail("unsupported function signature")
     }
     self.skip_to_body_end()
     return None
@@ -761,6 +946,16 @@ fn Parser::parse_fn(
     Some(ret)
   } catch {
     e => if attrs.length() > 0 { raise e } else { None }
+  }
+  // the derivatives of a method `T::f` are methods of `T` as well
+  let attrs = match name.find("::") {
+    Some(k) => {
+      let ty = name.unsafe_substring(start=0, end=k + 2)
+      attrs.map(fn(a) {
+        if a.mode == Differentiable { a } else { { ..a, out_name: ty + a.out_name } }
+      })
+    }
+    None => attrs
   }
   match parsed_sig {
     None => {
@@ -882,14 +1077,66 @@ fn Parser::parse_struct(self : Parser) -> StructDef? {
 }
 
 ///|
+/// `enum Name { A; B(Double, Int); C(x~ : Double) }`; `None` for anything else
+/// (generic enums, unsupported payload types).
+fn Parser::parse_enum(self : Parser) -> EnumDef? {
+  let save = self.pos
+  let r = try {
+    self.expect("enum")
+    let name = self.ident()
+    self.expect("{")
+    let variants = []
+    self.skip_semis()
+    while !self.at("}") {
+      let v = self.ident()
+      let payload = []
+      if self.at("(") {
+        ignore(self.next())
+        while !self.at(")") {
+          let label = if self.peek().kind == Ident && self.peek_at(1).text == "~" {
+            let l = self.ident()
+            ignore(self.next())
+            self.expect(":")
+            Some(l)
+          } else {
+            None
+          }
+          payload.push((label, self.parse_type()))
+          if self.at(",") {
+            ignore(self.next())
+          } else {
+            break
+          }
+        }
+        self.expect(")")
+      }
+      variants.push((v, payload))
+      while self.at(";") || self.at(",") {
+        ignore(self.next())
+      }
+    }
+    self.expect("}")
+    Some({ name, variants })
+  } catch {
+    _ => None
+  }
+  if r is None {
+    self.pos = save
+    ignore(self.next())
+  }
+  r
+}
+
+///|
 /// Scan a source file: every top-level function whose signature we understand
 /// (bodies only for functions carrying `#autodiff.*` attributes), top-level
 /// constants and structs.
 pub fn parse_module(src : String) -> Module raise ParseError {
-  let p = { toks: tokenize(src), pos: 0, }
+  let p = { toks: tokenize(src), pos: 0, in_guard: false }
   let out = []
   let globals : Map[String, Ty] = Map([])
   let structs : Map[String, StructDef] = Map([])
+  let enums : Map[String, EnumDef] = Map([])
   let mut attrs : Array[AdAttr] = []
   while p.peek().kind != EOF {
     let t = p.peek()
@@ -932,6 +1179,13 @@ pub fn parse_module(src : String) -> Module raise ParseError {
         attrs = []
         continue
       }
+      if p.at("enum") {
+        if p.parse_enum() is Some(ed) {
+          enums.set(ed.name, ed)
+        }
+        attrs = []
+        continue
+      }
       if vis != "" {
         attrs = []
         continue
@@ -948,5 +1202,5 @@ pub fn parse_module(src : String) -> Module raise ParseError {
       ignore(p.next())
     }
   }
-  { decls: out, globals, structs, }
+  { decls: out, globals, structs, enums }
 }

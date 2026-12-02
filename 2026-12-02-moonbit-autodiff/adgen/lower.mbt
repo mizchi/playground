@@ -100,6 +100,8 @@ priv struct Lowerer {
   plain : Map[String, Sig] // known but non-differentiable source functions
   globals : Map[String, Ty]
   structs : Map[String, StructDef]
+  /// enums; each also has a synthetic entry in `structs` (`tag` + payloads)
+  enums : Map[String, EnumDef]
   decl : FnDecl
   mut scopes : Array[Map[String, String]] // source name -> unique name
   types : Map[String, Ty]
@@ -219,6 +221,8 @@ fn Lowerer::struct_def(
 ) -> StructDef raise ParseError {
   match self.structs.get(n) {
     Some(sd) => sd
+    None if self.enums.contains(n) =>
+      raise self.err("recursive type `\{n}` is not supported")
     None =>
       raise self.err(
         "unknown struct `\{n}` (structs must be defined in the same file)",
@@ -322,7 +326,8 @@ fn Lowerer::copy_struct(
 fn Lowerer::infer_struct(self : Lowerer, names : Array[String]) -> String? {
   let found = []
   for n, sd in self.structs {
-    if sd.fields.length() == names.length() &&
+    if !self.enums.contains(n) &&
+      sd.fields.length() == names.length() &&
       names.iter().all(fn(x) { sd.fields.iter().any(fn(f) { f.0 == x }) }) {
       found.push(n)
     }
@@ -541,12 +546,29 @@ fn Lowerer::lower_struct(
   out : Array[IStmt],
 ) -> SRes raise ParseError {
   match e {
+    Var(x) if self.scoped(x) is None && self.variant(x) is Some((en, k)) =>
+      self.build_enum(en, k, [], out)
+    Call(f, args) if self.variant(f) is Some((en, k)) =>
+      self.build_enum(en, k, args, out)
     Var(x) => {
       let u = self.lookup(x)
       match (self.types.get(u), self.svals.get(u)) {
         (Some(TStruct(n)), Some(sv)) => { n, sv, owner: None }
         _ => raise self.err("`\{x}` is not a struct")
       }
+    }
+    Match(scrut, arms) => {
+      let n = match self.hint(e) {
+        Some(TStruct(n)) => n
+        _ =>
+          match expected {
+            Some(n) => n
+            None => raise self.err("cannot infer the type of this `match`")
+          }
+      }
+      let tmp = self.new_struct("__s", n)
+      self.lower_match(scrut, arms, [tmp], out)
+      { n, sv: self.svals.get(tmp).unwrap(), owner: Some(tmp) }
     }
     Field(r, f) => {
       let pr = self.lower_struct(r, None, out)
@@ -637,6 +659,8 @@ fn Lowerer::lower_struct(
           { n, sv, owner: Some(tmp) }
         }
       }
+    Method(_, _, _) if self.resolve_method(e) is Call(f, args) =>
+      self.lower_struct(Call(f, args), expected, out)
     If(_, _, _) | BlockE(_) => {
       let n = match self.hint(e) {
         Some(TStruct(n)) => n
@@ -766,6 +790,21 @@ fn Lowerer::field_type(self : Lowerer, t : Ty?, f : String) -> Ty? {
 }
 
 ///|
+/// `x.m(args)` on a struct `x : T` with a source method `T::m` is the call
+/// `T::m(x, args)`.
+fn Lowerer::resolve_method(self : Lowerer, e : Expr) -> Expr {
+  match e {
+    Method(recv, m, args) =>
+      match self.hint(recv) {
+        Some(TStruct(n)) if self.call_sig("\{n}::\{m}") is Some(_) =>
+          Call("\{n}::\{m}", [recv, ..args])
+        _ => e
+      }
+    _ => e
+  }
+}
+
+///|
 fn Lowerer::call_sig(self : Lowerer, f : String) -> Sig? {
   match self.sigs.get(f) {
     Some(s) => Some(s)
@@ -781,7 +820,31 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
     Num(_, false) => None
     BoolLit(_) => Some(TBool)
     Var("@math.PI" | "@math.pi") => Some(TDouble)
+    Var(x) if self.scoped(x) is None && self.variant(x) is Some((en, _)) =>
+      Some(TStruct(en))
+    Call(f, _) if self.variant(f) is Some((en, _)) => Some(TStruct(en))
     Var(x) => self.ty_of_var(x)
+    Match(scrut, arms) => {
+      let st = self.hint(scrut)
+      let mut unit = false
+      for a in arms {
+        let m : Map[String, Ty] = Map([])
+        self.pat_bind_types(a.0, st, m)
+        self.hint_scopes.push(m)
+        let r = self.hint(a.2)
+        self.hint_scopes.pop() |> ignore
+        match r {
+          Some(TUnit) => unit = true
+          Some(t) => return Some(t)
+          None => ()
+        }
+      }
+      if unit {
+        Some(TUnit)
+      } else {
+        None
+      }
+    }
     Bin(op, a, b) =>
       if is_arith(op) {
         match self.hint(a) {
@@ -817,6 +880,8 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
           _ => None
         }
       }
+    Method(_, _, _) if self.resolve_method(e) is Call(f, args) =>
+      self.hint(Call(f, args))
     Method(_, "fold", [Labeled(_, init), _]) | Method(_, "fold", [init, _]) =>
       self.hint(init)
     Method(_, "length" | "to_int", _) => Some(TInt)
@@ -1066,6 +1131,8 @@ fn Lowerer::lower_expr(
       }
     Un(op, a) => IUn(op, self.lower_expr(a, expected, out))
     Call(f, args) => self.lower_call(f, args, expected, out)
+    Method(_, _, _) if self.resolve_method(e) is Call(f, args) =>
+      self.lower_call(f, args, expected, out)
     Method(recv, m, args) => self.lower_method(recv, m, args, expected, out)
     Index(arr, idx) =>
       match arr {
@@ -1114,6 +1181,15 @@ fn Lowerer::lower_expr(
       for s in stmts {
         out.push(s)
       }
+      IVar(tmp)
+    }
+    Match(scrut, arms) => {
+      let ty = match self.hint(e) {
+        Some(TUnit) | None => expected
+        Some(ty) => ty
+      }
+      let tmp = self.fresh("__mt", ty)
+      self.lower_match(scrut, arms, [tmp], out)
       IVar(tmp)
     }
     Tuple(_) =>
@@ -1311,6 +1387,17 @@ fn expr_jumps(e : Expr, nested : Bool) -> Bool {
         None => false
       })
     BlockE(b) => block_jumps(b, nested)
+    Match(s, arms) =>
+      expr_jumps(s, nested) ||
+      arms
+      .iter()
+      .any(fn(a) {
+        expr_jumps(a.2, nested) ||
+        (match a.1 {
+          Some(g) => expr_jumps(g, nested)
+          None => false
+        })
+      })
     Bin(_, a, b) | Index(a, b) => expr_jumps(a, nested) || expr_jumps(b, nested)
     Un(_, a) | Field(a, _) | Labeled(_, a) => expr_jumps(a, nested)
     Call(_, args) | Tuple(args) | ArrayLit(args) =>
@@ -1464,6 +1551,7 @@ fn Lowerer::assign_into(
   vs : Array[String],
   out : Array[IStmt],
 ) -> Unit raise ParseError {
+  let e = self.resolve_method(e)
   let jumps = expr_jumps(e, false)
   let stmts = []
   match e {
@@ -1510,6 +1598,16 @@ fn Lowerer::assign_into(
       }
       stmts.push(ICallS([..self.call_outs(vs), ..extra], sig.flat, iargs))
     }
+    Match(scrut, arms) if vs.length() > 1 =>
+      self.lower_match(scrut, arms, vs, stmts)
+    If(c, t, Some(el)) if vs.length() > 1 => {
+      let cond = self.lower_expr(c, TBool, out)
+      stmts.push(IIf(cond, self.lower_block(t, vs), self.lower_block(el, vs)))
+    }
+    BlockE(b) if vs.length() > 1 =>
+      for st in self.lower_block(b, vs) {
+        stmts.push(st)
+      }
     _ if vs.length() > 1 =>
       raise self.err("expected a tuple of \{vs.length()} values")
     _ =>
@@ -1551,6 +1649,13 @@ fn Lowerer::lower_stmt(
   s : Stmt,
   out : Array[IStmt],
 ) -> Unit raise ParseError {
+  // method calls on structs are calls of `T::m`
+  let s = match s {
+    Let(n, m, t, e) => Let(n, m, t, self.resolve_method(e))
+    LetTuple(p, e) => LetTuple(p, self.resolve_method(e))
+    ExprS(e) => ExprS(self.resolve_method(e))
+    s => s
+  }
   match s {
     Let(name, _, _, Lambda(ps, ret, body, self_name)) => {
       if name.contains("__") {
@@ -1866,6 +1971,7 @@ fn Lowerer::lower_stmt(
       for st in self.lower_block(b, []) {
         out.push(st)
       }
+    ExprS(Match(scrut, arms)) => self.lower_match(scrut, arms, [], out)
     ExprS(Call(f, args)) if self.call_sig(f) is Some({ rets: [], .. }) => {
       let (iargs, sig, extra) = self.lower_call_args(f, args, out)
       out.push(ICallS(extra, sig.flat, iargs))
@@ -2010,6 +2116,7 @@ fn Lowerer::lower_seq(
     (Some(BlockE(_) as e), []) => self.lower_stmt(ExprS(e), out)
     (Some(Call(_, _) as e), []) => self.lower_stmt(ExprS(e), out)
     (Some(Method(_, _, _) as e), []) => self.lower_stmt(ExprS(e), out)
+    (Some(Match(_, _) as e), []) => self.lower_stmt(ExprS(e), out)
     (Some(_), []) => raise self.err("a value expression is not allowed here")
     (None, []) => ()
     (None, _) =>
@@ -2115,6 +2222,15 @@ fn walk_block(b : Block, fs : (Stmt) -> Unit, fe : (Expr) -> Unit) -> Unit {
           expr(x)
         }
       }
+      Match(sc, arms) => {
+        expr(sc)
+        for a in arms {
+          if a.1 is Some(g) {
+            expr(g)
+          }
+          expr(a.2)
+        }
+      }
       Num(_, _) | BoolLit(_) | Var(_) => ()
     }
   }
@@ -2209,8 +2325,18 @@ fn struct_writes(decls : Array[FnDecl]) -> Map[String, Array[Int]] {
           }
         },
         fn(e) {
-          if e is Call(g, args) && res.get(g) is Some(gw) {
-            for k, a in args {
+          let calls = match e {
+            Call(g, args) => [(g, args)]
+            // `x.m(..)`: any method named `m` (the receiver type is unknown)
+            Method(recv, m, args) =>
+              decls
+              .filter(fn(d) { d.name.has_suffix("::" + m) })
+              .map(fn(d) { (d.name, [recv, ..args]) })
+            _ => []
+          }
+          for c in calls {
+            guard res.get(c.0) is Some(gw) else { continue }
+            for k, a in c.1 {
               if gw.contains(k) && root_var(a) is Some(r) && roots.get(r) is Some(i) {
                 w.insert(i)
               }
@@ -2233,12 +2359,22 @@ fn struct_writes(decls : Array[FnDecl]) -> Map[String, Array[Int]] {
 }
 
 ///|
-/// Names of all non-intrinsic functions a source block calls.
+/// `Double::m`, `Array::make` etc.
+fn is_builtin_path(f : String) -> Bool {
+  f.has_prefix("Double::") ||
+  f.has_prefix("Int::") ||
+  f.has_prefix("Array::") ||
+  f.has_prefix("FixedArray::")
+}
+
+///|
+/// Names of all non-intrinsic functions a source block calls (`::m` for a
+/// method call `x.m(..)`).
 fn collect_calls(b : Block, out : Set[String]) -> Unit {
   fn expr(e : Expr) {
     match e {
       Call(f, args) => {
-        if !f.has_prefix("@") && !f.contains("::") {
+        if !f.has_prefix("@") && !is_builtin_path(f) {
           out.insert(f)
         }
         for a in args {
@@ -2250,7 +2386,9 @@ fn collect_calls(b : Block, out : Set[String]) -> Unit {
         expr(b)
       }
       Un(_, a) | Field(a, _) | Labeled(_, a) => expr(a)
-      Method(r, _, args) => {
+      Method(r, m, args) => {
+        // the receiver's type is unknown here: `::m` stands for any `T::m`
+        out.insert("::" + m)
         expr(r)
         for a in args {
           expr(a)
@@ -2276,6 +2414,15 @@ fn collect_calls(b : Block, out : Set[String]) -> Unit {
         for x in es {
           expr(x)
         }
+      Match(sc, arms) => {
+        expr(sc)
+        for a in arms {
+          if a.1 is Some(g) {
+            expr(g)
+          }
+          expr(a.2)
+        }
+      }
       Num(_, _) | BoolLit(_) | Var(_) => ()
     }
   }
@@ -2357,6 +2504,7 @@ fn lower_fn(
   plain : Map[String, Sig],
   globals : Map[String, Ty],
   structs : Map[String, StructDef],
+  enums : Map[String, EnumDef],
   d : FnDecl,
   flat : String,
   writes : Array[Int],
@@ -2374,6 +2522,7 @@ fn lower_fn(
     plain,
     globals,
     structs,
+    enums,
     decl: d,
     scopes: [top],
     types,
@@ -2544,4 +2693,548 @@ fn lower_fn(
 ///|
 fn srcs(args : Array[Expr]) -> Array[Arg] {
   args.map(fn(a) { ASrc(a) })
+}
+
+// ---------------------------------------------------------------------------
+// Enums and `match`
+
+///|
+/// The enum and index of a constructor `V` / `E::V`.
+fn Lowerer::variant(self : Lowerer, name : String) -> (String, Int)? {
+  match name.find("::") {
+    Some(k) => {
+      let en = name.unsafe_substring(start=0, end=k)
+      let v = name.unsafe_substring(start=k + 2, end=name.length())
+      match self.enums.get(en) {
+        Some(ed) => ed.variants.search_by(fn(x) { x.0 == v }).map(fn(i) { (en, i) })
+        None => None
+      }
+    }
+    None => {
+      let found = []
+      for en, ed in self.enums {
+        for i, x in ed.variants {
+          if x.0 == name {
+            found.push((en, i))
+          }
+        }
+      }
+      if found.length() == 1 {
+        Some(found[0])
+      } else {
+        None
+      }
+    }
+  }
+}
+
+///|
+/// Payload field of variant `k` of enum `en` in its synthetic struct.
+fn payload_field(ed : EnumDef, k : Int, i : Int) -> String {
+  "\{ed.variants[k].0}_\{i}"
+}
+
+///|
+/// Payload positions of constructor arguments (positional or labeled).
+fn Lowerer::payload_positions(
+  self : Lowerer,
+  en : String,
+  k : Int,
+  labels : Array[String?],
+  rest : Bool,
+) -> Array[Int] raise ParseError {
+  let (vname, payload) = self.enums.get(en).unwrap().variants[k]
+  let out = []
+  let mut pos = 0
+  for l in labels {
+    match l {
+      Some(l) =>
+        match payload.search_by(fn(p) { p.0 == Some(l) }) {
+          Some(i) => out.push(i)
+          None => raise self.err("`\{vname}` has no field `\{l}`")
+        }
+      None => {
+        if pos >= payload.length() {
+          raise self.err("`\{vname}` has \{payload.length()} payload value(s)")
+        }
+        out.push(pos)
+        pos += 1
+      }
+    }
+  }
+  if !rest && labels.length() != payload.length() {
+    raise self.err("`\{vname}` has \{payload.length()} payload value(s)")
+  }
+  out
+}
+
+///|
+/// `V(args)`: a fresh enum value with tag `k`.
+fn Lowerer::build_enum(
+  self : Lowerer,
+  en : String,
+  k : Int,
+  args : Array[Expr],
+  out : Array[IStmt],
+) -> SRes raise ParseError {
+  let ed = self.enums.get(en).unwrap()
+  let payload = ed.variants[k].1
+  let labels = args.map(fn(a) {
+    match a {
+      Labeled(l, _) => Some(l)
+      _ => None
+    }
+  })
+  let pos = self.payload_positions(en, k, labels, false)
+  let tmp = self.new_struct("__e", en)
+  let sv = self.svals.get(tmp).unwrap()
+  guard sv.child("tag") is Some(SLeaf(tag)) else { abort("enum without tag") }
+  out.push(IAssign(tag, INum(k.to_string())))
+  for j, a in args {
+    let x = match a {
+      Labeled(_, x) => x
+      x => x
+    }
+    let i = pos[j]
+    let ty = payload[i].1
+    match (sv.child(payload_field(ed, k, i)).unwrap(), ty) {
+      (SLeaf(t), _) => out.push(IAssign(t, self.lower_expr(x, ty, out)))
+      (target, TStruct(m)) => {
+        let r = self.lower_struct(x, Some(m), out)
+        self.copy_struct(target, r.sv, out)
+      }
+      _ => ()
+    }
+  }
+  { n: en, sv, owner: Some(tmp) }
+}
+
+///|
+/// A lowered `match` scrutinee.
+priv enum MVal {
+  MScalar(IExpr, Ty)
+  MStruct(String, SVal)
+  MTuple(Array[MVal])
+}
+
+///|
+fn Lowerer::mval_of(self : Lowerer, sv : SVal) -> MVal {
+  match sv {
+    SLeaf(v) => MScalar(IVar(v), self.types.get(v).unwrap())
+    SNode(n, _) => MStruct(n, sv)
+  }
+}
+
+///|
+fn Lowerer::scrut_val(
+  self : Lowerer,
+  e : Expr,
+  out : Array[IStmt],
+) -> MVal raise ParseError {
+  match e {
+    Tuple(es) => {
+      let ms = []
+      for x in es {
+        ms.push(self.scrut_val(x, out))
+      }
+      MTuple(ms)
+    }
+    _ =>
+      match self.hint(e) {
+        Some(TStruct(n)) => {
+          let r = self.lower_struct(e, Some(n), out)
+          MStruct(r.n, r.sv)
+        }
+        Some(TTuple(ts)) => {
+          let vs = []
+          for t in ts {
+            vs.push(self.target("__ms", t))
+          }
+          self.assign_into(e, vs, out)
+          MTuple(
+            vs.map(fn(v) {
+              match self.svals.get(v) {
+                Some(sv) => self.mval_of(sv)
+                None => MScalar(IVar(v), self.types.get(v).unwrap())
+              }
+            }),
+          )
+        }
+        t => {
+          let ty = t.unwrap_or(TInt)
+          let v = self.fresh("__ms", ty)
+          out.push(IAssign(v, self.lower_expr(e, ty, out)))
+          MScalar(IVar(v), ty)
+        }
+      }
+  }
+}
+
+///|
+fn disj(terms : Array[IExpr]) -> IExpr {
+  if terms.iter().any(fn(t) { t is IBool(true) }) {
+    return IBool(true)
+  }
+  match terms {
+    [] => IBool(false)
+    _ => {
+      let mut e = terms[0]
+      for i in 1..<terms.length() {
+        e = IBin("||", e, terms[i])
+      }
+      e
+    }
+  }
+}
+
+///|
+fn conj_simple(terms : Array[IExpr]) -> IExpr {
+  conj(terms.filter(fn(t) { !(t is IBool(true)) }))
+}
+
+///|
+/// The variant of enum `en` a constructor pattern names.
+fn Lowerer::ctor_index(
+  self : Lowerer,
+  name : String,
+  en : String,
+) -> Int raise ParseError {
+  guard self.enums.get(en) is Some(ed) else {
+    raise self.err("constructor pattern `\{name}` used on a value of struct `\{en}`")
+  }
+  let v = match name.find("::") {
+    Some(k) => {
+      let e2 = name.unsafe_substring(start=0, end=k)
+      if e2 != en {
+        raise self.err("pattern `\{name}` does not match a value of `\{en}`")
+      }
+      name.unsafe_substring(start=k + 2, end=name.length())
+    }
+    None => name
+  }
+  match ed.variants.search_by(fn(x) { x.0 == v }) {
+    Some(i) => i
+    None => raise self.err("`\{en}` has no constructor `\{v}`")
+  }
+}
+
+///|
+/// Sub-values a constructor pattern looks at: (payload position, value).
+fn Lowerer::ctor_parts(
+  self : Lowerer,
+  name : String,
+  args : Array[(String?, Pat)],
+  rest : Bool,
+  en : String,
+  sv : SVal,
+) -> (Int, Array[(Pat, MVal)]) raise ParseError {
+  let k = self.ctor_index(name, en)
+  let ed = self.enums.get(en).unwrap()
+  let pos = self.payload_positions(en, k, args.map(fn(a) { a.0 }), rest)
+  let parts = []
+  for j, a in args {
+    parts.push((a.1, self.mval_of(sv.child(payload_field(ed, k, pos[j])).unwrap())))
+  }
+  (k, parts)
+}
+
+///|
+/// Fields a struct pattern looks at.
+fn Lowerer::struct_parts(
+  self : Lowerer,
+  fs : Array[(String, Pat)],
+  n : String,
+  sv : SVal,
+) -> Array[(Pat, MVal)] raise ParseError {
+  if self.enums.contains(n) {
+    raise self.err("a struct pattern is used on a value of enum `\{n}`")
+  }
+  let parts = []
+  for f in fs {
+    match sv.child(f.0) {
+      Some(c) => parts.push((f.1, self.mval_of(c)))
+      None => raise self.err("`\{n}` has no field `\{f.0}`")
+    }
+  }
+  parts
+}
+
+///|
+/// Condition (pure) under which `p` matches `mv`.
+fn Lowerer::pat_test(self : Lowerer, p : Pat, mv : MVal) -> IExpr raise ParseError {
+  match (p, mv) {
+    (PWild, _) | (PVar(_), _) => IBool(true)
+    (PAs(q, _), _) => self.pat_test(q, mv)
+    (POr(ps), _) => {
+      let ts = []
+      for q in ps {
+        ts.push(self.pat_test(q, mv))
+      }
+      disj(ts)
+    }
+    (PLit(l), MScalar(x, ty)) => IBin("==", x, self.lower_expr(l, ty, []))
+    (PRange(lo, hi, incl), MScalar(x, ty)) =>
+      conj([
+        IBin(">=", x, self.lower_expr(lo, ty, [])),
+        IBin(if incl { "<=" } else { "<" }, x, self.lower_expr(hi, ty, [])),
+      ])
+    (PTuple(ps), MTuple(ms)) => {
+      if ps.length() != ms.length() {
+        raise self.err("tuple pattern of \{ps.length()} elements for a tuple of \{ms.length()}")
+      }
+      let ts = []
+      for i, q in ps {
+        ts.push(self.pat_test(q, ms[i]))
+      }
+      conj_simple(ts)
+    }
+    (PCtor(name, args, rest), MStruct(en, sv)) => {
+      let (k, parts) = self.ctor_parts(name, args, rest, en, sv)
+      guard sv.child("tag") is Some(SLeaf(tag)) else {
+        raise self.err("`\{en}` is not an enum")
+      }
+      let ts = [IBin("==", IVar(tag), INum(k.to_string()))]
+      for x in parts {
+        ts.push(self.pat_test(x.0, x.1))
+      }
+      conj_simple(ts)
+    }
+    (PStruct(fs, _), MStruct(n, sv)) => {
+      let ts = []
+      for x in self.struct_parts(fs, n, sv) {
+        ts.push(self.pat_test(x.0, x.1))
+      }
+      conj_simple(ts)
+    }
+    _ => raise self.err("pattern does not fit the type of the matched value")
+  }
+}
+
+///|
+/// Variables a pattern binds, with their values.
+fn Lowerer::pat_binds(
+  self : Lowerer,
+  p : Pat,
+  mv : MVal,
+) -> Array[(String, MVal)] raise ParseError {
+  match (p, mv) {
+    (PVar(x), _) => [(x, mv)]
+    (PAs(q, x), _) => [..self.pat_binds(q, mv), (x, mv)]
+    (POr(ps), _) => {
+      let alts = []
+      for q in ps {
+        alts.push((self.pat_test(q, mv), self.pat_binds(q, mv)))
+      }
+      if alts.iter().all(fn(a) { a.1.length() == 0 }) {
+        return []
+      }
+      // a variable bound by every alternative takes the value of the one
+      // that matched
+      let out = []
+      for b in alts[0].1 {
+        let vals = []
+        for a in alts {
+          match a.1.search_by(fn(x) { x.0 == b.0 }) {
+            Some(i) =>
+              match a.1[i].1 {
+                MScalar(e, _) => vals.push((a.0, e))
+                _ =>
+                  raise self.err(
+                    "or-patterns may only bind numbers and booleans (`\{b.0}`)",
+                  )
+              }
+            None =>
+              raise self.err("`\{b.0}` is not bound in every alternative")
+          }
+        }
+        guard b.1 is MScalar(_, ty) else {
+          raise self.err("or-patterns may only bind numbers and booleans (`\{b.0}`)")
+        }
+        let mut e = vals[vals.length() - 1].1
+        for i = vals.length() - 2; i >= 0; i = i - 1 {
+          e = ICond(vals[i].0, vals[i].1, e)
+        }
+        out.push((b.0, MScalar(e, ty)))
+      }
+      out
+    }
+    (PTuple(ps), MTuple(ms)) if ps.length() == ms.length() => {
+      let out = []
+      for i, q in ps {
+        for b in self.pat_binds(q, ms[i]) {
+          out.push(b)
+        }
+      }
+      out
+    }
+    (PCtor(name, args, rest), MStruct(en, sv)) => {
+      let out = []
+      for x in self.ctor_parts(name, args, rest, en, sv).1 {
+        for b in self.pat_binds(x.0, x.1) {
+          out.push(b)
+        }
+      }
+      out
+    }
+    (PStruct(fs, _), MStruct(n, sv)) => {
+      let out = []
+      for x in self.struct_parts(fs, n, sv) {
+        for b in self.pat_binds(x.0, x.1) {
+          out.push(b)
+        }
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+///|
+/// Types of the variables a pattern binds, for type hints.
+fn Lowerer::pat_bind_types(
+  self : Lowerer,
+  p : Pat,
+  ty : Ty?,
+  m : Map[String, Ty],
+) -> Unit {
+  match p {
+    PVar(x) => if ty is Some(t) { m.set(x, t) }
+    PAs(q, x) => {
+      if ty is Some(t) {
+        m.set(x, t)
+      }
+      self.pat_bind_types(q, ty, m)
+    }
+    POr(ps) => if ps.length() > 0 { self.pat_bind_types(ps[0], ty, m) }
+    PTuple(ps) =>
+      if ty is Some(TTuple(ts)) && ts.length() == ps.length() {
+        for i, q in ps {
+          self.pat_bind_types(q, Some(ts[i]), m)
+        }
+      }
+    PCtor(name, args, _) => {
+      let found = match ty {
+        Some(TStruct(en)) if self.enums.contains(en) =>
+          try (en, self.ctor_index(name, en)) catch {
+            _ => ("", -1)
+          }
+        _ =>
+          match self.variant(name) {
+            Some(x) => x
+            None => ("", -1)
+          }
+      }
+      guard found.1 >= 0 else { return }
+      let payload = self.enums.get(found.0).unwrap().variants[found.1].1
+      let mut pos = 0
+      for a in args {
+        let i = match a.0 {
+          Some(l) => payload.search_by(fn(x) { x.0 == Some(l) }).unwrap_or(-1)
+          None => {
+            pos += 1
+            pos - 1
+          }
+        }
+        if i >= 0 && i < payload.length() {
+          self.pat_bind_types(a.1, Some(payload[i].1), m)
+        }
+      }
+    }
+    PStruct(fs, _) =>
+      if ty is Some(TStruct(n)) && self.structs.get(n) is Some(sd) {
+        for f in fs {
+          match sd.fields.search_by(fn(x) { x.0 == f.0 }) {
+            Some(i) => self.pat_bind_types(f.1, Some(sd.fields[i].1), m)
+            None => ()
+          }
+        }
+      }
+    PWild | PLit(_) | PRange(_, _, _) => ()
+  }
+}
+
+///|
+/// The statements of one arm: bindings, guard, body (into `into`).
+fn Lowerer::lower_arm(
+  self : Lowerer,
+  p : Pat,
+  mv : MVal,
+  guard_ : Expr?,
+  body : Expr,
+  into : Array[String],
+  matched : String?,
+) -> Array[IStmt] raise ParseError {
+  self.scopes.push(Map([]))
+  let o = []
+  for b in self.pat_binds(p, mv) {
+    match b.1 {
+      MScalar(e, ty) => {
+        let u = self.bind(b.0, ty)
+        o.push(IAssign(u, e))
+      }
+      MStruct(n, sv) => {
+        let h = self.fresh_handle(b.0, TStruct(n))
+        self.svals.set(h, sv)
+        self.bind_as(b.0, h)
+      }
+      MTuple(_) =>
+        raise self.err("binding a tuple to a variable (`\{b.0}`) is not supported")
+    }
+  }
+  let blk = match body {
+    BlockE(b) => b
+    e => { stmts: [], tail: Some(e) }
+  }
+  match guard_ {
+    None => {
+      if matched is Some(m) {
+        o.push(IAssign(m, IBool(true)))
+      }
+      for st in self.lower_block(blk, into) {
+        o.push(st)
+      }
+    }
+    Some(g) => {
+      let gv = self.lower_expr(g, TBool, o)
+      let inner = [IAssign(matched.unwrap(), IBool(true)), ..self.lower_block(blk, into)]
+      o.push(IIf(gv, inner, []))
+    }
+  }
+  self.scopes.pop() |> ignore
+  o
+}
+
+///|
+/// `match scrut { arms }` with its result going to `into`.
+fn Lowerer::lower_match(
+  self : Lowerer,
+  scrut : Expr,
+  arms : Array[(Pat, Expr?, Expr)],
+  into : Array[String],
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  let mv = self.scrut_val(scrut, out)
+  if arms.iter().all(fn(a) { a.1 is None }) {
+    // an `if` / `else if` chain
+    let mut chain : Array[IStmt] = []
+    for k = arms.length() - 1; k >= 0; k = k - 1 {
+      let (p, _, body) = arms[k]
+      let cond = self.pat_test(p, mv)
+      let then_ = self.lower_arm(p, mv, None, body, into, None)
+      chain = if cond is IBool(true) { then_ } else { [IIf(cond, then_, chain)] }
+    }
+    for st in chain {
+      out.push(st)
+    }
+  } else {
+    // guards may fail after a pattern matched: a flag marks the arm taken
+    let m = self.fresh("__m", TBool)
+    out.push(IAssign(m, IBool(false)))
+    for a in arms {
+      let (p, g, body) = a
+      let cond = self.pat_test(p, mv)
+      let then_ = self.lower_arm(p, mv, g, body, into, Some(m))
+      out.push(IIf(conj_simple([IUn("!", IVar(m)), cond]), then_, []))
+    }
+  }
 }

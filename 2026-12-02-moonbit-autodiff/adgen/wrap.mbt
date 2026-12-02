@@ -16,13 +16,73 @@ fn join_path(prefix : String, f : String) -> String {
 }
 
 ///|
-/// `P::{ a: leaf("a"), q: Q::{ b: leaf("q.b") } }`
+/// The scalar at field path `path` (`a.b`, `shape.Circle_0`) of a value of
+/// type `ty`.
+fn Ctx::path(self : Ctx, base : IExpr, ty : Ty, path : String) -> IExpr {
+  let accs = []
+  let mut t = ty
+  for seg in path.split(".") {
+    let seg = seg.to_owned()
+    guard t is TStruct(n) else { break }
+    match self.enums.get(n) {
+      Some(ed) =>
+        if seg == "tag" {
+          accs.push(ATag(n, ed.variants.map(fn(v) { (v.0, v.1.map(fn(p) { p.0 })) })))
+          t = TInt
+        } else {
+          for k, v in ed.variants {
+            for i, p in v.1 {
+              if payload_field(ed, k, i) == seg {
+                accs.push(
+                  APay(n, v.0, v.1.map(fn(p) { p.0 }), i, ed.variants.length() == 1),
+                )
+                t = p.1
+              }
+            }
+          }
+        }
+      None => {
+        accs.push(AField(seg))
+        let sd = self.structs.get(n).unwrap()
+        match sd.fields.search_by(fn(f) { f.0 == seg }) {
+          Some(i) => t = sd.fields[i].1
+          None => ()
+        }
+      }
+    }
+  }
+  IPath(base, accs, t)
+}
+
+///|
+/// `P::{ a: leaf("a"), q: Q::{ b: leaf("q.b") } }`; an enum is rebuilt from its
+/// tag and the payload of every variant.
 fn Ctx::pack(
   self : Ctx,
   n : String,
   prefix : String,
   leaf : (String) -> IExpr,
 ) -> IExpr {
+  if self.enums.get(n) is Some(ed) {
+    let vs = []
+    for k, v in ed.variants {
+      let args = []
+      for i, p in v.1 {
+        let fp = join_path(prefix, payload_field(ed, k, i))
+        args.push(
+          (
+            p.0,
+            match p.1 {
+              TStruct(m) => self.pack(m, fp, leaf)
+              _ => leaf(fp)
+            },
+          ),
+        )
+      }
+      vs.push((v.0, args))
+    }
+    return IEnum(n, leaf(join_path(prefix, "tag")), vs)
+  }
   let sd = self.structs.get(n).unwrap()
   IStruct(
     n,
@@ -144,10 +204,12 @@ fn wrap_forward(
         }
         for l in leaves {
           b.locals.push((l.1, d.types.get(l.1).unwrap()))
-          body.push(IAssign(l.1, IField(pn, l.0)))
+          body.push(IAssign(l.1, ctx.path(IVar(pn), pty, l.0)))
           if tan_of.get(l.1) is Some(tn) {
             b.locals.push((tn, d.types.get(tn).unwrap()))
-            body.push(IAssign(tn, IField(tan_struct.get(i).unwrap(), l.0)))
+            body.push(
+              IAssign(tn, ctx.path(IVar(tan_struct.get(i).unwrap()), pty, l.0)),
+            )
           }
         }
       }
@@ -257,6 +319,21 @@ fn wrap_reverse(
             for _ in leaves {
               flat_acts.push("Const")
             }
+          "Active" =>
+            // the gradient is returned as a value of the same type
+            for l in leaves {
+              flat_acts.push(
+                if src.types.get(l.1) == Some(TDouble) {
+                  "Active"
+                } else {
+                  "Const"
+                },
+              )
+            }
+          "Duplicated" if ctx.enums.contains(sn) =>
+            raise ParseError(
+              "fn `\{src.name}`: enum parameter `\{pn} : \{sn}` cannot be `Duplicated` (enums are immutable); use `Active` to get its gradient as a `\{sn}`",
+            )
           "Duplicated" => {
             for l in struct_leaves(ctx.structs, sn) {
               if l.1 == TDouble && !l.2 {
@@ -334,7 +411,7 @@ fn wrap_reverse(
         }
         for l in leaves {
           b.locals.push((l.1, d.types.get(l.1).unwrap()))
-          body.push(IAssign(l.1, IField(pn, l.0)))
+          body.push(IAssign(l.1, ctx.path(IVar(pn), pty, l.0)))
         }
       }
       _ => if shadow_of.get(pn) is Some(sh) { params.push((sh, pty)) }
@@ -365,7 +442,7 @@ fn wrap_reverse(
     let v = match owner[k] {
       Some((c, path)) =>
         match (seed_for.get(c), iface.rets[c].0) {
-          (Some(sd), TStruct(_)) => IField(sd, path)
+          (Some(sd), TStruct(_) as ty) => ctx.path(IVar(sd), ty, path)
           (Some(sd), _) => IVar(sd)
           (None, _) => INum("0.0")
         }
@@ -374,7 +451,7 @@ fn wrap_reverse(
         match inout_of(iface, k) {
           Some((pi, path)) =>
             match shadow_struct.get(pi) {
-              Some(sh) => IField(sh, path)
+              Some(sh) => ctx.path(IVar(sh), iface.params[pi].1, path)
               None => INum("0.0")
             }
           None => INum("0.0")
@@ -392,6 +469,7 @@ fn wrap_reverse(
   let mut gk = 0
   let mut fi = 0
   for i, p in iface.params {
+    let grad_of : Map[String, String] = Map([])
     for l in p.2 {
       if flat_acts[fi] == "Active" {
         let g = dgrads[gk]
@@ -403,14 +481,39 @@ fn wrap_reverse(
               IFStore(sh, l.0, if written {
                 IVar(g)
               } else {
-                add(IField(sh, l.0), IVar(g))
+                add(ctx.path(IVar(sh), p.1, l.0), IVar(g))
               }),
             )
           }
-          None => pub_grads.push(g)
+          None => grad_of.set(l.0, g)
         }
       }
       fi += 1
+    }
+    match p.1 {
+      TStruct(sn) if acts[i] == "Active" => {
+        // non-Double fields of a gradient carry the primal value
+        let primal : Map[String, String] = Map([])
+        for l in p.2 {
+          primal.set(l.0, l.1)
+        }
+        let v = b.fresh("__gr", p.1)
+        body.push(
+          IAssign(
+            v,
+            ctx.pack(sn, "", fn(path) {
+              IVar(grad_of.get(path).unwrap_or(primal.get(path).unwrap()))
+            }),
+          ),
+        )
+        pub_grads.push(v)
+      }
+      _ =>
+        for l in p.2 {
+          if grad_of.get(l.0) is Some(g) {
+            pub_grads.push(g)
+          }
+        }
     }
   }
   for x in iface.inout {

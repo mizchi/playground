@@ -24,6 +24,13 @@ pub(all) suberror ParseError {
 
 // Types and methods
 #derive(@debug.Debug)
+pub(all) enum Acc {
+  AField(String)
+  ATag(String, Array[(String, Int32)])
+  APay(String, String, Int32, Int32, Bool)
+}
+
+#derive(@debug.Debug)
 pub(all) struct AdAttr {
   mode : Mode
   out_name : String
@@ -35,6 +42,12 @@ pub(all) struct AdAttr {
 pub(all) struct Block {
   stmts : Array[Stmt]
   tail : Expr?
+}
+
+#derive(@debug.Debug)
+pub(all) struct EnumDef {
+  name : String
+  variants : Array[(String, Array[(String?, Ty)])]
 }
 
 #derive(@debug.Debug)
@@ -55,6 +68,7 @@ pub(all) enum Expr {
   StructLit(String?, Array[(String, Expr)], Expr?)
   Lambda(Array[(String, Ty?)], Ty?, Block, String?)
   Labeled(String, Expr)
+  Match(Expr, Array[(Pat, Expr?, Expr)])
 }
 
 #derive(@debug.Debug)
@@ -78,8 +92,9 @@ pub(all) enum IExpr {
   IIntr(String, Array[IExpr])
   IIndex(String, IExpr)
   ICond(IExpr, IExpr, IExpr)
-  IField(String, String)
+  IPath(IExpr, Array[Acc], Ty)
   IStruct(String, Array[(String, IExpr)])
+  IEnum(String, IExpr, Array[(String, Array[(String?, IExpr)])])
 }
 
 #derive(@debug.Debug)
@@ -120,6 +135,20 @@ pub(all) struct Module {
   decls : Array[FnDecl]
   globals : Map[String, Ty]
   structs : Map[String, StructDef]
+  enums : Map[String, EnumDef]
+}
+
+#derive(@debug.Debug)
+pub(all) enum Pat {
+  PWild
+  PVar(String)
+  PLit(Expr)
+  PRange(Expr, Expr, Bool)
+  PTuple(Array[Pat])
+  PCtor(String, Array[(String?, Pat)], Bool)
+  PStruct(Array[(String, Pat)], Bool)
+  POr(Array[Pat])
+  PAs(Pat, String)
 }
 
 pub(all) struct Sig {

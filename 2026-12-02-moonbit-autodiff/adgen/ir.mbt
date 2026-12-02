@@ -13,11 +13,70 @@ pub(all) enum IExpr {
   IIntr(String, Array[IExpr]) // math intrinsics, `to_double`, `length`
   IIndex(String, IExpr)
   ICond(IExpr, IExpr, IExpr) // `if c { a } else { b }` (pure)
-  /// `p.x.y`: a field path of a struct parameter (only in the wrappers that
-  /// unpack struct parameters of public derivatives)
-  IField(String, String)
+  /// `p.x.y`, `(match p { E::V(_, x) => x.y; _ => 0.0 })`: a scalar inside a
+  /// struct or enum value, with the scalar's type (only in the wrappers that
+  /// unpack struct and enum parameters of public derivatives)
+  IPath(IExpr, Array[Acc], Ty)
   /// `P::{ a: e, .. }` (only in the wrappers that pack struct results)
   IStruct(String, Array[(String, IExpr)])
+  /// an enum value with tag `t`: `if t == 0 { E::A(..) } else ..` (only in
+  /// the wrappers that pack enum results)
+  IEnum(String, IExpr, Array[(String, Array[(String?, IExpr)])])
+}
+
+///|
+/// One step of an `IPath`.
+#derive(Debug)
+pub(all) enum Acc {
+  AField(String)
+  /// the tag (variant index) of an enum: enum, (variant, payload labels)
+  ATag(String, Array[(String, Array[String?])])
+  /// payload `index` of a variant: enum, variant, payload labels, index,
+  /// whether it is the only variant
+  APay(String, String, Array[String?], Int, Bool)
+}
+
+///|
+/// `E::V(_, x, l=_)`: a constructor pattern binding payload `i` (if any).
+fn ctor_pat(en : String, v : String, labels : Array[String?], i : Int, x : String) -> String {
+  if labels.length() == 0 {
+    return "\{en}::\{v}"
+  }
+  let args = []
+  for j, l in labels {
+    let p = if j == i { x } else { "_" }
+    args.push(
+      match l {
+        Some(l) => "\{l}=\{p}"
+        None => p
+      },
+    )
+  }
+  "\{en}::\{v}(\{args.join(", ")})"
+}
+
+///|
+fn render_path(base : String, accs : ArrayView[Acc], leaf : Ty, depth : Int) -> String {
+  match accs {
+    [] => base
+    [AField(f), .. rest] => render_path(base + "." + f, rest, leaf, depth)
+    [ATag(en, vs), ..] => {
+      let arms = []
+      for i, v in vs {
+        arms.push("\{ctor_pat(en, v.0, v.1, -1, "_")} => \{i}")
+      }
+      "(match \{base} { " + arms.join("; ") + " })"
+    }
+    [APay(en, v, labels, i, only), .. rest] => {
+      let x = "__x\{depth}"
+      let arm = "\{ctor_pat(en, v, labels, i, x)} => \{render_path(x, rest, leaf, depth + 1)}"
+      if only {
+        "(match \{base} { \{arm} })"
+      } else {
+        "(match \{base} { \{arm}; _ => \{default_value(leaf)} })"
+      }
+    }
+  }
 }
 
 ///|
@@ -89,9 +148,34 @@ pub fn render(e : IExpr) -> String {
     IIntr(name, args) => intr_call(name, args.map(render))
     IIndex(a, i) => "\{a}[\{render(i)}]"
     ICond(c, a, b) => "(if \{render(c)} { \{render(a)} } else { \{render(b)} })"
-    IField(v, f) => "\{v}.\{f}"
+    IPath(b, accs, t) => render_path(render(b), accs[:], t, 0)
     IStruct(n, fs) =>
       "\{n}::{ " + fs.map(fn(f) { "\{f.0}: \{render(f.1)}" }).join(", ") + " }"
+    IEnum(n, tag, vs) => {
+      let ctor = fn(v : (String, Array[(String?, IExpr)])) {
+        if v.1.length() == 0 {
+          "\{n}::\{v.0}"
+        } else {
+          let args = v.1.map(fn(a) {
+            match a.0 {
+              Some(l) => "\{l}=\{render(a.1)}"
+              None => render(a.1)
+            }
+          })
+          "\{n}::\{v.0}(\{args.join(", ")})"
+        }
+      }
+      if vs.length() == 1 {
+        ctor(vs[0])
+      } else {
+        let t = render(tag)
+        let mut s = "{ " + ctor(vs[vs.length() - 1]) + " }"
+        for k = vs.length() - 2; k >= 0; k = k - 1 {
+          s = "if \{t} == \{k} { \{ctor(vs[k])} } else " + s
+        }
+        "(" + s + ")"
+      }
+    }
   }
 }
 
@@ -123,8 +207,8 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
         _ => TInt
       }
     ICond(_, a, _) => ity(types, a)
-    IStruct(n, _) => TStruct(n)
-    IField(_, _) => TInt // never analysed
+    IStruct(n, _) | IEnum(n, _, _) => TStruct(n)
+    IPath(_, _, t) => t
   }
 }
 
@@ -152,11 +236,20 @@ fn elem_type(t : Ty) -> Ty {
 ///|
 fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
   match e {
-    IVar(v) | IField(v, _) => out.insert(v)
+    IVar(v) => out.insert(v)
+    IPath(b, _, _) => expr_reads(b, out)
     IStruct(_, fs) =>
       for f in fs {
         expr_reads(f.1, out)
       }
+    IEnum(_, t, vs) => {
+      expr_reads(t, out)
+      for v in vs {
+        for a in v.1 {
+          expr_reads(a.1, out)
+        }
+      }
+    }
     IIndex(a, i) => {
       out.insert(a)
       expr_reads(i, out)

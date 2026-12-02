@@ -9,6 +9,7 @@ priv struct Ctx {
   written_cache : Map[String, Set[String]]
   nondiff : Set[String] // non-differentiable functions (no derivative flows)
   structs : Map[String, StructDef]
+  enums : Map[String, EnumDef]
 }
 
 ///|
@@ -119,13 +120,21 @@ fn Ctx::fwd_helper(self : Ctx, f : String) -> String raise ParseError {
 }
 
 ///|
-/// Name stem of the helpers of `f` (flattened copies keep the source name).
+/// Name stem of the helpers of `f` (flattened copies keep the source name;
+/// methods `T::m` become `T_m`).
 fn helper_base(f : String) -> String {
-  if f.has_prefix(flat_prefix) {
+  let f = if f.has_prefix(flat_prefix) {
     f.unsafe_substring(start=flat_prefix.length(), end=f.length())
   } else {
     f
   }
+  mangle(f)
+}
+
+///|
+/// A plain identifier for a (method) name: `T::m` -> `T_m`.
+fn mangle(f : String) -> String {
+  f.replace_all(old="::", new="_")
 }
 
 ///|
@@ -220,6 +229,50 @@ fn called(ss : Array[IStmt], out : Array[String]) -> Unit {
 }
 
 ///|
+/// Enums are scalarized like structs: a synthetic struct with an Int `tag` and
+/// one field per payload value of every variant (`V_0`, `V_1`, ..). Recursive
+/// types cannot be scalarized and are left out (using one is an error).
+fn add_enum_structs(m : Module) -> Unit {
+  for en, ed in m.enums {
+    let fields = [("tag", TInt, false)]
+    for k, v in ed.variants {
+      for i, p in v.1 {
+        fields.push((payload_field(ed, k, i), p.1, false))
+      }
+    }
+    m.structs.set(en, { name: en, fields })
+  }
+  let recursive = []
+  for n, _ in m.structs {
+    let seen : Set[String] = Set([])
+    fn reaches(x : String) -> Bool {
+      guard m.structs.get(x) is Some(sd) else { return false }
+      for f in sd.fields {
+        if f.1 is TStruct(y) {
+          if y == n {
+            return true
+          }
+          if !seen.contains(y) {
+            seen.insert(y)
+            if reaches(y) {
+              return true
+            }
+          }
+        }
+      }
+      false
+    }
+
+    if reaches(n) {
+      recursive.push(n)
+    }
+  }
+  for n in recursive {
+    m.structs.remove(n)
+  }
+}
+
+///|
 /// Transform a MoonBit source file: every function annotated with
 /// `#autodiff.forward(...)` / `#autodiff.reverse(...)` gets a derivative
 /// function. Annotated functions may call the derivatives generated for other
@@ -230,6 +283,7 @@ pub fn generate(
   source_name~ : String = "",
 ) -> String raise ParseError {
   let m = parse_module(src)
+  add_enum_structs(m)
   let decls = m.decls
   let writes = struct_writes(decls)
   let sigs : Map[String, Sig] = Map([])
@@ -238,7 +292,11 @@ pub fn generate(
   let flat_of : Map[String, String] = Map([])
   for d in decls {
     if d.attrs.length() > 0 {
-      let flat = if uses_structs(d) { flat_prefix + d.name } else { d.name }
+      let flat = if uses_structs(d) || d.name.contains("::") {
+        flat_prefix + mangle(d.name)
+      } else {
+        d.name
+      }
       flat_of.set(d.name, flat)
       sigs.set(d.name, sig_of_decl(d, flat, writes.get(d.name).unwrap_or([])))
       for a in d.attrs {
@@ -260,6 +318,7 @@ pub fn generate(
     written_cache: Map([]),
     nondiff: Set(plain.keys().collect()),
     structs: m.structs,
+    enums: m.enums,
   }
   let outputs : Array[Array[LFn]] = decls.map(fn(_) { [] })
   let ifaces : Map[String, Iface] = Map([])
@@ -277,10 +336,20 @@ pub fn generate(
     if decls[i].body is Some(b) {
       collect_calls(b, calls)
     }
-    out_deps.set(
-      i,
-      calls.iter().filter(fn(c) { out_names.contains(c) }).collect(),
-    )
+    let deps = []
+    for c in calls {
+      if c.has_prefix("::") {
+        // a method call: any generated method of that name
+        for o in out_names {
+          if o.has_suffix(c) {
+            deps.push(o)
+          }
+        }
+      } else if out_names.contains(c) {
+        deps.push(c)
+      }
+    }
+    out_deps.set(i, deps)
   }
   let lowered : Set[Int32] = Set([])
   while pending.length() > 0 {
@@ -299,6 +368,7 @@ pub fn generate(
           plain,
           m.globals,
           m.structs,
+          m.enums,
           d,
           flat,
           writes.get(d.name).unwrap_or([]),

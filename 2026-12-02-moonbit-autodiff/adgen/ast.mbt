@@ -58,6 +58,24 @@ pub(all) enum Expr {
   /// (params, result type, body, own name for local named functions)
   Lambda(Array[(String, Ty?)], Ty?, Block, String?)
   Labeled(String, Expr) // `init=e` in an argument list
+  /// `match e { pat (if guard)? => body, .. }`
+  Match(Expr, Array[(Pat, Expr?, Expr)])
+}
+
+///|
+/// Patterns of `match` arms.
+#derive(Debug)
+pub(all) enum Pat {
+  PWild
+  PVar(String)
+  PLit(Expr) // a number or boolean literal
+  PRange(Expr, Expr, Bool) // `lo..<hi` / `lo..=hi`
+  PTuple(Array[Pat])
+  /// `V(p, ..)` / `E::V(label=p, label~)`: name, (label, pattern), has `..`
+  PCtor(String, Array[(String?, Pat)], Bool)
+  PStruct(Array[(String, Pat)], Bool) // `{ a, b: p, .. }`
+  POr(Array[Pat])
+  PAs(Pat, String)
 }
 
 ///|
@@ -125,10 +143,19 @@ pub(all) struct StructDef {
 }
 
 ///|
+/// A top-level `enum`: variants with their (optionally labeled) payloads.
+#derive(Debug)
+pub(all) struct EnumDef {
+  name : String
+  variants : Array[(String, Array[(String?, Ty)])]
+}
+
+///|
 /// Everything `generate` needs from a source file.
 #derive(Debug)
 pub(all) struct Module {
   decls : Array[FnDecl]
   globals : Map[String, Ty] // top-level `let` / `const` with a known type
   structs : Map[String, StructDef]
+  enums : Map[String, EnumDef]
 }
