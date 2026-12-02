@@ -196,11 +196,173 @@ fn RevGen::bp(self : RevGen, e : IExpr, g : String) -> Unit raise ParseError {
 }
 
 ///|
+fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
+  match e {
+    IVar(v) => out.insert(v)
+    IIndex(a, i) => {
+      out.insert(a)
+      expr_reads(i, out)
+    }
+    IBin(_, a, b) => {
+      expr_reads(a, out)
+      expr_reads(b, out)
+    }
+    IUn(_, a) => expr_reads(a, out)
+    IIntr(_, args) | ICall(_, args) =>
+      for a in args {
+        expr_reads(a, out)
+      }
+    INum(_) | IBool(_) => ()
+  }
+}
+
+///|
+fn stmt_reads(s : IStmt, out : Set[String]) -> Unit {
+  match s {
+    IAssign(_, e) => expr_reads(e, out)
+    IStore(a, i, e) => {
+      out.insert(a)
+      expr_reads(i, out)
+      expr_reads(e, out)
+    }
+    IIf(c, t, e) => {
+      expr_reads(c, out)
+      for x in t {
+        stmt_reads(x, out)
+      }
+      for x in e {
+        stmt_reads(x, out)
+      }
+    }
+    IWhile(c, b) => {
+      expr_reads(c, out)
+      for x in b {
+        stmt_reads(x, out)
+      }
+    }
+    IAlloc(_, n, init) => {
+      expr_reads(n, out)
+      expr_reads(init, out)
+    }
+  }
+}
+
+///|
+fn stmt_writes(s : IStmt, out : Set[String]) -> Unit {
+  match s {
+    IAssign(v, _) | IStore(v, _, _) | IAlloc(v, _, _) => out.insert(v)
+    IIf(_, t, e) => {
+      for x in t {
+        stmt_writes(x, out)
+      }
+      for x in e {
+        stmt_writes(x, out)
+      }
+    }
+    IWhile(_, b) =>
+      for x in b {
+        stmt_writes(x, out)
+      }
+  }
+}
+
+///|
+fn has_call(e : IExpr) -> Bool {
+  match e {
+    ICall(_, _) => true
+    IBin(_, a, b) => has_call(a) || has_call(b)
+    IUn(_, a) | IIndex(_, a) => has_call(a)
+    IIntr(_, args) => args.iter().any(has_call)
+    _ => false
+  }
+}
+
+///|
+/// `v = v + c` / `v = v - c` on an Int with a literal `c` is undone by the
+/// inverse update instead of being taped.
+fn invertible(lf : LFn, s : IStmt) -> String? {
+  match s {
+    IAssign(v, IBin("+" | "-" as op, IVar(v2), INum(c))) if v == v2 &&
+      lf.types.get(v) == Some(TInt) =>
+      Some("\{v} = \{v} \{if op == "+" { "-" } else { "+" }} \{c}")
+    _ => None
+  }
+}
+
+///|
+/// Single-assignment variables in loops whose value can be recomputed in the
+/// reverse sweep instead of being taped: maps the defining statement index to
+/// (variable, index of the statement before whose reversal it is recomputed;
+/// -1 when the value is never needed).
+fn recompute_plan(lf : LFn, ss : Array[IStmt]) -> Map[Int32, (String, Int32)] {
+  let plan = Map([])
+  let recomputed : Map[String, Int32] = Map([])
+  for d, s in ss {
+    guard s is IAssign(v, e) else { continue }
+    if !lf.saved.contains(v) || lf.assign_count.get(v) != Some(1) || has_call(e) {
+      continue
+    }
+    // last statement (after d) that reads v
+    let mut last = -1
+    for j in (d + 1)..<ss.length() {
+      let r = Set([])
+      stmt_reads(ss[j], r)
+      if r.contains(v) {
+        last = j
+      }
+    }
+    let inputs = Set([])
+    expr_reads(e, inputs)
+    // an input that is itself recomputed only holds the right value from its
+    // own recompute point (before its last use) down to its definition, so it
+    // must be recomputed no later than v
+    let mut ok = last < 0 ||
+      inputs
+      .iter()
+      .all(fn(u) {
+        match recomputed.get(u) {
+          Some(ju) => ju >= last
+          None => true
+        }
+      })
+    for j in (d + 1)..<(last + 1) {
+      if !ok {
+        break
+      }
+      let w = Set([])
+      stmt_writes(ss[j], w)
+      if w.iter().any(fn(x) { inputs.contains(x) }) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      plan.set(d, (v, last))
+      recomputed.set(v, last)
+    }
+  }
+  plan
+}
+
+///|
+/// Emit a tape read for type `t`: decrement the read cursor and return the
+/// element expression (the tape is never shrunk).
+fn RevGen::pop(self : RevGen, t : Ty) -> String {
+  let st = self.stack(t)
+  let cur = "__p" + st.unsafe_substring(start=3, end=4)
+  self.em.line("\{cur} -= 1")
+  "\{st}[\{cur}]"
+}
+
+///|
 fn RevGen::fwd_sweep(self : RevGen, ss : Array[IStmt]) -> Unit {
-  for s in ss {
+  let plan = recompute_plan(self.lf, ss)
+  for idx, s in ss {
     match s {
       IAssign(v, e) => {
-        if self.lf.saved.contains(v) {
+        if self.lf.saved.contains(v) &&
+          !plan.contains(idx) &&
+          invertible(self.lf, s) is None {
           let st = self.stack(self.lf.types.get(v).unwrap())
           self.em.line("\{st}.push(\{v})")
         }
@@ -249,11 +411,33 @@ fn RevGen::fwd_sweep(self : RevGen, ss : Array[IStmt]) -> Unit {
 
 ///|
 fn RevGen::rev_sweep(self : RevGen, ss : Array[IStmt]) -> Unit raise ParseError {
+  let plan = recompute_plan(self.lf, ss)
+  // statement index -> definitions to recompute right before reversing it
+  let recompute_before : Map[Int32, Array[Int32]] = Map([])
+  for d, p in plan {
+    if p.1 >= 0 {
+      match recompute_before.get(p.1) {
+        Some(xs) => xs.push(d)
+        None => recompute_before.set(p.1, [d])
+      }
+    }
+  }
   for idx = ss.length() - 1; idx >= 0; idx = idx - 1 {
     self.cache = Map([])
+    if recompute_before.get(idx) is Some(defs) {
+      // definitions are independent of each other's later writes; emit in
+      // program order so that one may use another
+      defs.sort()
+      for d in defs {
+        guard ss[d] is IAssign(v, e) else { continue }
+        self.em.line("\{v} = \{render(e)}")
+      }
+    }
+    let restore = !plan.contains(idx)
     match ss[idx] {
       IAssign(v, e) => {
         let t = self.lf.types.get(v).unwrap()
+        let inv = invertible(self.lf, ss[idx])
         if t == TDouble {
           let g = if self.active(e) {
             Some(self.bind("__g", "\{v}__b"))
@@ -261,14 +445,18 @@ fn RevGen::rev_sweep(self : RevGen, ss : Array[IStmt]) -> Unit raise ParseError 
             None
           }
           self.em.line("\{v}__b = 0.0")
-          if self.lf.saved.contains(v) {
-            self.em.line("\{v} = \{self.stack(t)}.pop().unwrap()")
+          if self.lf.saved.contains(v) && restore {
+            let src = self.pop(t)
+            self.em.line("\{v} = \{src}")
           }
           if g is Some(g) {
             self.bp(e, g)
           }
-        } else if self.lf.saved.contains(v) {
-          self.em.line("\{v} = \{self.stack(t)}.pop().unwrap()")
+        } else if inv is Some(undo) {
+          self.em.line(undo)
+        } else if self.lf.saved.contains(v) && restore {
+          let src = self.pop(t)
+          self.em.line("\{v} = \{src}")
         }
       }
       IStore(a, i, e) => {
@@ -286,13 +474,15 @@ fn RevGen::rev_sweep(self : RevGen, ss : Array[IStmt]) -> Unit raise ParseError 
         if adj {
           self.em.line("\{a}__b[\{k}] = 0.0")
         }
-        self.em.line("\{a}[\{k}] = \{self.stack(elem)}.pop().unwrap()")
+        let src = self.pop(elem)
+        self.em.line("\{a}[\{k}] = \{src}")
         if g is Some(g) {
           self.bp(e, g)
         }
       }
       IIf(_, t, e) => {
-        self.em.open("if \{self.stack(TBool)}.pop().unwrap() {")
+        let src = self.pop(TBool)
+        self.em.open("if \{src} {")
         self.rev_sweep(t)
         self.em.close("} else {")
         self.em.indent += 1
@@ -300,7 +490,8 @@ fn RevGen::rev_sweep(self : RevGen, ss : Array[IStmt]) -> Unit raise ParseError 
         self.em.close("}")
       }
       IWhile(_, b) => {
-        let n = self.bind("__n", "\{self.stack(TInt)}.pop().unwrap()")
+        let src = self.pop(TInt)
+        let n = self.bind("__n", src)
         self.em.open("for _ in 0..<\{n} {")
         self.rev_sweep(b)
         self.em.close("}")
@@ -399,6 +590,7 @@ fn gen_reverse(
       finals.push((p.0, fin))
     }
   }
+  let cursor_at = g.em.lines.length()
   g.rev_sweep(lf.body)
   for pf in finals {
     g.em.open("for __i in 0..<\{pf.0}.length() {")
@@ -426,14 +618,21 @@ fn gen_reverse(
       )
     }
   }
-  if g.used_sd {
-    decl.line("let __sd : Array[Double] = []")
+  let cursors = []
+  for
+    st in [
+      ("d", g.used_sd, "Double"),
+      ("i", g.used_si, "Int"),
+      ("b", g.used_sb, "Bool"),
+    ] {
+    if st.1 {
+      decl.line("let __s\{st.0} : Array[\{st.2}] = []")
+      cursors.push("  let mut __p\{st.0} = __s\{st.0}.length()")
+    }
   }
-  if g.used_si {
-    decl.line("let __si : Array[Int] = []")
-  }
-  if g.used_sb {
-    decl.line("let __sb : Array[Bool] = []")
+  // read cursors start at the end of each tape, right before the reverse sweep
+  for c in cursors.rev() {
+    g.em.lines.insert(cursor_at, c)
   }
   let head = "\{vis}fn \{name}(\{params.join(", ")}) -> \{tuple_type(outs.length())} {"
   head + "\n" + decl.to_string() + "\n" + g.em.to_string() + "\n}"

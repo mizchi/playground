@@ -83,28 +83,31 @@ pub fn d_rosenbrock(xs : Array[Double], xs__b : Array[Double], __seed : Double) 
   i = 0
   let mut __n1 = 0
   while (i < __hi) {
-    __sd.push(a)
     a = (1.0 - xs[i])
-    __sd.push(b)
     b = (xs[(i + 1)] - (xs[i] * xs[i]))
     __sd.push(s)
     s = ((s + (a * a)) + ((100.0 * b) * b))
-    __si.push(i)
     i = (i + 1)
     __n1 = __n1 + 1
   }
   __si.push(__n1)
   __ret = s
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   s__b += __g2
-  let __n3 = __si.pop().unwrap()
+  __pi -= 1
+  let __n3 = __si[__pi]
   for _ in 0..<__n3 {
-    i = __si.pop().unwrap()
+    i = i - 1
+    a = (1.0 - xs[i])
+    b = (xs[(i + 1)] - (xs[i] * xs[i]))
     let __g4 = s__b
     s__b = 0.0
-    s = __sd.pop().unwrap()
+    __pd -= 1
+    s = __sd[__pd]
     s__b += __g4
     let __g5 = (__g4 * a)
     a__b += __g5
@@ -118,7 +121,6 @@ pub fn d_rosenbrock(xs : Array[Double], xs__b : Array[Double], __seed : Double) 
     b__b += __g10
     let __g11 = b__b
     b__b = 0.0
-    b = __sd.pop().unwrap()
     xs__b[(i + 1)] += __g11
     let __g12 = (-__g11)
     let __g13 = (__g12 * xs[i])
@@ -127,13 +129,14 @@ pub fn d_rosenbrock(xs : Array[Double], xs__b : Array[Double], __seed : Double) 
     xs__b[i] += __g14
     let __g15 = a__b
     a__b = 0.0
-    a = __sd.pop().unwrap()
     let __g16 = (-__g15)
     xs__b[i] += __g16
   }
-  i = __si.pop().unwrap()
+  __pi -= 1
+  i = __si[__pi]
   s__b = 0.0
-  s = __sd.pop().unwrap()
+  __pd -= 1
+  s = __sd[__pd]
   __ret
 }
 
@@ -203,22 +206,25 @@ pub fn d_my_sqrt(a : Double, __seed : Double) -> Double {
   while (k < 30) {
     __sd.push(x)
     x = (0.5 * (x + (a / x)))
-    __si.push(k)
     k = (k + 1)
     __n1 = __n1 + 1
   }
   __si.push(__n1)
   __ret = x
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   x__b += __g2
-  let __n3 = __si.pop().unwrap()
+  __pi -= 1
+  let __n3 = __si[__pi]
   for _ in 0..<__n3 {
-    k = __si.pop().unwrap()
+    k = k - 1
     let __g4 = x__b
     x__b = 0.0
-    x = __sd.pop().unwrap()
+    __pd -= 1
+    x = __sd[__pd]
     let __g5 = (__g4 * 0.5)
     x__b += __g5
     let __g6 = (__g5 / x)
@@ -227,10 +233,12 @@ pub fn d_my_sqrt(a : Double, __seed : Double) -> Double {
     let __g8 = (-(__g5 * __v7) / x)
     x__b += __g8
   }
-  k = __si.pop().unwrap()
+  __pi -= 1
+  k = __si[__pi]
   let __g9 = x__b
   x__b = 0.0
-  x = __sd.pop().unwrap()
+  __pd -= 1
+  x = __sd[__pd]
   a__b += __g9
   a__b
 }
@@ -286,6 +294,8 @@ pub fn d_piecewise(x : Double, __seed : Double) -> (Double, Double) {
   y = __if
   __ret = (y * @math.tanh(x))
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pb = __sb.length()
   let __g1 = __ret__b
   __ret__b = 0.0
   let __v2 = @math.tanh(x)
@@ -297,16 +307,19 @@ pub fn d_piecewise(x : Double, __seed : Double) -> (Double, Double) {
   let __g6 = y__b
   y__b = 0.0
   __if__b += __g6
-  if __sb.pop().unwrap() {
+  __pb -= 1
+  if __sb[__pb] {
     let __g7 = __if__b
     __if__b = 0.0
-    __if = __sd.pop().unwrap()
+    __pd -= 1
+    __if = __sd[__pd]
     let __g8 = (__g7 * (1.0 / x))
     x__b += __g8
   } else {
     let __g9 = __if__b
     __if__b = 0.0
-    __if = __sd.pop().unwrap()
+    __pd -= 1
+    __if = __sd[__pd]
     let __g10 = (__g9 * 0.5)
     let __g11 = (__g10 * x)
     x__b += __g11
@@ -384,7 +397,6 @@ pub fn d_logreg_loss(w : Array[Double], w__b : Array[Double], b : Double, xs : A
   while (i < __hi) {
     __sd.push(z)
     z = b
-    __si.push(__hi__1)
     __hi__1 = d
     __si.push(j)
     j = 0
@@ -392,7 +404,6 @@ pub fn d_logreg_loss(w : Array[Double], w__b : Array[Double], b : Double, xs : A
     while (j < __hi__1) {
       __sd.push(z)
       z = (z + (w[j] * xs[((i * d) + j)]))
-      __si.push(j)
       j = (j + 1)
       __n2 = __n2 + 1
     }
@@ -401,24 +412,27 @@ pub fn d_logreg_loss(w : Array[Double], w__b : Array[Double], b : Double, xs : A
     p = sigmoid(z)
     __sd.push(loss)
     loss = (loss - ((ys[i] * @math.ln(p)) + ((1.0 - ys[i]) * @math.ln((1.0 - p)))))
-    __si.push(i)
     i = (i + 1)
     __n1 = __n1 + 1
   }
   __si.push(__n1)
   __ret = (loss / n.to_double())
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
   let __g3 = __ret__b
   __ret__b = 0.0
   let __v4 = n.to_double()
   let __g5 = (__g3 / __v4)
   loss__b += __g5
-  let __n6 = __si.pop().unwrap()
+  __pi -= 1
+  let __n6 = __si[__pi]
   for _ in 0..<__n6 {
-    i = __si.pop().unwrap()
+    i = i - 1
     let __g7 = loss__b
     loss__b = 0.0
-    loss = __sd.pop().unwrap()
+    __pd -= 1
+    loss = __sd[__pd]
     loss__b += __g7
     let __g8 = (-__g7)
     let __g9 = (__g8 * ys[i])
@@ -432,29 +446,36 @@ pub fn d_logreg_loss(w : Array[Double], w__b : Array[Double], b : Double, xs : A
     p__b += __g15
     let __g16 = p__b
     p__b = 0.0
-    p = __sd.pop().unwrap()
+    __pd -= 1
+    p = __sd[__pd]
     let (_, __g17) = __ad_rev_sigmoid(z, __g16)
     z__b += __g17
-    let __n18 = __si.pop().unwrap()
+    __hi__1 = d
+    __pi -= 1
+    let __n18 = __si[__pi]
     for _ in 0..<__n18 {
-      j = __si.pop().unwrap()
+      j = j - 1
       let __g19 = z__b
       z__b = 0.0
-      z = __sd.pop().unwrap()
+      __pd -= 1
+      z = __sd[__pd]
       z__b += __g19
       let __g20 = (__g19 * xs[((i * d) + j)])
       w__b[j] += __g20
     }
-    j = __si.pop().unwrap()
-    __hi__1 = __si.pop().unwrap()
+    __pi -= 1
+    j = __si[__pi]
     let __g21 = z__b
     z__b = 0.0
-    z = __sd.pop().unwrap()
+    __pd -= 1
+    z = __sd[__pd]
     b__b += __g21
   }
-  i = __si.pop().unwrap()
+  __pi -= 1
+  i = __si[__pi]
   loss__b = 0.0
-  loss = __sd.pop().unwrap()
+  __pd -= 1
+  loss = __sd[__pd]
   (__ret, b__b)
 }
 
@@ -540,19 +561,22 @@ pub fn d_axpy_sq(a : Double, xs : Array[Double], xs__b : Array[Double], ys : Arr
     let __k2 = i
     __sd.push(ys[__k2])
     ys[__k2] = (ys[i] + ((a * xs[i]) * xs[i]))
-    __si.push(i)
     i = (i + 1)
     __n1 = __n1 + 1
   }
   __si.push(__n1)
   let __final3 = ys.copy()
-  let __n4 = __si.pop().unwrap()
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
+  __pi -= 1
+  let __n4 = __si[__pi]
   for _ in 0..<__n4 {
-    i = __si.pop().unwrap()
+    i = i - 1
     let __k5 = i
     let __g6 = ys__b[__k5]
     ys__b[__k5] = 0.0
-    ys[__k5] = __sd.pop().unwrap()
+    __pd -= 1
+    ys[__k5] = __sd[__pd]
     ys__b[i] += __g6
     let __g7 = (__g6 * xs[i])
     let __g8 = (__g7 * xs[i])
@@ -563,7 +587,8 @@ pub fn d_axpy_sq(a : Double, xs : Array[Double], xs__b : Array[Double], ys : Arr
     let __g11 = (__g6 * __v10)
     xs__b[i] += __g11
   }
-  i = __si.pop().unwrap()
+  __pi -= 1
+  i = __si[__pi]
   for __i in 0..<ys.length() {
     ys[__i] = __final3[__i]
   }
@@ -617,7 +642,6 @@ pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> D
     let __k3 = i
     __sd.push(tmp[__k3])
     tmp[__k3] = ((((@math.sinh(xs[i]) + @math.atan(xs[i])) + Double::abs(xs[i])) + @math.pow(((xs[i] * xs[i]) + 1.0), 1.5)) + @math.hypot(xs[i], 2.0))
-    __si.push(i)
     i = (i + 1)
     __n2 = __n2 + 1
   }
@@ -631,13 +655,14 @@ pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> D
   while (i__1 < __hi) {
     __sd.push(acc)
     acc = ((acc + (tmp[i__1] * tmp[(i__1 - 1)])) + @math.atan2(tmp[i__1], (3.0 + (xs[0] * xs[0]))))
-    __si.push(i__1)
     i__1 = (i__1 + 1)
     __n4 = __n4 + 1
   }
   __si.push(__n4)
   __ret = Double::sqrt(@math.ln_1p((acc * acc)))
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
   let __g5 = __ret__b
   __ret__b = 0.0
   let __v6 = (acc * acc)
@@ -649,12 +674,14 @@ pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> D
   acc__b += __g11
   let __g12 = (__g10 * acc)
   acc__b += __g12
-  let __n13 = __si.pop().unwrap()
+  __pi -= 1
+  let __n13 = __si[__pi]
   for _ in 0..<__n13 {
-    i__1 = __si.pop().unwrap()
+    i__1 = i__1 - 1
     let __g14 = acc__b
     acc__b = 0.0
-    acc = __sd.pop().unwrap()
+    __pd -= 1
+    acc = __sd[__pd]
     acc__b += __g14
     let __g15 = (__g14 * tmp[(i__1 - 1)])
     tmp__b[i__1] += __g15
@@ -670,16 +697,20 @@ pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> D
     let __g22 = (__g20 * xs[0])
     xs__b[0] += __g22
   }
-  i__1 = __si.pop().unwrap()
+  __pi -= 1
+  i__1 = __si[__pi]
   acc__b = 0.0
-  acc = __sd.pop().unwrap()
-  let __n23 = __si.pop().unwrap()
+  __pd -= 1
+  acc = __sd[__pd]
+  __pi -= 1
+  let __n23 = __si[__pi]
   for _ in 0..<__n23 {
-    i = __si.pop().unwrap()
+    i = i - 1
     let __k24 = i
     let __g25 = tmp__b[__k24]
     tmp__b[__k24] = 0.0
-    tmp[__k24] = __sd.pop().unwrap()
+    __pd -= 1
+    tmp[__k24] = __sd[__pd]
     let __g26 = (__g25 * @math.cosh(xs[i]))
     xs__b[i] += __g26
     let __g27 = (__g25 * (1.0 / (1.0 + xs[i] * xs[i])))
@@ -697,7 +728,8 @@ pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> D
     let __g35 = (__g25 * (xs[i] / __v34))
     xs__b[i] += __g35
   }
-  i = __si.pop().unwrap()
+  __pi -= 1
+  i = __si[__pi]
   __ret
 }
 

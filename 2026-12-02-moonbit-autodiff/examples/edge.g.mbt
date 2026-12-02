@@ -20,22 +20,25 @@ pub fn d_e1(xs : FixedArray[Double], xs__b : FixedArray[Double], __seed : Double
   while (i <= __hi) {
     __sd.push(s)
     s = (s + ((xs[i] * xs[i]) * xs[i]))
-    __si.push(i)
     i = (i + 1)
     __n1 = __n1 + 1
   }
   __si.push(__n1)
   __ret = s
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   s__b += __g2
-  let __n3 = __si.pop().unwrap()
+  __pi -= 1
+  let __n3 = __si[__pi]
   for _ in 0..<__n3 {
-    i = __si.pop().unwrap()
+    i = i - 1
     let __g4 = s__b
     s__b = 0.0
-    s = __sd.pop().unwrap()
+    __pd -= 1
+    s = __sd[__pd]
     s__b += __g4
     let __g5 = (__g4 * xs[i])
     let __g6 = (__g5 * xs[i])
@@ -46,9 +49,11 @@ pub fn d_e1(xs : FixedArray[Double], xs__b : FixedArray[Double], __seed : Double
     let __g9 = (__g4 * __v8)
     xs__b[i] += __g9
   }
-  i = __si.pop().unwrap()
+  __pi -= 1
+  i = __si[__pi]
   s__b = 0.0
-  s = __sd.pop().unwrap()
+  __pd -= 1
+  s = __sd[__pd]
   __ret
 }
 
@@ -121,7 +126,6 @@ pub fn d_e2(x : Double, n : Int, __seed : Double) -> (Double, Double) {
       }
       __sb.push(false)
     }
-    __si.push(k)
     k = (k + 1)
     __n1 = __n1 + 1
   }
@@ -131,6 +135,9 @@ pub fn d_e2(x : Double, n : Int, __seed : Double) -> (Double, Double) {
   r = __blk
   __ret = (r * r)
   __ret__b = __seed
+  let mut __pd = __sd.length()
+  let mut __pi = __si.length()
+  let mut __pb = __sb.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   let __g3 = (__g2 * r)
@@ -147,22 +154,27 @@ pub fn d_e2(x : Double, n : Int, __seed : Double) -> (Double, Double) {
   t__b = 0.0
   let __g8 = (__g7 * 2.0)
   y__b += __g8
-  let __n9 = __si.pop().unwrap()
+  __pi -= 1
+  let __n9 = __si[__pi]
   for _ in 0..<__n9 {
-    k = __si.pop().unwrap()
-    if __sb.pop().unwrap() {
+    k = k - 1
+    __pb -= 1
+    if __sb[__pb] {
       let __g10 = y__b
       y__b = 0.0
-      y = __sd.pop().unwrap()
+      __pd -= 1
+      y = __sd[__pd]
       let __g11 = (__g10 * x)
       y__b += __g11
       let __g12 = (__g10 * y)
       x__b += __g12
     } else {
-      if __sb.pop().unwrap() {
+      __pb -= 1
+      if __sb[__pb] {
         let __g13 = y__b
         y__b = 0.0
-        y = __sd.pop().unwrap()
+        __pd -= 1
+        y = __sd[__pd]
         let __g14 = (-__g13)
         y__b += __g14
         let __g15 = (__g13 * (-@math.sin(y)))
@@ -170,7 +182,8 @@ pub fn d_e2(x : Double, n : Int, __seed : Double) -> (Double, Double) {
       } else {
         let __g16 = y__b
         y__b = 0.0
-        y = __sd.pop().unwrap()
+        __pd -= 1
+        y = __sd[__pd]
         let __v17 = (x * x)
         let __v18 = (1.0 + __v17)
         let __g19 = (__g16 / __v18)
@@ -184,10 +197,12 @@ pub fn d_e2(x : Double, n : Int, __seed : Double) -> (Double, Double) {
       }
     }
   }
-  k = __si.pop().unwrap()
+  __pi -= 1
+  k = __si[__pi]
   let __g24 = y__b
   y__b = 0.0
-  y = __sd.pop().unwrap()
+  __pd -= 1
+  y = __sd[__pd]
   x__b += __g24
   (__ret, x__b)
 }

@@ -561,5 +561,6 @@ pub fn lower_fn(fns : Map[String, FnDecl], d : FnDecl) -> LFn raise ParseError {
     ret_var,
     saved,
     written_params: l.written_params,
+    assign_count: l.assign_count,
   }
 }

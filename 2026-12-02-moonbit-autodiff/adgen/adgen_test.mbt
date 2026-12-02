@@ -124,3 +124,41 @@ test "errors: unsupported constructs" {
     content="line 3: `break` is not supported by autodiff (found `break`)",
   )
 }
+
+///|
+test "reverse loops: counters are inverted, loop-local lets are recomputed" {
+  let src =
+    #|#autodiff.reverse(d, Duplicated, Active)
+    #|fn f(xs : Array[Double]) -> Double {
+    #|  let mut s = 0.0
+    #|  for i in 0..<xs.length() {
+    #|    let a = xs[i] * 2.0
+    #|    s = s + a * a
+    #|  }
+    #|  s
+    #|}
+  let out = @adgen.generate(src)
+  // only the accumulator is taped
+  assert_true(out.contains("__sd.push(s)"))
+  assert_false(out.contains("__sd.push(a)"))
+  assert_false(out.contains("__si.push(i)\n    i = (i + 1)"))
+  // reverse sweep: undo the counter, then recompute `a`
+  assert_true(out.contains("i = i - 1\n    a = (xs[i] * 2.0)"))
+}
+
+///|
+test "reverse loops: a let whose inputs change later in the iteration is taped" {
+  let src =
+    #|#autodiff.reverse(d, Active, Active)
+    #|fn f(x : Double) -> Double {
+    #|  let mut s = x
+    #|  for i in 0..<3 {
+    #|    let a = s * x
+    #|    s = s + 1.0
+    #|    s = s * a
+    #|  }
+    #|  s
+    #|}
+  let out = @adgen.generate(src)
+  assert_true(out.contains("__sd.push(a)"))
+}

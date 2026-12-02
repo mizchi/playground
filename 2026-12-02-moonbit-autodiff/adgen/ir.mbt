@@ -34,6 +34,8 @@ pub(all) struct LFn {
   saved : Set[String]
   /// array params written by the function body
   written_params : Set[String]
+  /// number of static assignments per local
+  assign_count : Map[String, Int32]
 }
 
 ///|

@@ -92,6 +92,7 @@ pub(all) struct LFn {
   ret_var : String?
   saved : @set.Set[String]
   written_params : @set.Set[String]
+  assign_count : Map[String, Int32]
 }
 
 #derive(Eq, @debug.Debug)

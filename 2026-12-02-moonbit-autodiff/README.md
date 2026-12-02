@@ -41,6 +41,8 @@ examples/   利用側モジュール。moon.pkg の pre-build で funcs.mbt → 
   funcs.g.mbt       生成物 (コミット済み。依存先では pre-build が走らないため)
   funcs_wbtest.mbt  生成された導関数を有限差分と比較するテスト
   edge.mbt          エッジケース (FixedArray, ..<=, else if, ブロック式, 多段呼び出し) と edge_wbtest.mbt
+fuzz/       ランダムな関数を生成し、forward / reverse を有限差分と突き合わせる差分テスト
+bench/      reverse モードの速度とメモリの計測
 ```
 
 `examples/moon.pkg`:
@@ -55,6 +57,8 @@ dev_build(rule: "autodiff", input: "funcs.mbt", output: "funcs.g.mbt")
 ```bash
 cd examples && moon test     # pre-build で funcs.g.mbt を再生成 → 有限差分テスト
 cd adgen && moon test        # 変換器のスナップショット / エラー系テスト
+fuzz/run.sh <seed> <count>   # ランダムな関数 count 個で差分テスト (fuzz/work/ に生成)
+cd bench && moon build --target native --release && python3 measure.py _build/native/release/build/adgen_bench.exe
 ```
 
 pre-build は入力ファイルの変更しか見ない。変換器（`adgen`）だけを変えたときは、`examples/funcs.g.mbt` を消してから実行する。
@@ -84,9 +88,15 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
      - 上書きされうる変数（静的に 2 回以上代入されるか、ループ内で代入されるもの）は、上書き前の値を push する
      - 配列ストアは古い要素を push する
      - `if` は分岐ビットを、`while` は反復回数を push する
-   - reverse sweep: 文を逆順にたどる。各文で値を pop して代入前の状態に戻し、その状態で偏微分を評価して随伴変数 `v__b` に蓄積する。
+   - reverse sweep: 文を逆順にたどる。各文でテープから値を読んで代入前の状態に戻し、その状態で偏微分を評価して随伴変数 `v__b` に蓄積する。
    - 部分式の値は、reverse sweep 内で文ごとに必要な分だけ再計算する（CSE 付き）。
    - これにより、ループの中の値の書き換えや、ループ回数がデータに依存する場合（Newton 法など）も微分できる。
+   - テープを減らす最適化を 3 つ入れている（下の「性能」を参照）。
+     - **カウンタの逆算**: `Int` の `v = v ± 定数` はテープに積まず、reverse sweep で `v ∓ 定数` と逆算する。
+     - **再計算**: ループ内で 1 回だけ代入される変数（ループ本体の `let` など）は、次の 2 条件を満たせばテープに積まない。満たす場合は、reverse sweep で最後の使用の直前に計算し直す。
+       - 定義から最後の使用までの間に、入力のどれも書き換えられない
+       - 入力に別の再計算変数を含むなら、そちらが先に計算し直される
+     - **テープの読み出し**: `pop().unwrap()` ではなく、読み出し位置の変数を減らしながら添字で読む。テープは縮めない。
 4. **関数呼び出し**: 微分対象の関数から別の微分対象の関数を呼ぶと、内部ヘルパ `__ad_fwd_g` / `__ad_rev_g` を、呼び出しグラフをたどって必要な分だけ生成する。
 
 ## サポートしている範囲
@@ -111,7 +121,8 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
   - ループ内での配列確保
 - 型推論は簡易的なので、整数リテラルは文脈から Double か Int かを決める。
 - reverse モードでは、配列引数に書き込む関数を「式の中から」呼べない。callee の副作用を巻き戻す仕組みが無いため。
-- テープは関数ごとに `Array` を使う。checkpointing や activity analysis などの最適化はしていない。そのため、定数にも随伴変数を割り当てる。
+- テープは関数ごとに `Array` を使う。checkpointing や activity analysis はしていない。そのため、定数にも随伴変数を割り当てる。
+- ループ内の Double の累積（`s = s + ...`）は、浮動小数点では逆算できないので毎反復テープに積む（1 反復 8 バイト）。
 - 二階微分（生成コードをもう一度変換すること）はできない。生成コードが使うタプル分解などを parser が受け付けないため。
 
 ## 結果
@@ -128,3 +139,46 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 - `edge`: FixedArray と `..<=`、反復回数が引数で決まる `while`（0 回を含む）、`else if` の連鎖、ブロック式、末尾の `return`、2 段の differentiable 呼び出しで、forward・reverse とも有限差分と一致する。
 
 生成コードの例は `examples/funcs.g.mbt`、または `adgen/adgen_test.mbt` のスナップショットを参照。
+
+### fuzz（差分テスト）
+
+`fuzz/gen.py` は、ランダムな関数 `fN(x, y, xs)` を生成する。中身は次の要素の組み合わせ。
+
+- `let` / `let mut` / 複合代入
+- `for`（`..<` と `..<=`）、反復回数 0〜3 の `while`
+- `if` 文と `if` 式、ブロック式
+- 配列の読み書きと局所配列
+- 末尾の `return`
+- `#autodiff.differentiable` な helper の呼び出し
+- 13 種類の数学関数
+
+各関数で次の 3 点を確かめる。
+
+- reverse の勾配 6 成分が、中心差分と相対誤差 1e-4 以内で一致する
+- reverse を呼んだ後も、`Const` 扱いでない入力配列が元の値のままである
+- forward の JVP が ⟨勾配, 方向⟩ と一致する
+
+結果:
+
+- seed 1〜59 で各 100 件、計 5,900 関数がすべて通る（最適化を入れた最終版の変換器で）。
+- 不一致は 2 件あった。
+  - 1 件は数値微分側の誤差だった。`sin` の中身が約 10⁴ の関数で、解析解と AD は一致していた。チェック側は h=1e-8 でも測り直すようにした。
+  - もう 1 件は、下記の再計算最適化を入れたときのバグだった。入力に別の再計算変数を含む場合の条件が漏れていた。修正後はすべて通る。
+
+### 性能
+
+`bench/` で計測した。対象は native の release ビルド、ms/call。RSS はプロセス全体のピークで、入力配列と勾配配列も含む。
+
+| 関数 | n | primal | forward | reverse（最適化前） | reverse（最適化後） | RSS 前→後 |
+|---|---|---|---|---|---|---|
+| `rosen`（Rosenbrock） | 10⁶ | 2.9 | 3.7 | 40.5（14×） | 7.6（2.6×） | 80→40 MB |
+| `rosen` | 10⁷ | 85.7 | – | 543（6.3×） | 210（2.4×） | 535→423 MB |
+| `layer`（n×n 行列・ベクトル積 + tanh） | 1000 | 1.1 | – | 12.4（11×） | 4.4（4×） | 39→33 MB |
+| `layer` | 3000 | 40.0 | – | 240（6×） | 144（3.6×） | 396→331 MB |
+
+最適化後の reverse は primal の 2.4〜4 倍で、reverse モードの理論的な目安の範囲に入った。最適化前のコストの内訳は次のとおり。
+
+- `pop().unwrap()` の Option 経由の読み出し: 約 2 倍
+- ループ内の `let` の保存: さらに約 2 倍
+
+`layer` のテープは、内側ループの累積 `z` が支配的で、1 反復 8 バイトかかる。
