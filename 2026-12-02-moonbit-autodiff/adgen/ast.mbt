@@ -119,6 +119,8 @@ pub(all) struct AdAttr {
   mode : Mode
   out_name : String
   acts : Array[String]
+  /// type arguments for a generic function: `"T=Double"`
+  targs : Array[String]
   line : Int32
 }
 
@@ -127,6 +129,7 @@ pub(all) struct AdAttr {
 pub(all) struct FnDecl {
   vis : String // "", "pub ", "pub(all) " ...
   name : String
+  tparams : Array[String] // type parameters of a generic function
   params : Array[(String, Ty)]
   ret : Ty
   body : Block?

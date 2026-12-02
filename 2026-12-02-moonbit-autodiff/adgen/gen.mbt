@@ -128,6 +128,11 @@ fn helper_base(f : String) -> String {
   } else {
     f
   }
+  let f = if f.has_prefix(mono_prefix) {
+    f.unsafe_substring(start=mono_prefix.length(), end=f.length())
+  } else {
+    f
+  }
   mangle(f)
 }
 
@@ -284,7 +289,40 @@ pub fn generate(
 ) -> String raise ParseError {
   let m = parse_module(src)
   add_enum_structs(m)
-  let decls = m.decls
+  let mono : Mono = {
+    generics: Map([]),
+    instances: Map([]),
+    queue: [],
+    decls: m.decls,
+    shown: Map([]),
+  }
+  // generic functions are templates; one with `#autodiff.forward` /
+  // `reverse` is differentiated at the instance its attribute names
+  // (`"T=Vec2"`, by default every type parameter is `Double`)
+  let decls = []
+  for d in m.decls {
+    if d.tparams.length() == 0 {
+      decls.push(d)
+      continue
+    }
+    mono.generics.set(d.name, d)
+    let by_inst : Map[String, FnDecl] = Map([])
+    for a in d.attrs {
+      if a.mode == Differentiable {
+        continue
+      }
+      let (inst, shown) = instance_named(d, attr_type_args(a))
+      mono.shown.set(inst.name, shown)
+      match by_inst.get(inst.name) {
+        Some(prev) => prev.attrs.push(a)
+        None => by_inst.set(inst.name, { ..inst, vis: d.vis, attrs: [a] })
+      }
+    }
+    for _, inst in by_inst {
+      mono.instances.set(inst.name, inst)
+      decls.push(inst)
+    }
+  }
   let writes = struct_writes(decls)
   let sigs : Map[String, Sig] = Map([])
   let plain : Map[String, Sig] = Map([])
@@ -316,7 +354,13 @@ pub fn generate(
     generating: Set([]),
     helper_out: [],
     written_cache: Map([]),
-    nondiff: Set(plain.keys().collect()),
+    nondiff: Set([
+      ..plain.keys(),
+      ..mono.generics
+        .values()
+        .filter(fn(g) { !g.attrs.iter().any(fn(a) { a.mode == Differentiable }) })
+        .map(fn(g) { g.name }),
+    ]),
     structs: m.structs,
     enums: m.enums,
   }
@@ -369,6 +413,7 @@ pub fn generate(
           m.globals,
           m.structs,
           m.enums,
+          mono,
           d,
           flat,
           writes.get(d.name).unwrap_or([]),
@@ -378,6 +423,21 @@ pub fn generate(
         lowered.insert(i)
         progress = true
       }
+    }
+    // instances of generic functions requested while lowering
+    while mono.queue.length() > 0 {
+      let inst = mono.queue.remove(0)
+      let i = decls.length()
+      decls.push(inst)
+      outputs.push([])
+      pending.push(i)
+      writes.set(
+        inst.name,
+        struct_writes([..decls]).get(inst.name).unwrap_or([]),
+      )
+      flat_of.set(inst.name, sigs.get(inst.name).unwrap().flat)
+      out_deps.set(i, [])
+      progress = true
     }
     let done = []
     for k, i in pending {
@@ -391,7 +451,8 @@ pub fn generate(
       let iface = ifaces.get(d.name).unwrap()
       let wrapped = iface.wrapped()
       // error messages name the source function
-      let lf = { ..ctx.lfns.get(flat).unwrap(), name: d.name }
+      let shown = mono.shown.get(d.name).unwrap_or(d.name)
+      let lf = { ..ctx.lfns.get(flat).unwrap(), name: shown }
       for a in d.attrs {
         let mode = match a.mode {
           Forward => "forward"
@@ -399,11 +460,11 @@ pub fn generate(
           Differentiable => continue
         }
         let attr_text = "#autodiff.\{mode}(\{[a.out_name, ..a.acts].join(", ")})"
-        let (acts, ret) = split_acts(d, a)
+        let (acts, ret) = split_acts({ ..d, name: shown }, a)
         let doc = if a.mode == Forward {
-          "Forward-mode derivative of `\{d.name}` generated from `\{attr_text}`."
+          "Forward-mode derivative of `\{shown}` generated from `\{attr_text}`."
         } else {
-          "Reverse-mode derivative of `\{d.name}` generated from `\{attr_text}`."
+          "Reverse-mode derivative of `\{shown}` generated from `\{attr_text}`."
         }
         let gen = match (a.mode, wrapped) {
           (Forward, false) => forward(ctx, lf, a.out_name, d.vis, doc, acts, ret)
@@ -451,14 +512,16 @@ pub fn generate(
     let calls = []
     called(printed[k].body, calls)
     for f in calls {
-      if f.has_prefix(flat_prefix) && !seen.contains(f) {
+      if (f.has_prefix(flat_prefix) || f.has_prefix(mono_prefix)) &&
+        !seen.contains(f) {
         seen.insert(f)
         let base = helper_base(f)
-        printed.push({
-          ..ctx.lfns.get(f).unwrap(),
-          vis: "",
-          doc: "`\{base}` with struct parameters and results passed field by field (called by generated code).",
-        })
+        let doc = if f.has_prefix(flat_prefix) {
+          "`\{base}` with struct parameters and results passed field by field (called by generated code)."
+        } else {
+          "An instance of a generic function (called by generated code)."
+        }
+        printed.push({ ..ctx.lfns.get(f).unwrap(), vis: "", doc })
       }
     }
     k += 1

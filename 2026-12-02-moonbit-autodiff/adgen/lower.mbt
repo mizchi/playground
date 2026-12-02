@@ -102,6 +102,7 @@ priv struct Lowerer {
   structs : Map[String, StructDef]
   /// enums; each also has a synthetic entry in `structs` (`tag` + payloads)
   enums : Map[String, EnumDef]
+  mono : Mono
   decl : FnDecl
   mut scopes : Array[Map[String, String]] // source name -> unique name
   types : Map[String, Ty]
@@ -808,8 +809,53 @@ fn Lowerer::resolve_method(self : Lowerer, e : Expr) -> Expr {
 fn Lowerer::call_sig(self : Lowerer, f : String) -> Sig? {
   match self.sigs.get(f) {
     Some(s) => Some(s)
-    None => self.plain.get(f)
+    None =>
+      match self.plain.get(f) {
+        Some(s) => Some(s)
+        None =>
+          // a generic function (its instance is only known with arguments)
+          self.mono.generics.get(f).map(fn(g) { sig_of_decl(g, g.name, []) })
+      }
   }
+}
+
+///|
+/// The instance of generic function `f` for the types of `args` (`f` itself
+/// when it is not generic). Differentiable instances are queued for lowering.
+fn Lowerer::instantiate(self : Lowerer, f : String, args : Array[Arg]) -> String {
+  guard self.mono.generics.get(f) is Some(g) else { return f }
+  let m : Map[String, Ty] = Map([])
+  for i, p in g.params {
+    if i < args.length() && self.arg_hint(args[i]) is Some(t) {
+      unify(p.1, t, g.tparams, m)
+    }
+  }
+  let (inst, shown) = instance_named(g, m)
+  self.mono.shown.set(inst.name, shown)
+  let inst = {
+    ..inst,
+    attrs: [{ mode: Differentiable, out_name: "", acts: [], targs: [], line: g.line }],
+  }
+  if self.mono.instances.contains(inst.name) {
+    return inst.name
+  }
+  self.mono.instances.set(inst.name, inst)
+  if g.body is None || !g.attrs.iter().any(fn(a) { a.mode == Differentiable }) {
+    // not differentiable: calls go to the generic source function itself
+    self.plain.set(inst.name, sig_of_decl(inst, g.name, []))
+  } else {
+    let flat = if uses_structs(inst) {
+      flat_prefix + mangle(inst.name)
+    } else {
+      inst.name
+    }
+    let writes = struct_writes([..self.mono.decls, inst])
+      .get(inst.name)
+      .unwrap_or([])
+    self.sigs.set(inst.name, sig_of_decl(inst, flat, writes))
+    self.mono.queue.push(inst)
+  }
+  inst.name
 }
 
 ///|
@@ -875,7 +921,7 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
       } else if self.closure_handle(f) is Some(h) {
         self.closure_ret(h, srcs(args))
       } else {
-        match self.call_sig(f) {
+        match self.call_sig(self.instantiate(f, srcs(args))) {
           Some({ rets: [t], .. }) => Some(t)
           _ => None
         }
@@ -1230,6 +1276,23 @@ fn Lowerer::lower_call(
     }
     raise self.err("unsupported math function `\{f}`")
   }
+  if f == "Default::default" && args.length() == 0 {
+    match expected {
+      TDouble => return INum("0.0")
+      TInt => return INum("0")
+      TBool => return IBool(false)
+      _ => ()
+    }
+  }
+  if f == "Double::default" && args.length() == 0 {
+    return INum("0.0")
+  }
+  if f == "Int::default" && args.length() == 0 {
+    return INum("0")
+  }
+  if f == "Bool::default" && args.length() == 0 {
+    return IBool(false)
+  }
   if f == "Double::from_int" && args.length() == 1 {
     return IIntr("to_double", [self.lower_expr(args[0], TInt, out)])
   }
@@ -1277,6 +1340,7 @@ fn Lowerer::lower_call_args(
   args : Array[Expr],
   out : Array[IStmt],
 ) -> (Array[IExpr], Sig, Array[String?]) raise ParseError {
+  let f = self.instantiate(f, srcs(args))
   let sig = match self.sigs.get(f) {
     Some(sig) if sig.flat == "" =>
       raise self.err(
@@ -2505,6 +2569,7 @@ fn lower_fn(
   globals : Map[String, Ty],
   structs : Map[String, StructDef],
   enums : Map[String, EnumDef],
+  mono : Mono,
   d : FnDecl,
   flat : String,
   writes : Array[Int],
@@ -2523,6 +2588,7 @@ fn lower_fn(
     globals,
     structs,
     enums,
+    mono,
     decl: d,
     scopes: [top],
     types,

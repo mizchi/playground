@@ -16,3 +16,9 @@ dev_build(rule: "autodiff", input: "syntax.mbt", output: "syntax.g.mbt")
 dev_build(rule: "autodiff", input: "structs.mbt", output: "structs.g.mbt")
 
 dev_build(rule: "autodiff", input: "closures.mbt", output: "closures.g.mbt")
+
+dev_build(rule: "autodiff", input: "methods.mbt", output: "methods.g.mbt")
+
+dev_build(rule: "autodiff", input: "enums.mbt", output: "enums.g.mbt")
+
+dev_build(rule: "autodiff", input: "generics.mbt", output: "generics.g.mbt")

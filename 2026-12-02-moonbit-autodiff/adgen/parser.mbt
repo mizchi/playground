@@ -859,20 +859,26 @@ fn Parser::parse_attr(self : Parser) -> AdAttr? raise ParseError {
       self.expect("(")
       self.expect(")")
     }
-    return Some({ mode, out_name: "", acts: [], line, })
+    return Some({ mode, out_name: "", acts: [], targs: [], line, })
   }
   self.expect("(")
   let out_name = self.ident()
   let acts = []
+  let targs = []
   while self.at(",") {
     ignore(self.next())
     if self.at(")") {
       break
     }
-    acts.push(self.ident())
+    if self.peek().kind == StrLit {
+      let t = self.next().text
+      targs.push(t.unsafe_substring(start=1, end=t.length() - 1))
+    } else {
+      acts.push(self.ident())
+    }
   }
   self.expect(")")
-  Some({ mode, out_name, acts, line, })
+  Some({ mode, out_name, acts, targs, line, })
 }
 
 ///|
@@ -901,13 +907,22 @@ fn Parser::parse_fn(
 ) -> FnDecl? raise ParseError {
   let line = self.peek().line
   self.expect("fn")
+  let tparams = []
   if self.at("[") {
-    // generic functions are not differentiable here
-    if attrs.length() > 0 {
-      raise self.fail("generic functions are not supported by autodiff")
+    // `fn[T : Bound + Bound, U]`: the bounds are not needed
+    ignore(self.next())
+    while !self.at("]") && self.peek().kind != EOF {
+      tparams.push(self.ident())
+      if self.at(":") {
+        while !self.at(",") && !self.at("]") && self.peek().kind != EOF {
+          ignore(self.next())
+        }
+      }
+      if self.at(",") {
+        ignore(self.next())
+      }
     }
-    self.skip_to_body_end()
-    return None
+    self.expect("]")
   }
   let mut name = self.ident()
   if self.at("::") {
@@ -969,13 +984,13 @@ fn Parser::parse_fn(
           raise self.fail("unsupported function signature")
         }
         self.skip_to_body_end()
-        Some({ vis, name, params, ret, body: None, attrs, line, })
+        Some({ vis, name, tparams, params, ret, body: None, attrs, line, })
       } else if want_body {
         let body = self.parse_block()
-        Some({ vis, name, params, ret, body: Some(body), attrs, line, })
+        Some({ vis, name, tparams, params, ret, body: Some(body), attrs, line, })
       } else {
         self.skip_balanced("{", "}")
-        Some({ vis, name, params, ret, body: None, attrs, line, })
+        Some({ vis, name, tparams, params, ret, body: None, attrs, line, })
       }
   }
 }
