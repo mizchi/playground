@@ -183,7 +183,8 @@ fn Fwd::expr(self : Fwd, e : IExpr) -> (IExpr, IExpr?) {
       let t = opt_add(opt_mul(tx, px), opt_mul(ty, py))
       (v, t.map(fn(t) { b.atom("__d", t) }))
     }
-    IIntr(_, _) => (e, None)
+    IIntr(_, _) | IStructZero(_, _) => (e, None)
+    IField(v, f) => (e, self.tan_of(v).map(fn(t) { IField(t.to_name(), f) }))
     ICond(c, x, y) => {
       let (vx, tx) = self.expr(x)
       let (vy, ty) = self.expr(y)
@@ -248,10 +249,18 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
       b.emit(IWhile(c, b.block_r(fn() raise ParseError { self.stmts(body) })))
     IAlloc(a, n, init) => {
       let k = b.atom("__k", n)
-      b.emit(IAlloc(a, k, init))
+      let (iv, ti) = self.expr(init)
       if self.tan_of(a) is Some(ta) {
-        b.emit(IAlloc(ta.to_name(), k, num("0.0")))
+        b.emit(IAlloc(ta.to_name(), k, ti.unwrap_or(num("0.0"))))
       }
+      b.emit(IAlloc(a, k, iv))
+    }
+    IFStore(v, f, e) => {
+      let (val, t) = self.expr(e)
+      if self.tan_of(v) is Some(tv) {
+        b.emit(IFStore(tv.to_name(), f, t.unwrap_or(num("0.0"))))
+      }
+      b.emit(IFStore(v, f, val))
     }
     IPush(a, e) => {
       let (val, t) = self.expr(e)
@@ -272,6 +281,7 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
         }
       }
     }
+    ICallS(_, f, _) if self.ctx.nondiff.contains(f) => b.emit(s)
     ICallS(outs, f, args) => {
       let helper = self.ctx.fwd_helper(f)
       let callee = self.ctx.lfns.get(f).unwrap()
@@ -288,6 +298,14 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
                 b.emit(IAlloc(z, IIntr("length", [arg]), num("0.0")))
                 IVar(z)
               }
+            },
+          )
+        } else if pty is TStruct(_) {
+          new_args.push(arg)
+          new_args.push(
+            match self.tan_of(arg.to_name()) {
+              Some(t) => t
+              None => self.ctx.zero_struct(arg.to_name(), pty)
             },
           )
         } else if pty == TDouble {

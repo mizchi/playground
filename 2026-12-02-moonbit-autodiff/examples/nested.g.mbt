@@ -389,6 +389,8 @@ fn __ad_rev_grad_g(x : Double, y : Double, __seed : Double, __seed1 : Double, __
   let __g10 = (__g8 * x)
   __sd.push(y__b)
   y__b += __g10
+  let __val1 = x__b
+  let __val2 = y__b
   __ret__b1 = __seed1
   x__b__b = __seed2
   y__b__b = __seed3

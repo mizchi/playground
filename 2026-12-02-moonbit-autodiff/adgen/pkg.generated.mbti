@@ -3,15 +3,16 @@ package "mizchi/adgen"
 
 import {
   "moonbitlang/core/debug",
-  "moonbitlang/core/set",
 }
 
 // Values
 pub fn generate(String, source_name? : String) -> String raise ParseError
 
-pub fn lower_fn(Map[String, Sig], @set.Set[String], FnDecl) -> LFn raise ParseError
+pub fn lower_fn(Map[String, Sig], Map[String, Sig], Map[String, Ty], Map[String, StructDef], FnDecl) -> LFn raise ParseError
 
 pub fn parse_file(String) -> Array[FnDecl] raise ParseError
+
+pub fn parse_module(String) -> Module raise ParseError
 
 pub fn render(IExpr) -> String
 
@@ -51,6 +52,8 @@ pub(all) enum Expr {
   If(Expr, Block, Block?)
   BlockE(Block)
   Tuple(Array[Expr])
+  ArrayLit(Array[Expr])
+  Field(Expr, String)
 }
 
 #derive(@debug.Debug)
@@ -74,6 +77,8 @@ pub(all) enum IExpr {
   IIntr(String, Array[IExpr])
   IIndex(String, IExpr)
   ICond(IExpr, IExpr, IExpr)
+  IField(String, String)
+  IStructZero(String, Array[String])
 }
 
 #derive(@debug.Debug)
@@ -86,6 +91,7 @@ pub(all) enum IStmt {
   ICallS(Array[String?], String, Array[IExpr])
   IPush(String, IExpr)
   ICopy(String, String)
+  IFStore(String, String, IExpr)
 }
 
 pub(all) struct LFn {
@@ -108,6 +114,13 @@ pub(all) enum Mode {
   Differentiable
 }
 
+#derive(@debug.Debug)
+pub(all) struct Module {
+  decls : Array[FnDecl]
+  globals : Map[String, Ty]
+  structs : Map[String, StructDef]
+}
+
 pub(all) struct Sig {
   params : Array[Ty]
   rets : Array[Ty]
@@ -124,6 +137,16 @@ pub(all) enum Stmt {
   ForRange(String, Expr, Expr, Bool, Block)
   ForC(String, Expr, Expr, Stmt?, Block)
   Return(Expr?)
+  Break
+  Continue
+  Guard(Expr, Block)
+  ForEach(String?, String, Expr, Block)
+}
+
+#derive(@debug.Debug)
+pub(all) struct StructDef {
+  name : String
+  fields : Array[(String, Ty, Bool)]
 }
 
 #derive(Eq, @debug.Debug)
@@ -155,6 +178,7 @@ pub(all) enum Ty {
   TArray(Ty)
   TFixedArray(Ty)
   TTuple(Array[Ty])
+  TStruct(String)
 }
 pub fn Ty::is_array(Self) -> Bool
 pub fn Ty::to_moonbit(Self) -> String

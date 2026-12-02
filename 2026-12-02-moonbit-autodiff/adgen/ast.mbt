@@ -14,6 +14,7 @@ pub(all) enum Ty {
   TArray(Ty)
   TFixedArray(Ty)
   TTuple(Array[Ty])
+  TStruct(String)
 }
 
 ///|
@@ -26,6 +27,7 @@ pub fn Ty::to_moonbit(self : Ty) -> String {
     TArray(t) => "Array[\{t.to_moonbit()}]"
     TFixedArray(t) => "FixedArray[\{t.to_moonbit()}]"
     TTuple(ts) => "(" + ts.map(fn(t) { t.to_moonbit() }).join(", ") + ")"
+    TStruct(n) => n
   }
 }
 
@@ -48,6 +50,8 @@ pub(all) enum Expr {
   If(Expr, Block, Block?)
   BlockE(Block)
   Tuple(Array[Expr])
+  ArrayLit(Array[Expr]) // `[a, b, c]`
+  Field(Expr, String) // `p.x`
 }
 
 ///|
@@ -69,6 +73,10 @@ pub(all) enum Stmt {
   ForRange(String, Expr, Expr, Bool, Block) // var, lo, hi, inclusive, body
   ForC(String, Expr, Expr, Stmt?, Block) // var, init, cond, update, body
   Return(Expr?)
+  Break
+  Continue
+  Guard(Expr, Block) // `guard c else { .. }`
+  ForEach(String?, String, Expr, Block) // `for (i,)? x in xs { .. }`
 }
 
 ///|
@@ -99,4 +107,21 @@ pub(all) struct FnDecl {
   body : Block?
   attrs : Array[AdAttr]
   line : Int32
+}
+
+///|
+/// A top-level `struct` with named fields: (name, type, mutable).
+#derive(Debug)
+pub(all) struct StructDef {
+  name : String
+  fields : Array[(String, Ty, Bool)]
+}
+
+///|
+/// Everything `generate` needs from a source file.
+#derive(Debug)
+pub(all) struct Module {
+  decls : Array[FnDecl]
+  globals : Map[String, Ty] // top-level `let` / `const` with a known type
+  structs : Map[String, StructDef]
 }

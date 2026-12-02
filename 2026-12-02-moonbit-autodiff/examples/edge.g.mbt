@@ -156,8 +156,8 @@ pub fn d_e2(x : Double, n : Int, __seed : Double) -> (Double, Double) {
   let __ret = (r * r)
   __ret__b = __seed
   __pd = __sd.length()
-  __pi = __si.length()
   __pb = __sb.length()
+  __pi = __si.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   let __g3 = (__g2 * r)

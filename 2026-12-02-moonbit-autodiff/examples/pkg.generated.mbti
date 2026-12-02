@@ -4,9 +4,13 @@ package "mizchi/adgen_examples"
 // Values
 pub fn axpy_sq(Double, Array[Double], Array[Double]) -> Unit
 
+pub fn conv(Double) -> Double
+
 pub fn d2k(Double, Double) -> Double
 
 pub fn d_axpy_sq(Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Double
+
+pub fn d_conv(Double, Double) -> (Double, Double)
 
 pub fn d_e1(FixedArray[Double], FixedArray[Double], Double) -> Double
 
@@ -18,13 +22,25 @@ pub fn d_f(Double, Double, Double) -> (Double, Double, Double)
 
 pub fn d_f_dx(Double, Double, Double) -> (Double, Double)
 
+pub fn d_first_big(Array[Double], Array[Double], Double, Double) -> Double
+
 pub fn d_logreg_loss(Array[Double], Array[Double], Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_model(Params, Params, Double, Double) -> (Double, Double)
 
 pub fn d_my_sqrt(Double, Double) -> Double
 
+pub fn d_odd(Double, Int32, Double) -> (Double, Double)
+
 pub fn d_piecewise(Double, Double) -> (Double, Double)
 
+pub fn d_power(Double, Int32, Double) -> (Double, Double)
+
 pub fn d_rosenbrock(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_search(Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_shrink(Array[Double], Array[Double], Double) -> Double
 
 pub fn d_smooth(Array[Double], Array[Double], Double) -> Double
 
@@ -37,6 +53,8 @@ pub fn e2(Double, Int32) -> Double
 pub fn e3(Double) -> Double
 
 pub fn f(Double, Double) -> Double
+
+pub fn first_big(Array[Double], Double) -> Double
 
 pub fn g(Double, Double) -> Double
 
@@ -68,9 +86,15 @@ pub fn k_prime(Double) -> Double
 
 pub fn logreg_loss(Array[Double], Double, Array[Double], Array[Double]) -> Double
 
+pub fn model(Params, Double) -> Double
+
 pub fn my_sqrt(Double) -> Double
 
+pub fn odd_part(Double, Int32) -> Double
+
 pub fn piecewise(Double) -> Double
+
+pub fn power(Double, Int32) -> Double
 
 pub fn rosen(Array[Double]) -> Double
 
@@ -78,9 +102,15 @@ pub fn rosen_dir(Array[Double], Array[Double]) -> Double
 
 pub fn rosenbrock(Array[Double]) -> Double
 
+pub fn search(Double, Array[Double]) -> Double
+
+pub fn shrink(Array[Double]) -> Double
+
 pub fn smooth(Array[Double]) -> Double
 
 pub fn t_axpy_sq(Double, Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
+
+pub fn t_conv(Double, Double) -> (Double, Double)
 
 pub fn t_e1(FixedArray[Double], FixedArray[Double]) -> (Double, Double)
 
@@ -88,15 +118,32 @@ pub fn t_e2(Double, Double, Int32) -> (Double, Double)
 
 pub fn t_e3(Double, Double) -> (Double, Double)
 
+pub fn t_first_big(Array[Double], Array[Double], Double) -> (Double, Double)
+
 pub fn t_logreg_loss_db(Array[Double], Double, Double, Array[Double], Array[Double]) -> Double
+
+pub fn t_model(Params, Params, Double, Double) -> (Double, Double)
 
 pub fn t_my_sqrt(Double, Double) -> Double
 
+pub fn t_odd(Double, Double, Int32) -> (Double, Double)
+
 pub fn t_piecewise(Double, Double) -> (Double, Double)
+
+pub fn t_power(Double, Double, Int32) -> (Double, Double)
+
+pub fn t_search(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_shrink(Array[Double], Array[Double]) -> (Double, Double)
 
 // Errors
 
 // Types and methods
+pub(all) struct Params {
+  mut a : Double
+  mut b : Double
+  n : Int32
+}
 
 // Type aliases
 

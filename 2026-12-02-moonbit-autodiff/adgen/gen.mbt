@@ -4,9 +4,11 @@
 /// derivatives can be generated.
 priv struct Ctx {
   lfns : Map[String, LFn]
-  in_progress : Set[String]
+  generating : Set[String] // helpers whose generation has started
   helper_out : Array[String]
   written_cache : Map[String, Set[String]]
+  nondiff : Set[String] // non-differentiable functions (no derivative flows)
+  structs : Map[String, StructDef]
 }
 
 ///|
@@ -21,8 +23,11 @@ fn Ctx::written(self : Ctx, f : String) -> Set[String] {
   fn go(ss : Array[IStmt]) -> Unit {
     for s in ss {
       match s {
-        IStore(a, _, _) | IAlloc(a, _, _) | IPush(a, _) | ICopy(a, _) =>
-          w.insert(a)
+        IStore(a, _, _)
+        | IAlloc(a, _, _)
+        | IPush(a, _)
+        | ICopy(a, _)
+        | IFStore(a, _, _) => w.insert(a)
         IAssign(_, _) => ()
         IIf(_, t, e) => {
           go(t)
@@ -31,6 +36,7 @@ fn Ctx::written(self : Ctx, f : String) -> Set[String] {
         IWhile(_, b) => go(b)
         ICallS(_, g, args) =>
           match self.lfns.get(g) {
+            _ if self.nondiff.contains(g) => ()
             Some(callee) => {
               let cw = self.written(g)
               for i, a in args {
@@ -55,22 +61,45 @@ fn Ctx::written(self : Ctx, f : String) -> Set[String] {
 }
 
 ///|
-fn Ctx::writes_array_params(self : Ctx, f : String) -> Bool {
+/// Whether `f` may write to an array or struct parameter.
+fn Ctx::writes_ref_params(self : Ctx, f : String) -> Bool {
+  if self.nondiff.contains(f) {
+    return false
+  }
   let w = self.written(f)
   match self.lfns.get(f) {
     Some(lf) =>
-      lf.params.iter().any(fn(p) { p.1.is_array() && w.contains(p.0) })
+      lf.params
+      .iter()
+      .any(fn(p) { (p.1.is_array() || p.1 is TStruct(_)) && w.contains(p.0) })
     None => true
   }
 }
 
 ///|
-fn Ctx::source(self : Ctx, f : String) -> LFn raise ParseError {
-  if self.in_progress.contains(f) {
-    raise ParseError(
-      "fn `\{f}`: recursive functions are not supported by autodiff",
-    )
+/// Double fields of a struct, and whether all of them are mutable (needed to
+/// accumulate gradients into a shadow).
+fn Ctx::double_fields(self : Ctx, n : String) -> (Array[String], Bool) {
+  match self.structs.get(n) {
+    Some(sd) => {
+      let fs = sd.fields.filter(fn(f) { f.1 == TDouble })
+      (fs.map(fn(f) { f.0 }), fs.iter().all(fn(f) { f.2 }))
+    }
+    None => ([], false)
   }
+}
+
+///|
+/// A copy of struct `v` whose Double fields are zero.
+fn Ctx::zero_struct(self : Ctx, v : String, t : Ty) -> IExpr {
+  match t {
+    TStruct(n) => IStructZero(v, self.double_fields(n).0)
+    _ => abort("not a struct")
+  }
+}
+
+///|
+fn Ctx::source(self : Ctx, f : String) -> LFn raise ParseError {
   match self.lfns.get(f) {
     Some(lf) => lf
     None => raise ParseError("fn `\{f}` is not available for differentiation")
@@ -78,11 +107,12 @@ fn Ctx::source(self : Ctx, f : String) -> LFn raise ParseError {
 }
 
 ///|
-/// Internal forward-mode helper of `f`: every Double / Double-array
+/// Internal forward-mode helper of `f`: every Double / Double-array / struct
 /// parameter is `Dual`, returns (values..., tangents...).
 fn Ctx::fwd_helper(self : Ctx, f : String) -> String raise ParseError {
   let name = "__ad_fwd_" + f
-  if !self.lfns.contains(name) {
+  if !self.generating.contains(name) {
+    self.generating.insert(name)
     let src = self.source(f)
     let acts = src.params.map(fn(p) {
       if has_deriv(p.1) {
@@ -91,9 +121,7 @@ fn Ctx::fwd_helper(self : Ctx, f : String) -> String raise ParseError {
         "Const"
       }
     })
-    self.in_progress.insert(f)
     let lf = forward(self, src, name, "", "", acts, "Dual")
-    self.in_progress.remove(f)
     self.lfns.set(name, lf)
     self.helper_out.push(print_fn(lf))
   }
@@ -101,24 +129,27 @@ fn Ctx::fwd_helper(self : Ctx, f : String) -> String raise ParseError {
 }
 
 ///|
+/// Activity of a parameter in reverse helpers.
+fn Ctx::rev_act(self : Ctx, t : Ty) -> String {
+  match t {
+    TDouble => "Active"
+    TStruct(n) if self.double_fields(n).1 => "Duplicated"
+    _ if is_double_array(t) => "Duplicated"
+    _ => "Const"
+  }
+}
+
+///|
 /// Internal reverse-mode helper of `f`: Double parameters are `Active`, Double
-/// arrays `Duplicated`, one seed per result; returns the Double gradients.
+/// arrays (and structs with mutable Double fields) `Duplicated`, one seed per
+/// result; returns the Double gradients.
 fn Ctx::rev_helper(self : Ctx, f : String) -> String raise ParseError {
   let name = "__ad_rev_" + f
-  if !self.lfns.contains(name) {
+  if !self.generating.contains(name) {
+    self.generating.insert(name)
     let src = self.source(f)
-    let acts = src.params.map(fn(p) {
-      if p.1 == TDouble {
-        "Active"
-      } else if is_double_array(p.1) {
-        "Duplicated"
-      } else {
-        "Const"
-      }
-    })
-    self.in_progress.insert(f)
+    let acts = src.params.map(fn(p) { self.rev_act(p.1) })
     let lf = reverse(self, src, name, "", "", acts, "ActiveOnly")
-    self.in_progress.remove(f)
     self.lfns.set(name, lf)
     self.helper_out.push(print_fn(lf))
   }
@@ -144,6 +175,33 @@ fn split_acts(
 }
 
 ///|
+/// Whether `f` and everything it (transitively) calls has been lowered.
+fn Ctx::closure_ready(self : Ctx, f : String, seen : Set[String]) -> Bool {
+  if seen.contains(f) || self.nondiff.contains(f) {
+    return true
+  }
+  seen.insert(f)
+  guard self.lfns.get(f) is Some(lf) else { return false }
+  let calls = []
+  fn go(ss : Array[IStmt]) -> Unit {
+    for s in ss {
+      match s {
+        ICallS(_, g, _) => calls.push(g)
+        IIf(_, t, e) => {
+          go(t)
+          go(e)
+        }
+        IWhile(_, b) => go(b)
+        _ => ()
+      }
+    }
+  }
+
+  go(lf.body)
+  calls.iter().all(fn(g) { self.closure_ready(g, seen) })
+}
+
+///|
 /// Transform a MoonBit source file: every function annotated with
 /// `#autodiff.forward(...)` / `#autodiff.reverse(...)` gets a derivative
 /// function. Annotated functions may call the derivatives generated for other
@@ -153,29 +211,33 @@ pub fn generate(
   src : String,
   source_name~ : String = "",
 ) -> String raise ParseError {
-  let decls = parse_file(src)
+  let m = parse_module(src)
+  let decls = m.decls
   let sigs : Map[String, Sig] = Map([])
-  let plain : Set[String] = Set([])
-  let annotated : Set[String] = Set([])
+  let plain : Map[String, Sig] = Map([])
   let out_names : Set[String] = Set([])
   for d in decls {
     if d.attrs.length() > 0 {
       sigs.set(d.name, sig_of_decl(d))
-      annotated.insert(d.name)
       for a in d.attrs {
         if a.mode != Differentiable {
           out_names.insert(a.out_name)
         }
       }
-    } else {
-      plain.insert(d.name)
+    }
+  }
+  for d in decls {
+    if d.attrs.length() == 0 && !sigs.contains(d.name) {
+      plain.set(d.name, sig_of_decl(d))
     }
   }
   let ctx : Ctx = {
     lfns: Map([]),
-    in_progress: Set([]),
+    generating: Set([]),
     helper_out: [],
     written_cache: Map([]),
+    nondiff: Set(plain.keys().collect()),
+    structs: m.structs,
   }
   let outputs : Array[Array[String]] = decls.map(fn(_) { [] })
   let pending = []
@@ -184,76 +246,91 @@ pub fn generate(
       pending.push(i)
     }
   }
-  // a function can only be processed once everything it calls has been lowered
-  // (including derivatives generated from other annotations)
-  let deps : Map[Int32, Array[String]] = Map([])
+  // a function is lowered once the derivatives it calls exist, and
+  // differentiated once everything it calls has been lowered
+  let out_deps : Map[Int32, Array[String]] = Map([])
   for i in pending {
-    let d = decls[i]
     let calls = Set([])
-    match d.body {
-      Some(b) => collect_calls(b, calls)
-      None => ()
+    if decls[i].body is Some(b) {
+      collect_calls(b, calls)
     }
-    deps.set(
+    out_deps.set(
       i,
-      calls
-      .iter()
-      .filter(fn(c) {
-        c != d.name && (annotated.contains(c) || out_names.contains(c))
-      })
-      .collect(),
+      calls.iter().filter(fn(c) { out_names.contains(c) }).collect(),
     )
   }
+  let lowered : Set[Int32] = Set([])
   while pending.length() > 0 {
-    let next = pending.search_by(fn(i) {
-      deps.get(i).unwrap().iter().all(fn(c) { ctx.lfns.contains(c) })
-    })
-    let i = match next {
-      Some(k) => pending.remove(k)
-      None => {
-        // lowering errors are raised as soon as a function is processed, so
-        // a stuck worklist means the remaining functions depend on each other
-        let names = pending.map(fn(i) { "`\{decls[i].name}`" }).join(", ")
-        raise ParseError(
-          "cyclic dependency between differentiated functions: \{names}",
-        )
+    let mut progress = false
+    for i in pending {
+      if !lowered.contains(i) &&
+        out_deps
+        .get(i)
+        .unwrap()
+        .iter()
+        .all(fn(c) { sigs.contains(c) && ctx.lfns.contains(c) }) {
+        let d = decls[i]
+        ctx.lfns.set(d.name, lower_fn(sigs, plain, m.globals, m.structs, d))
+        lowered.insert(i)
+        progress = true
       }
     }
-    let d = decls[i]
-    let lf = lower_fn(sigs, plain, d)
-    ctx.lfns.set(d.name, lf)
-    for a in d.attrs {
-      let mode = match a.mode {
-        Forward => "forward"
-        Reverse => "reverse"
-        Differentiable => continue
+    let done = []
+    for k, i in pending {
+      let d = decls[i]
+      if !lowered.contains(i) || !ctx.closure_ready(d.name, Set([])) {
+        continue
       }
-      let attr_text = "#autodiff.\{mode}(\{[a.out_name, ..a.acts].join(", ")})"
-      let (acts, ret) = split_acts(d, a)
-      let gen = if a.mode == Forward {
-        forward(
-          ctx,
-          lf,
-          a.out_name,
-          d.vis,
-          "Forward-mode derivative of `\{d.name}` generated from `\{attr_text}`.",
-          acts,
-          ret,
-        )
-      } else {
-        reverse(
-          ctx,
-          lf,
-          a.out_name,
-          d.vis,
-          "Reverse-mode derivative of `\{d.name}` generated from `\{attr_text}`.",
-          acts,
-          ret,
-        )
+      done.push(k)
+      progress = true
+      let lf = ctx.lfns.get(d.name).unwrap()
+      for a in d.attrs {
+        let mode = match a.mode {
+          Forward => "forward"
+          Reverse => "reverse"
+          Differentiable => continue
+        }
+        let attr_text = "#autodiff.\{mode}(\{[a.out_name, ..a.acts].join(", ")})"
+        let (acts, ret) = split_acts(d, a)
+        let gen = if a.mode == Forward {
+          forward(
+            ctx,
+            lf,
+            a.out_name,
+            d.vis,
+            "Forward-mode derivative of `\{d.name}` generated from `\{attr_text}`.",
+            acts,
+            ret,
+          )
+        } else {
+          reverse(
+            ctx,
+            lf,
+            a.out_name,
+            d.vis,
+            "Reverse-mode derivative of `\{d.name}` generated from `\{attr_text}`.",
+            acts,
+            ret,
+          )
+        }
+        ctx.lfns.set(a.out_name, gen)
+        sigs.set(a.out_name, {
+          params: gen.param_types(),
+          rets: gen.ret_types(),
+        })
+        outputs[i].push(print_fn(gen))
       }
-      ctx.lfns.set(a.out_name, gen)
-      sigs.set(a.out_name, { params: gen.param_types(), rets: gen.ret_types(), })
-      outputs[i].push(print_fn(gen))
+    }
+    for k = done.length() - 1; k >= 0; k = k - 1 {
+      pending.remove(done[k]) |> ignore
+    }
+    if !progress {
+      // lowering errors are raised as soon as a function is lowered, so a
+      // stuck worklist means the remaining functions depend on each other
+      let names = pending.map(fn(i) { "`\{decls[i].name}`" }).join(", ")
+      raise ParseError(
+        "cyclic dependency between differentiated functions: \{names}",
+      )
     }
   }
   let parts = []

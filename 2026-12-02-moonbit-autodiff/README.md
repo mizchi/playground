@@ -42,6 +42,7 @@ examples/   利用側モジュール。moon.pkg の pre-build で funcs.mbt → 
   funcs_wbtest.mbt  生成された導関数を有限差分と比較するテスト
   edge.mbt          エッジケース (FixedArray, ..<=, else if, ブロック式, 多段呼び出し) と edge_wbtest.mbt
   nested.mbt        二階微分 (生成された導関数をもう一度微分する) と nested_wbtest.mbt
+  syntax.mbt        構文の網羅 (break/continue/早期 return/guard/for-each/再帰/構造体/グローバル定数…) と syntax_wbtest.mbt
 fuzz/       ランダムな関数を生成し、forward / reverse を有限差分と突き合わせる差分テスト
 bench/      reverse モードの速度とメモリの計測
 ```
@@ -58,11 +59,12 @@ dev_build(rule: "autodiff", input: "funcs.mbt", output: "funcs.g.mbt")
 ```bash
 cd examples && moon test     # pre-build で funcs.g.mbt を再生成 → 有限差分テスト
 cd adgen && moon test        # 変換器のスナップショット / エラー系テスト
-fuzz/run.sh <seed> <count>   # ランダムな関数 count 個で差分テスト (fuzz/work/ に生成)
+fuzz/run.sh <seed> <count>       # ランダムな関数 count 個で差分テスト (fuzz/work/ に生成)
+fuzz/run.sh <seed> <count> ext   # 拡張構文 (break/continue/早期 return/for-each/配列リテラル…) も混ぜる
 cd bench && moon build --target native --release && python3 measure.py _build/native/release/build/adgen_bench.exe
 ```
 
-pre-build は入力ファイルの変更しか見ない。変換器（`adgen`）だけを変えたときは、`examples/funcs.g.mbt` を消してから実行する。
+pre-build は入力ファイルの変更しか見ない。変換器（`adgen`）だけを変えたときは、`examples/*.g.mbt` を消してから実行する。
 
 ## 属性とアクティビティ (Rust との対応)
 
@@ -82,7 +84,9 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 
 ## 変換の中身
 
-1. **lowering**: ローカル変数を α 変換して一意な名前にし、関数先頭へ巻き上げる。`for in` / C 形式の `for` は `while` に、`if` 式は一時変数への代入に直す。結果として IR は「代入・配列ストア・`if`・`while`・関数呼び出し（複数の戻り値を変数に受ける文）」だけになる。
+1. **lowering**: ローカル変数を α 変換して一意な名前にし、関数先頭へ巻き上げる。`for in` / C 形式の `for` / `for x in xs` は `while` に、`if` 式は一時変数への代入に直す。結果として IR は「代入・配列ストア・構造体フィールドへのストア・`if`・`while`・関数呼び出し（複数の戻り値を変数に受ける文）」だけになる。
+   - `break` / `continue` / 途中の `return` / `guard` は Bool のフラグ（`__brk` / `__cont` / `__done`）に直す。ジャンプしうる文より後ろは `if (!__done) { ... }` で囲み、ループ条件には `!__brk && ...` を足す。こうすると IR に goto が要らず、forward / reverse の変換はそのまま使える。
+   - `&&` / `||` は短絡評価を保ったまま `if` に直す。ループ条件の中の関数呼び出しは、反復の終わりに計算し直すフラグにする。
    - forward / reverse はどちらも「IR の関数 → IR の関数」の変換で、最後に一度だけ MoonBit のコードへ印字する。生成した導関数も IR のまま覚えておくので、それをもう一度変換できる（下の「二階微分」）。
 2. **forward**: Double の変数と配列すべてに接ベクトル `v__d` を持たせ、各代入の直前で接ベクトルを計算する。制御フローは元の関数の構造をそのまま使う。
 3. **reverse**（Tapenade 風の store-all 方式）
@@ -99,9 +103,10 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
        - 定義から最後の使用までの間に、入力のどれも書き換えられない
        - 入力に別の再計算変数を含むなら、そちらが先に計算し直される
      - **テープの読み出し**: `pop().unwrap()` ではなく、読み出し位置の変数を減らしながら添字で読む。テープは縮めない。
-4. **関数呼び出し**: 微分対象の関数から別の微分対象の関数を呼ぶと、内部ヘルパ `__ad_fwd_g` / `__ad_rev_g` を、呼び出しグラフをたどって必要な分だけ生成する。
-   - `__ad_fwd_g`: Double と Double 配列の引数をすべて `Dual` にし、`(値..., 接ベクトル...)` を返す。
-   - `__ad_rev_g`: Double は `Active`、Double 配列は `Duplicated`。戻り値ごとに seed を 1 つ取り、Double 引数の勾配を返す。
+4. **関数呼び出し**: 微分対象の関数から別の微分対象の関数を呼ぶと、内部ヘルパ `__ad_fwd_g` / `__ad_rev_g` を、呼び出しグラフをたどって必要な分だけ生成する。再帰・相互再帰でも、ヘルパは 1 つずつしか作らない。
+   - `__ad_fwd_g`: Double・Double 配列・構造体の引数をすべて `Dual` にし、`(値..., 接ベクトル...)` を返す。
+   - `__ad_rev_g`: Double は `Active`、Double 配列と（Double フィールドがすべて `mut` の）構造体は `Duplicated`。戻り値ごとに seed を 1 つ取り、Double 引数の勾配を返す。
+   - 属性の無い普通の関数も、Double を返さず配列・構造体を受け取らないもの（`Int` の添字計算など）は、そのまま呼べる。微分は流れない。
 
 ## 二階微分
 
@@ -137,27 +142,38 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 
 ## サポートしている範囲
 
-- 型: `Double`, `Int`, `Bool`, `Array[Double]`, `FixedArray[Double]`（Int の値・配列は微分対象外として扱う）
+- 型
+  - `Double`, `Int`, `Bool`, `Array[Double]`, `FixedArray[Double]`（Int の値・配列は微分対象外として扱う）
+  - 構造体の引数: `p.a` で読む。`Duplicated` にするには Double フィールドを `mut` にする（勾配を shadow のフィールドに `+=` するため）。forward では接ベクトル用の構造体 `p__d` を取る。
 - 戻り値: `Double`、Double のタプル、`Unit`
-- 文: `let` / `let mut`、`let (a, _, b) = f(...)`（タプルを返す関数の分解）、`=`、`+=` などの複合代入、`a[i] = e`、`if`（文・式の両方）、`while`、`for i in a..<b`、`for i in a..<=b`（旧 `..=` も可）、C 形式の `for`、末尾の `return`
-- 局所配列: ループの外での `Array::make(n, v)` / `FixedArray::make(n, v)`
+- 文
+  - `let` / `let mut`、`let (a, _, b) = f(...)`、`let (u, v) = (e1, e2)`
+  - `=`、`+=` などの複合代入、`a[i] = e`
+  - `if`（文・式の両方、`else if`）、`guard c else { ... }`
+  - `while`、`for i in a..<b`、`for i in a..<=b`（旧 `..=` も可）、C 形式の `for`、`for x in xs`、`for i, x in xs`
+  - `break`、`continue`、`return`（途中・ネストしたループの中からでも可）
+- 式: `&&` / `||`（短絡評価）、ブロック式、配列リテラル `[a, b, c]`、`xs.copy()`、`Array::make(n, v)` / `FixedArray::make(n, v)`（ループの中でも可。初期値が active でもよい）
+- トップレベルの `const` / `let`（Double・Int・Double 配列）。読むだけ（微分対象外）
+- 関数呼び出し: 微分対象同士の呼び出し、再帰・相互再帰、属性の無い Int / Bool の helper
 - 組み込み関数
-  - `@math` の `sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 ln ln_1p log2 log10 cbrt pow atan2 hypot floor ceil round trunc`
-  - `x.sqrt()`、`x.abs()`、`x.pow(y)`、`i.to_double()`、`Double::from_int`、`a.length()`
+  - `@math` の `sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 ln ln_1p log2 log10 cbrt pow atan2 hypot floor ceil round trunc minimum maximum`、`@math.PI`
+  - `@cmp.minimum` / `@cmp.maximum`
+  - `x.sqrt()`、`x.abs()`、`x.pow(y)`、`x.min(y)`、`x.max(y)`、`x.signum()`、`x.floor()` などのメソッド形式、`Double::sqrt(x)` などの関数形式
+  - `i.to_double()`、`x.to_int()`、`Double::from_int`、`a.length()`
 
 ## 制限
 
 - 対応していないもの
-  - `break` / `continue`
-  - 途中での `return`
-  - ジェネリック関数・メソッド
-  - 構造体、タプルの一般的な使い方（戻り値と `let (..) = f(..)` だけ対応）
-  - 再帰呼び出し・相互再帰
-  - クロージャ
-  - 配列のエイリアス
-  - ループ内での配列確保
+  - ジェネリック関数・メソッド定義（`fn P::f(self ...)`）
+  - クロージャ・高階関数
+  - 入れ子の配列（`Array[Array[Double]]`）、構造体の配列
+  - 構造体のローカル変数・戻り値・構造体リテラル（引数として読む・書くのだけ対応）
+  - タプルの一般的な使い方（戻り値と `let (..) = ...` だけ対応）
+  - 値付きの `break`、ラベル付きループ、`match`、`loop`、Option / Result
+  - 配列のエイリアス（`let ys = xs` のような共有。`xs.copy()` は可）
+  - グローバル変数への代入
 - 型推論は簡易的なので、整数リテラルは文脈から Double か Int かを決める。
-- reverse モードでは、配列引数に書き込む関数を呼べない。callee の副作用を巻き戻す仕組みが無いため（ただし、その呼び出しを含む関数を forward モードで微分するのはよい。`hvp_rosen` がこの形）。
+- reverse モードでは、配列・構造体の引数に書き込む関数を呼べない。callee の副作用を巻き戻す仕組みが無いため（ただし、その呼び出しを含む関数を forward モードで微分するのはよい。`hvp_rosen` がこの形）。
 - テープは関数ごとに `Array` を使う。checkpointing や activity analysis はしていない。そのため、定数にも随伴変数を割り当てる。
 - ループ内の Double の累積（`s = s + ...`）は、浮動小数点では逆算できないので毎反復テープに積む（1 反復 8 バイト）。
 - 二階微分のラッパーは、呼び出す導関数と同じファイルに書く。変換器はファイル単位で動くため。
@@ -165,7 +181,7 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 
 ## 結果
 
-`examples` で 12 件のテストがすべて通る。
+`examples` で 18 件のテストがすべて通る。
 
 - `f`: forward と reverse の値・勾配が有限差分と一致する。seed は線形にスケールする。
 - `rosenbrock`: 配列の勾配が有限差分と一致し、最小点では勾配が 0 になる。forward の JVP は ⟨grad, dir⟩ と一致する。
@@ -179,6 +195,13 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
   - `hvp_g` の H·v、`hess_row_x` の Hessian の行が、解析解と一致する。
   - `d2k` が k'' = 2eˣcos x に一致する。
   - Rosenbrock (5 次元) の H·v が、forward-over-reverse・reverse-over-forward とも、勾配の中心差分と一致する。
+- `syntax`（構文の網羅）: 次の関数すべてで、forward・reverse とも有限差分と一致する。
+  - `search`: `for x in xs` / `for i, x in xs`、`continue`、`break`、`guard`、途中の `return`、`max`
+  - `shrink`: `xs.copy()`、関数を呼ぶループ条件と `&&`（データ依存の反復回数）
+  - `conv`: 配列リテラル、ループの中での配列確保（初期値が active）、グローバル配列、`@math.PI`
+  - `first_big`: 二重ループの中からの `return`
+  - `power` / `odd_part`: 再帰と相互再帰
+  - `model`: 構造体引数（`Duplicated` / `Dual`）、タプルの `let`、`min` / `@cmp.maximum` / `signum`、`floor().to_int()`、属性の無い Int helper
 
 生成コードの例は `examples/funcs.g.mbt`、または `adgen/adgen_test.mbt` のスナップショットを参照。
 
@@ -200,8 +223,16 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 - reverse を呼んだ後も、`Const` 扱いでない入力配列が元の値のままである
 - forward の JVP が ⟨勾配, 方向⟩ と一致する
 
+`ext` を付けると、さらに次の構文も混ぜる。
+
+- `continue` / `break`、`if .. { return e }`、`guard`
+- `for x in xs` / `for i, x in xs`
+- 配列リテラル、`xs.copy()`、ループの中の `Array::make`
+- `max` / `min` / `@cmp.minimum` / `abs`、グローバルの `const` / `let` 配列、`@math.PI`
+
 結果:
 
+- `ext` 付きでも、seed 1〜59 で各 100 件、計 5,900 関数がすべて通る。fuzz で見つかった不一致は 1 件で、`guard` の境界がちょうど評価点に乗っていた（微分不可能な点での有限差分）。fuzz 側の定数を変えて回避した。
 - seed 1〜59 で各 100 件、計 5,900 関数がすべて通る。最適化を入れた版と、二階微分のために変換を IR → IR に作り直した最終版の両方で確かめた。
 - 不一致は 2 件あった。
   - 1 件は数値微分側の誤差だった。`sin` の中身が約 10⁴ の関数で、解析解と AD は一致していた。チェック側は h=1e-8 でも測り直すようにした。

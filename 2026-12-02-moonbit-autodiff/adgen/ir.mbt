@@ -13,6 +13,9 @@ pub(all) enum IExpr {
   IIntr(String, Array[IExpr]) // math intrinsics, `to_double`, `length`
   IIndex(String, IExpr)
   ICond(IExpr, IExpr, IExpr) // `if c { a } else { b }` (pure)
+  IField(String, String) // `p.x` on a struct parameter
+  /// `{ ..p, x: 0.0, .. }`: a copy of struct `p` with zeroed Double fields
+  IStructZero(String, Array[String])
 }
 
 ///|
@@ -27,6 +30,7 @@ pub(all) enum IStmt {
   ICallS(Array[String?], String, Array[IExpr])
   IPush(String, IExpr) // `a.push(e)` (tapes of generated code)
   ICopy(String, String) // `dst = src.copy()`
+  IFStore(String, String, IExpr) // `p.x = e` (shadows of struct parameters)
 }
 
 ///|
@@ -54,8 +58,7 @@ pub fn LFn::param_types(self : LFn) -> Array[Ty] {
 ///|
 let math_unary : Array[String] = [
   "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh",
-  "atanh", "exp", "expm1", "ln", "ln_1p", "log2", "log10", "cbrt", "floor", "ceil",
-  "round", "trunc",
+  "atanh", "exp", "expm1", "ln", "ln_1p", "log2", "log10", "cbrt",
 ]
 
 ///|
@@ -64,7 +67,9 @@ let math_binary : Array[String] = ["pow", "atan2", "hypot"]
 ///|
 fn intr_call(name : String, args : Array[String]) -> String {
   match name {
-    "sqrt" | "abs" => "Double::\{name}(\{args[0]})"
+    "sqrt" | "abs" | "floor" | "ceil" | "round" | "trunc" =>
+      "Double::\{name}(\{args[0]})"
+    "to_int" => "\{args[0]}.to_int()"
     "to_double" => "\{args[0]}.to_double()"
     "length" => "\{args[0]}.length()"
     _ => "@math.\{name}(\{args.join(", ")})"
@@ -82,6 +87,9 @@ pub fn render(e : IExpr) -> String {
     IIntr(name, args) => intr_call(name, args.map(render))
     IIndex(a, i) => "\{a}[\{render(i)}]"
     ICond(c, a, b) => "(if \{render(c)} { \{render(a)} } else { \{render(b)} })"
+    IField(v, f) => "\{v}.\{f}"
+    IStructZero(v, fs) =>
+      "{ ..\{v}" + fs.map(fn(f) { ", \{f}: 0.0" }).join("") + " }"
   }
 }
 
@@ -105,7 +113,7 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
     IBin(op, a, _) => if is_arith(op) { ity(types, a) } else { TBool }
     IUn("!", _) => TBool
     IUn(_, a) => ity(types, a)
-    IIntr("length", _) => TInt
+    IIntr("length" | "to_int", _) => TInt
     IIntr(_, _) => TDouble
     IIndex(a, _) =>
       match types.get(a) {
@@ -113,6 +121,12 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
         _ => TInt
       }
     ICond(_, a, _) => ity(types, a)
+    IStructZero(v, _) => types.get(v).unwrap_or(TInt)
+    IField(v, f) =>
+      match types.get(v) {
+        Some(TStruct(n)) => types.get("\{n}.\{f}").unwrap_or(TInt)
+        _ => TInt
+      }
   }
 }
 
@@ -123,7 +137,7 @@ fn is_double_array(t : Ty) -> Bool {
 
 ///|
 fn has_deriv(t : Ty) -> Bool {
-  t == TDouble || is_double_array(t)
+  t == TDouble || is_double_array(t) || t is TStruct(_)
 }
 
 ///|
@@ -140,7 +154,7 @@ fn elem_type(t : Ty) -> Ty {
 ///|
 fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
   match e {
-    IVar(v) => out.insert(v)
+    IVar(v) | IField(v, _) | IStructZero(v, _) => out.insert(v)
     IIndex(a, i) => {
       out.insert(a)
       expr_reads(i, out)
@@ -167,6 +181,10 @@ fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
 fn stmt_reads(s : IStmt, out : Set[String]) -> Unit {
   match s {
     IAssign(_, e) | IPush(_, e) => expr_reads(e, out)
+    IFStore(v, _, e) => {
+      out.insert(v)
+      expr_reads(e, out)
+    }
     IStore(a, i, e) => {
       out.insert(a)
       expr_reads(i, out)
@@ -208,7 +226,8 @@ fn stmt_writes(s : IStmt, out : Set[String]) -> Unit {
     | IStore(v, _, _)
     | IAlloc(v, _, _)
     | IPush(v, _)
-    | ICopy(v, _) => out.insert(v)
+    | ICopy(v, _)
+    | IFStore(v, _, _) => out.insert(v)
     IIf(_, t, e) => {
       for x in t {
         stmt_writes(x, out)
@@ -264,7 +283,7 @@ fn assign_info(body : Array[IStmt]) -> (Map[String, Int32], Set[String]) {
           go(e, depth)
         }
         IWhile(_, b) => go(b, depth + 1)
-        IStore(_, _, _) | IPush(_, _) => ()
+        IStore(_, _, _) | IPush(_, _) | IFStore(_, _, _) => ()
       }
     }
   }

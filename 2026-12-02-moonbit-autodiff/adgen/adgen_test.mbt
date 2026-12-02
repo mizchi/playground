@@ -113,12 +113,13 @@ test "errors: unsupported constructs" {
       (
         #|#autodiff.forward(d, Dual, Dual)
         #|fn f(x : Double) -> Double {
-        #|  for i in 0..<3 { break }
-        #|  x
+        #|  let mut s = x
+        #|  for i in 0..<3 { break 1.0 }
+        #|  s
         #|}
       ),
     ),
-    content="line 3: `break` is not supported by autodiff (found `break`)",
+    content="line 4: `break` with a value is not supported (found `1.0`)",
   )
 }
 
@@ -213,16 +214,7 @@ test "nested: reverse over a reverse derivative that uses a tape is rejected" {
 }
 
 ///|
-test "nested: recursion and cycles are rejected" {
-  let src =
-    #|#autodiff.forward(df, Dual, Dual)
-    #|fn f(x : Double) -> Double {
-    #|  f(x)
-    #|}
-  inspect(
-    gen_error(src),
-    content="fn `f`: recursive functions are not supported by autodiff",
-  )
+test "nested: cycles through generated derivatives are rejected" {
   let src2 =
     #|#autodiff.forward(da, Dual, Dual)
     #|fn a(x : Double) -> Double {
@@ -239,4 +231,74 @@ test "nested: recursion and cycles are rejected" {
     gen_error(src2),
     content="cyclic dependency between differentiated functions: `a`, `b`",
   )
+}
+
+///|
+test "errors: globals, structs and non-differentiable calls" {
+  inspect(
+    gen_error(
+      (
+        #|let k : Double = 2.0
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(x : Double) -> Double {
+        #|  k = x
+        #|  k
+        #|}
+      ),
+    ),
+    content="in fn `f` (line 3): cannot assign to the global `k`",
+  )
+  inspect(
+    gen_error(
+      (
+        #|struct P {
+        #|  a : Double
+        #|}
+        #|#autodiff.reverse(d, Duplicated, Active)
+        #|fn f(p : P) -> Double {
+        #|  p.a * p.a
+        #|}
+      ),
+    ),
+    content="fn `f`: `Duplicated` struct `P` needs all of its Double fields to be `mut` (gradients are accumulated into the shadow)",
+  )
+  inspect(
+    gen_error(
+      (
+        #|fn scale(x : Double) -> Double { x * 2.0 }
+        #|fn bucket(x : Double) -> Int { x.to_int() }
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(x : Double) -> Double {
+        #|  let i = bucket(x)
+        #|  scale(x) + i.to_double()
+        #|}
+      ),
+    ),
+    content="in fn `f` (line 4): `scale` is not differentiable; annotate it with `#autodiff.differentiable`",
+  )
+}
+
+///|
+test "control flow: early return and break become guarded flags" {
+  let out = @adgen.generate(
+    (
+      #|#autodiff.forward(d, Dual, DualOnly)
+      #|fn f(x : Double) -> Double {
+      #|  let mut s = 0.0
+      #|  for i in 0..<10 {
+      #|    if s > 3.0 {
+      #|      break
+      #|    }
+      #|    s = s + x
+      #|  }
+      #|  if s < 0.0 {
+      #|    return 0.0
+      #|  }
+      #|  s * s
+      #|}
+    ),
+  )
+  assert_true(out.contains("while ((!__brk) && (i < __hi))"))
+  assert_true(out.contains("if (!__brk) {"))
+  assert_true(out.contains("if (!__done) {"))
 }

@@ -8,7 +8,6 @@ priv struct Rev {
   counts : Map[String, Int32]
   stacks : Map[String, (String, String)] // "d"/"i"/"b" -> (tape, cursor)
   mut cache : Map[String, IExpr]
-  mut depth : Int32
   /// "<top-level index>/<var>": first definitions whose previous value is
   /// never observed, so it need not be taped
   first_defs : Set[String]
@@ -21,7 +20,7 @@ fn first_definitions(body : Array[IStmt]) -> Set[String] {
   for idx, s in body {
     stmt_reads(s, touched)
     let defs = match s {
-      IAssign(v, _) => [v]
+      IAssign(v, _) | IAlloc(v, _, _) | ICopy(v, _) => [v]
       ICallS(outs, _, _) => outs.filter_map(fn(o) { o })
       _ => []
     }
@@ -55,16 +54,17 @@ fn Rev::ty(self : Rev, e : IExpr) -> Ty {
 
 ///|
 fn Rev::tape(self : Rev, t : Ty) -> (String, String) {
-  let (k, ty) = match t {
-    TDouble => ("d", TArray(TDouble))
-    TBool => ("b", TArray(TBool))
-    _ => ("i", TArray(TInt))
+  let (k, base) = match t {
+    TDouble => ("d", "d")
+    TBool => ("b", "b")
+    TInt => ("i", "i")
+    _ => (t.to_moonbit(), "a") // array references
   }
   match self.stacks.get(k) {
     Some(x) => x
     None => {
-      let st = self.b.derived("__s" + k, ty)
-      let cur = self.b.derived("__p" + k, TInt)
+      let st = self.b.derived("__s" + base, TArray(t))
+      let cur = self.b.derived("__p" + base, TInt)
       self.stacks.set(k, (st, cur))
       (st, cur)
     }
@@ -92,7 +92,9 @@ fn Rev::active(self : Rev, e : IExpr) -> Bool {
     IIndex(a, _) => self.ty(e) == TDouble && self.adj.contains(a)
     IBin(_, a, b) => self.active(a) || self.active(b)
     IUn(_, a) => self.active(a)
-    IIntr("to_double" | "length", _) => false
+    IIntr("to_double" | "length" | "to_int", _) => false
+    IField(v, _) => self.ty(e) == TDouble && self.adj.contains(v)
+    IStructZero(_, _) => false
     IIntr(_, args) => args.iter().any(fn(a) { self.active(a) })
     ICond(_, a, b) => self.active(a) || self.active(b)
     INum(_) | IBool(_) => false
@@ -103,7 +105,12 @@ fn Rev::active(self : Rev, e : IExpr) -> Bool {
 /// Primal value of `e` in the current (restored) state, as an atom.
 fn Rev::val(self : Rev, e : IExpr) -> IExpr {
   match e {
-    INum(_) | IBool(_) | IVar(_) | IIndex(_, _) => e
+    INum(_)
+    | IBool(_)
+    | IVar(_)
+    | IIndex(_, _)
+    | IField(_, _)
+    | IStructZero(_, _) => e
     _ if self.ty(e) != TDouble => e
     _ => {
       let key = render(e)
@@ -144,6 +151,10 @@ fn Rev::bp(self : Rev, e : IExpr, g : IExpr) -> Unit {
     IIndex(arr, i) => {
       let a = self.adj.get(arr).unwrap()
       b.emit(IStore(a, i, add(IIndex(a, i), g)))
+    }
+    IField(v, f) => {
+      let a = self.adj.get(v).unwrap()
+      b.emit(IFStore(a, f, add(IField(a, f), g)))
     }
     IUn(_, x) => self.bp(x, self.seed(neg(g)))
     IBin(op, x, y) =>
@@ -210,7 +221,7 @@ fn Rev::bp(self : Rev, e : IExpr, g : IExpr) -> Unit {
       self.cache = saved_cache
       b.emit(IIf(c, t, f))
     }
-    INum(_) | IBool(_) => ()
+    INum(_) | IBool(_) | IStructZero(_, _) => ()
   }
 }
 
@@ -325,31 +336,38 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
       IWhile(c, body) => {
         let n = b.fresh("__n", TInt)
         b.emit(IAssign(n, num("0")))
-        self.depth += 1
         let body2 = b.block_r(fn() raise ParseError {
           self.fwd_sweep(body)
           b.emit(IAssign(n, add(IVar(n), num("1"))))
         })
-        self.depth -= 1
         b.emit(IWhile(c, body2))
         self.push(TInt, IVar(n))
       }
       IAlloc(a, n, init) => {
-        if self.depth > 0 {
-          raise ParseError(
-            "fn `\{self.src.name}`: reverse mode does not support array allocation inside loops",
-          )
-        }
+        // re-allocation (e.g. inside a loop): keep the previous arrays
+        self.save_array(ss, idx, a)
         let k = b.atom("__k", n)
         b.emit(IAlloc(a, k, init))
         if self.adj.get(a) is Some(aa) {
           b.emit(IAlloc(aa, k, num("0.0")))
         }
       }
+      ICopy(dst, src) => {
+        self.save_array(ss, idx, dst)
+        b.emit(s)
+        if self.adj.get(dst) is Some(aa) {
+          b.emit(IAlloc(aa, IIntr("length", [IVar(src)]), num("0.0")))
+        }
+      }
+      IFStore(_, _, _) => raise nested_reverse_error(self.src.name)
+      ICallS(outs, f, _) if self.ctx.nondiff.contains(f) => {
+        self.save_outs(ss, idx, outs)
+        b.emit(s)
+      }
       ICallS(outs, f, _) => {
-        if self.ctx.writes_array_params(f) {
+        if self.ctx.writes_ref_params(f) {
           raise ParseError(
-            "fn `\{self.src.name}`: reverse mode cannot call `\{f}` because it writes to its array arguments",
+            "fn `\{self.src.name}`: reverse mode cannot call `\{f}` because it writes to its array or struct arguments",
           )
         }
         for o in outs {
@@ -359,9 +377,70 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
         }
         b.emit(s)
       }
-      IPush(_, _) | ICopy(_, _) => raise nested_reverse_error(self.src.name)
+      IPush(_, _) => raise nested_reverse_error(self.src.name)
     }
   }
+}
+
+///|
+fn Rev::save_outs(
+  self : Rev,
+  ss : Array[IStmt],
+  idx : Int32,
+  outs : Array[String?],
+) -> Unit {
+  for o in outs {
+    if o is Some(v) && self.must_save(ss, idx, v) {
+      self.push(self.src.types.get(v).unwrap(), IVar(v))
+    }
+  }
+}
+
+///|
+/// Tape the references of an array (and its adjoint) about to be replaced.
+fn Rev::save_array(
+  self : Rev,
+  ss : Array[IStmt],
+  idx : Int32,
+  a : String,
+) -> Unit {
+  if self.must_save(ss, idx, a) {
+    let t = self.src.types.get(a).unwrap()
+    self.push(t, IVar(a))
+    if self.adj.get(a) is Some(aa) {
+      self.push(t, IVar(aa))
+    }
+  }
+}
+
+///|
+fn Rev::restore_array(
+  self : Rev,
+  ss : Array[IStmt],
+  idx : Int32,
+  a : String,
+) -> Unit {
+  if self.must_save(ss, idx, a) {
+    let t = self.src.types.get(a).unwrap()
+    if self.adj.get(a) is Some(aa) {
+      self.b.emit(IAssign(aa, self.pop(t)))
+    }
+    self.b.emit(IAssign(a, self.pop(t)))
+  }
+}
+
+///|
+/// `for i in 0..<len(a) { body(i) }` in IR.
+fn Rev::each_index(
+  self : Rev,
+  a : String,
+  body : (IExpr) -> Array[IStmt],
+) -> Unit {
+  let i = self.b.fresh("__i", TInt)
+  self.b.emit(IAssign(i, num("0")))
+  let stmts = body(IVar(i))
+  stmts.push(IAssign(i, add(IVar(i), num("1"))))
+  self.b.emit(IWhile(IBin("<", IVar(i), IIntr("length", [IVar(a)])), stmts))
 }
 
 ///|
@@ -411,6 +490,20 @@ fn Rev::rev_call(
         }
       }
       call_args.push(shadow)
+    } else if pty is TStruct(_) {
+      let name = arg.to_name()
+      if self.ctx.rev_act(pty) == "Duplicated" {
+        call_args.push(
+          match self.adj.get(name) {
+            Some(aa) => IVar(aa)
+            None => self.ctx.zero_struct(name, pty)
+          },
+        )
+      } else if self.adj.contains(name) {
+        raise ParseError(
+          "fn `\{self.src.name}`: gradients cannot flow through `\{name}` into `\{f}`; make the Double fields of `\{pty.to_moonbit()}` `mut`",
+        )
+      }
     } else if pty == TDouble {
       if self.active(arg) {
         let gi = b.fresh("__g", TDouble)
@@ -515,9 +608,35 @@ fn Rev::rev_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
         })
         b.emit(IWhile(IBin("<", IVar(j), IVar(n)), body2))
       }
-      IAlloc(_, _, _) => ()
+      IAlloc(a, _, init) => {
+        // every element started as `init`
+        if self.adj.get(a) is Some(aa) && self.active(init) {
+          let g = b.fresh("__g", TDouble)
+          b.emit(IAssign(g, num("0.0")))
+          self.each_index(a, fn(i) { [IAssign(g, add(IVar(g), IIndex(aa, i)))] })
+          self.bp(init, IVar(g))
+        }
+        self.restore_array(ss, idx, a)
+      }
+      ICopy(dst, src) => {
+        match (self.adj.get(dst), self.adj.get(src)) {
+          (Some(ad), Some(as_)) =>
+            self.each_index(dst, fn(i) {
+              [IStore(as_, i, add(IIndex(as_, i), IIndex(ad, i)))]
+            })
+          _ => ()
+        }
+        self.restore_array(ss, idx, dst)
+      }
+      ICallS(outs, f, _) if self.ctx.nondiff.contains(f) =>
+        for k = outs.length() - 1; k >= 0; k = k - 1 {
+          if outs[k] is Some(v) && self.must_save(ss, idx, v) {
+            b.emit(IAssign(v, self.pop(self.src.types.get(v).unwrap())))
+          }
+        }
       ICallS(outs, f, args) => self.rev_call(ss, idx, outs, f, args)
-      IPush(_, _) | ICopy(_, _) => raise nested_reverse_error(self.src.name)
+      IPush(_, _) | IFStore(_, _, _) =>
+        raise nested_reverse_error(self.src.name)
     }
   }
 }
@@ -551,7 +670,6 @@ fn reverse(
     counts,
     stacks: Map([]),
     cache: Map([]),
-    depth: 0,
     first_defs: first_definitions(src.body),
   }
   let params = []
@@ -568,6 +686,17 @@ fn reverse(
         }
       }
       ("Const", _) => ()
+      ("Duplicated", TStruct(n) as t) => {
+        if !ctx.double_fields(n).1 {
+          raise ParseError(
+            "fn `\{src.name}`: `Duplicated` struct `\{n}` needs all of its Double fields to be `mut` (gradients are accumulated into the shadow)",
+          )
+        }
+        let a = b.derived(pn + "__b", t)
+        b.locals.pop() |> ignore // a parameter, not a local
+        g.adj.set(pn, a)
+        params.push((a, t))
+      }
       ("Duplicated", t) if is_double_array(t) => {
         let a = b.derived(pn + "__b", t)
         b.locals.pop() |> ignore // a parameter, not a local
@@ -608,6 +737,17 @@ fn reverse(
   }
   // forward sweep
   g.fwd_sweep(src.body)
+  // the reverse sweep may rewind the result variables (e.g. after an early
+  // `return`), so keep the primal results
+  let values = src.rets.map(fn(r) {
+    if saved.contains(r) {
+      let v = b.fresh("__val", TDouble)
+      b.emit(IAssign(v, IVar(r)))
+      v
+    } else {
+      r
+    }
+  })
   for i, r in src.rets {
     if i < seeds.length() {
       b.emit(IAssign(g.adj.get(r).unwrap(), IVar(seeds[i])))
@@ -625,10 +765,8 @@ fn reverse(
     }
   }
   // read cursors start at the end of each tape
-  for k in ["d", "i", "b"] {
-    if g.stacks.get(k) is Some((st, cur)) {
-      b.emit(IAssign(cur, IIntr("length", [IVar(st)])))
-    }
+  for _, sc in g.stacks {
+    b.emit(IAssign(sc.1, IIntr("length", [IVar(sc.0)])))
   }
   g.rev_sweep(src.body)
   for pf in finals {
@@ -641,7 +779,7 @@ fn reverse(
       ]),
     )
   }
-  let outs = if ret_act == "ActiveOnly" { [] } else { src.rets.copy() }
+  let outs = if ret_act == "ActiveOnly" { [] } else { values }
   for x in grads {
     outs.push(x)
   }

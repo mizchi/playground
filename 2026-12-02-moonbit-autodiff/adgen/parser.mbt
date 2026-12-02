@@ -106,7 +106,11 @@ fn Parser::parse_type(self : Parser) -> Ty raise ParseError {
         TFixedArray(inner)
       }
     }
-    _ => raise ParseError("unsupported type `\{name}`")
+    _ =>
+      match name.iter().next() {
+        Some(c) if c >= 'A' && c <= 'Z' && !self.at("[") => TStruct(name)
+        _ => raise ParseError("unsupported type `\{name}`")
+      }
   }
 }
 
@@ -196,7 +200,7 @@ fn Parser::parse_postfix(self : Parser) -> Expr raise ParseError {
       if self.at("(") && !self.peek().nl_before {
         e = Method(e, m, self.parse_args())
       } else {
-        raise self.fail("field access `.\{m}` is not supported")
+        e = Field(e, m)
       }
     } else if t.text == "[" && t.kind == Sym && !t.nl_before {
       ignore(self.next())
@@ -231,7 +235,11 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
         ignore(self.next())
         name = name + "::" + self.ident()
       }
-      Call(name, self.parse_args())
+      if self.at("(") && !self.peek().nl_before {
+        Call(name, self.parse_args())
+      } else {
+        Var(name) // a package constant such as `@math.PI`
+      }
     }
     Ident =>
       match t.text {
@@ -278,6 +286,19 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
         }
       } else if t.text == "{" {
         BlockE(self.parse_block())
+      } else if t.text == "[" {
+        ignore(self.next())
+        let es = []
+        while !self.at("]") {
+          es.push(self.parse_expr())
+          if self.at(",") {
+            ignore(self.next())
+          } else {
+            break
+          }
+        }
+        self.expect("]")
+        ArrayLit(es)
       } else {
         raise self.fail("unexpected symbol")
       }
@@ -390,8 +411,23 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise ParseError {
         }
         return Return(Some(self.parse_expr()))
       }
-      "break" | "continue" =>
-        raise self.fail("`\{t.text}` is not supported by autodiff")
+      "break" | "continue" => {
+        ignore(self.next())
+        let n = self.peek()
+        if !(n.nl_before || self.at("}") || self.at(";")) {
+          raise self.fail("`\{t.text}` with a value is not supported")
+        }
+        return if t.text == "break" { Break } else { Continue }
+      }
+      "guard" => {
+        ignore(self.next())
+        let cond = self.parse_expr()
+        if !self.at("else") {
+          raise self.fail("`guard` needs an `else` block")
+        }
+        ignore(self.next())
+        return Guard(cond, self.parse_block())
+      }
       _ => ()
     }
     // assignment forms: `x = e`, `x += e`, `a[i] = e`
@@ -422,6 +458,14 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise ParseError {
 fn Parser::parse_for(self : Parser) -> Stmt raise ParseError {
   self.expect("for")
   let v = self.ident()
+  if self.at(",") {
+    // `for i, x in xs`
+    ignore(self.next())
+    let x = self.ident()
+    self.expect("in")
+    let arr = self.parse_expr()
+    return ForEach(Some(v), x, arr, self.parse_block())
+  }
   if self.at("in") {
     ignore(self.next())
     let lo = self.parse_binary(4)
@@ -429,8 +473,10 @@ fn Parser::parse_for(self : Parser) -> Stmt raise ParseError {
       false
     } else if self.at("..=") || self.at("..<=") {
       true
+    } else if self.at("{") {
+      return ForEach(None, v, lo, self.parse_block())
     } else {
-      raise self.fail("only `a..<b` / `a..<=b` ranges are supported")
+      raise self.fail("unsupported `for .. in` iteration")
     }
     ignore(self.next())
     let hi = self.parse_binary(4)
@@ -602,8 +648,95 @@ fn Parser::skip_to_body_end(self : Parser) -> Unit {
 /// Scan a source file and return every top-level function whose signature we
 /// understand. Functions carrying `#autodiff.*` attributes are parsed fully.
 pub fn parse_file(src : String) -> Array[FnDecl] raise ParseError {
+  parse_module(src).decls
+}
+
+///|
+/// Type of a top-level constant from its annotation or literal value.
+fn global_type(ann : Ty?, e : Expr) -> Ty? {
+  match (ann, e) {
+    (Some(t), _) => Some(t)
+    (None, Num(_, true)) => Some(TDouble)
+    (None, Num(_, false)) => Some(TInt)
+    (None, BoolLit(_)) => Some(TBool)
+    (None, ArrayLit([Num(_, f), ..])) =>
+      Some(TArray(if f { TDouble } else { TInt }))
+    _ => None
+  }
+}
+
+///|
+/// `let NAME (: T)? = e` / `const NAME (: T)? = e` at the top level.
+fn Parser::parse_global(self : Parser) -> (String, Ty)? {
+  let save = self.pos
+  let r = try {
+    ignore(self.next()) // let / const
+    let name = self.ident()
+    let ann = if self.at(":") {
+      ignore(self.next())
+      Some(self.parse_type())
+    } else {
+      None
+    }
+    self.expect("=")
+    let e = self.parse_expr()
+    global_type(ann, e).map(fn(t) { (name, t) })
+  } catch {
+    _ => None
+  }
+  if r is None {
+    self.pos = save
+    ignore(self.next())
+  }
+  r
+}
+
+///|
+/// `struct Name { (mut)? field : T ... }`; `None` for anything else (generic
+/// structs, tuple structs, unsupported field types).
+fn Parser::parse_struct(self : Parser) -> StructDef? {
+  let save = self.pos
+  let r = try {
+    self.expect("struct")
+    let name = self.ident()
+    self.expect("{")
+    let fields = []
+    self.skip_semis()
+    while !self.at("}") {
+      let is_mut = if self.at("mut") {
+        ignore(self.next())
+        true
+      } else {
+        false
+      }
+      let f = self.ident()
+      self.expect(":")
+      fields.push((f, self.parse_type(), is_mut))
+      while self.at(";") || self.at(",") {
+        ignore(self.next())
+      }
+    }
+    self.expect("}")
+    Some({ name, fields, })
+  } catch {
+    _ => None
+  }
+  if r is None {
+    self.pos = save
+    ignore(self.next())
+  }
+  r
+}
+
+///|
+/// Scan a source file: every top-level function whose signature we understand
+/// (bodies only for functions carrying `#autodiff.*` attributes), top-level
+/// constants and structs.
+pub fn parse_module(src : String) -> Module raise ParseError {
   let p = { toks: tokenize(src), pos: 0, }
   let out = []
+  let globals : Map[String, Ty] = Map([])
+  let structs : Map[String, StructDef] = Map([])
   let mut attrs : Array[AdAttr] = []
   while p.peek().kind != EOF {
     let t = p.peek()
@@ -632,6 +765,20 @@ pub fn parse_file(src : String) -> Array[FnDecl] raise ParseError {
         attrs = []
         continue
       }
+      if p.at("let") || p.at("const") {
+        if p.parse_global() is Some((n, ty)) {
+          globals.set(n, ty)
+        }
+        attrs = []
+        continue
+      }
+      if p.at("struct") {
+        if p.parse_struct() is Some(sd) {
+          structs.set(sd.name, sd)
+        }
+        attrs = []
+        continue
+      }
       if vis != "" {
         attrs = []
         continue
@@ -648,5 +795,5 @@ pub fn parse_file(src : String) -> Array[FnDecl] raise ParseError {
       ignore(p.next())
     }
   }
-  out
+  { decls: out, globals, structs, }
 }

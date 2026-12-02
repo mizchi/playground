@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Generate random differentiable MoonBit functions plus finite-difference
-checks for them. Usage: gen.py <out_dir> <seed> <count>
+checks for them. Usage: gen.py <out_dir> <seed> <count> [ext]
+
+With `ext`, the functions also use the syntax added later: break / continue /
+early return / guard, for-each loops, local array literals, allocation inside
+loops, `.copy()`, min / max / abs, global constants and `@math.PI`.
 
 Every generated function has the signature
     fn fN(x : Double, y : Double, xs : Array[Double]) -> Double
@@ -15,9 +19,10 @@ N_XS = 4
 
 
 class Gen:
-    def __init__(self, rng):
+    def __init__(self, rng, ext=False):
         self.rng = rng
         self.counter = 0
+        self.ext = ext
 
     def fresh(self, base):
         self.counter += 1
@@ -36,9 +41,13 @@ class Gen:
         if k < 0.45:
             return r.choice(scope["dbl"])
         if k < 0.7:
+            if self.ext and scope["arrs"] and r.random() < 0.5:
+                return f"{r.choice(scope['arrs'])}[{self.idx(scope)}]"
             return f"xs[{self.idx(scope)}]"
         if k < 0.8 and scope["tmp"]:
             return f"tmp[{self.idx(scope)}]"
+        if self.ext and r.random() < 0.4:
+            return r.choice(["G1", f"garr[{self.idx(scope)}]", "@math.PI"])
         return r.choice(["0.5", "1.5", "2.0", "0.25", "3.0"])
 
     def expr(self, scope, depth):
@@ -46,7 +55,15 @@ class Gen:
         if depth <= 0 or r.random() < 0.25:
             return self.leaf(scope)
         a = lambda: self.expr(scope, depth - 1)
-        k = r.randrange(17)
+        k = r.randrange(21 if self.ext else 17)
+        if k == 17:
+            return f"({a()}).max({a()})"
+        if k == 18:
+            return f"@cmp.minimum({a()}, {a()})"
+        if k == 19:
+            return f"({a()}).abs()"
+        if k == 20:
+            return f"({a()}).min(0.5 * ({a()}))"
         if k == 0:
             return f"{a()} + {a()}"
         if k == 1:
@@ -93,11 +110,20 @@ class Gen:
             out += self.stmt(scope, depth, ind)
         return out
 
+    def inner(self, scope, **kw):
+        d = dict(scope, dbl=list(scope["dbl"]), muts=list(scope["muts"]), arrs=list(scope["arrs"]))
+        d.update(kw)
+        return d
+
     def stmt(self, scope, depth, ind):
         r = self.rng
         p = "  " * ind
-        k = r.random()
         e = lambda d=2: self.expr(scope, d)
+        if self.ext and r.random() < 0.35:
+            out = self.ext_stmt(scope, depth, ind)
+            if out:
+                return out
+        k = r.random()
         if k < 0.25 or depth <= 0:
             v = self.fresh("v")
             if r.random() < 0.5:
@@ -116,14 +142,14 @@ class Gen:
             return [f"{p}tmp[{self.idx(scope)}] {r.choice(['=', '+='])} @math.tanh({e()})"]
         if k < 0.7:
             i = self.fresh("i")
-            inner = dict(scope, ints=scope["ints"] + [i], dbl=list(scope["dbl"]), muts=list(scope["muts"]))
+            inner = self.inner(scope, ints=scope["ints"] + [i], loop="for")
             body = self.stmts(inner, depth - 1, r.randrange(1, 3), ind + 1)
             hi = r.choice(["<", "<="])
             rng = f"0..<{N_XS}" if hi == "<" else f"0..<={N_XS - 1}"
             return [f"{p}for {i} in {rng} {{"] + body + [f"{p}}}"]
         if k < 0.8:
-            inner_t = dict(scope, dbl=list(scope["dbl"]), muts=list(scope["muts"]))
-            inner_e = dict(scope, dbl=list(scope["dbl"]), muts=list(scope["muts"]))
+            inner_t = self.inner(scope)
+            inner_e = self.inner(scope)
             t = self.stmts(inner_t, depth - 1, r.randrange(1, 3), ind + 1)
             el = self.stmts(inner_e, depth - 1, r.randrange(1, 3), ind + 1)
             return (
@@ -131,7 +157,7 @@ class Gen:
             )
         if k < 0.9:
             c = self.fresh("k")
-            inner = dict(scope, dbl=list(scope["dbl"]), muts=list(scope["muts"]))
+            inner = self.inner(scope, loop="while")
             body = self.stmts(inner, depth - 1, r.randrange(1, 3), ind + 1)
             lim = r.randrange(0, 4)
             return (
@@ -144,10 +170,54 @@ class Gen:
         scope["dbl"].append(v)
         return lines
 
+    def ext_stmt(self, scope, depth, ind):
+        r = self.rng
+        p = "  " * ind
+        e = lambda d=2: self.expr(scope, d)
+        k = r.randrange(8)
+        if k == 0 and scope.get("loop") == "for":
+            return [f"{p}if {e(1)} > {e(1)} {{", f"{p}  continue", f"{p}}}"]
+        if k == 1 and scope.get("loop"):
+            # `continue` would skip a while loop's counter update
+            return [f"{p}if {e(1)} > {e(1)} {{", f"{p}  break", f"{p}}}"]
+        if k == 2 and r.random() < 0.5:
+            return [f"{p}if {e(1)} > {e(1)} {{", f"{p}  return {e()}", f"{p}}}"]
+        if k == 3 and r.random() < 0.5:
+            return [f"{p}guard {e(1)} < {e(1)} + 2.0 else {{ return {e()} }}"]
+        if k == 4 and depth > 0:
+            v = self.fresh("el")
+            if r.random() < 0.5:
+                head = f"{p}for {v} in xs {{"
+                inner = self.inner(scope, loop="for")
+            else:
+                i = self.fresh("j")
+                head = f"{p}for {i}, {v} in xs {{"
+                inner = self.inner(scope, ints=scope["ints"] + [i], loop="for")
+            inner["dbl"].append(v)
+            body = self.stmts(inner, depth - 1, r.randrange(1, 3), ind + 1)
+            return [head] + body + [f"{p}}}"]
+        if k == 5:
+            a = self.fresh("arr")
+            line = f"{p}let {a} = [{e(1)}, {e(1)}, {e(1)}, {e(1)}]"
+            scope["arrs"].append(a)
+            return [line]
+        if k == 6:
+            a = self.fresh("arr")
+            if r.random() < 0.5:
+                line = f"{p}let {a} = xs.copy()"
+            else:
+                line = f"{p}let {a} = Array::make({N_XS}, {e(1)})"
+            scope["arrs"].append(a)
+            return [line, f"{p}{a}[{self.idx(scope)}] += @math.tanh({e()})"]
+        if k == 7 and scope["arrs"]:
+            a = r.choice(scope["arrs"])
+            return [f"{p}{a}[{self.idx(scope)}] = @math.sin({e()})"]
+        return None
+
     def function(self, name):
         r = self.rng
         use_tmp = r.random() < 0.5
-        scope = {"dbl": ["x", "y"], "muts": [], "ints": [], "tmp": use_tmp}
+        scope = {"dbl": ["x", "y"], "muts": [], "ints": [], "tmp": use_tmp, "arrs": [], "loop": None}
         body = []
         if use_tmp:
             body.append(f"  let tmp = Array::make({N_XS}, 0.0)")
@@ -167,6 +237,13 @@ class Gen:
             + [ret, "}"]
         )
 
+
+GLOBALS = """///|
+const G1 : Double = 0.65
+
+///|
+let garr : Array[Double] = [0.25, -0.5, 1.5, 0.125]
+"""
 
 HELPER = """///|
 #autodiff.differentiable
@@ -248,11 +325,12 @@ fn check(
 
 def main():
     out_dir, seed, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    ext = len(sys.argv) > 4 and sys.argv[4] == "ext"
     rng = random.Random(seed)
-    src = ["// Generated by fuzz/gen.py (seed=%d)." % seed, "", HELPER]
+    src = ["// Generated by fuzz/gen.py (seed=%d)." % seed, "", HELPER, GLOBALS]
     tests = [TEST_HEAD]
     for n in range(count):
-        g = Gen(rng)
+        g = Gen(rng, ext)
         name = f"f{n}"
         src += g.function(name) + [""]
         tests.append(

@@ -102,6 +102,7 @@ fn default_value(t : Ty) -> String {
     TFixedArray(e) => "FixedArray::make(0, \{default_value(e)})"
     TUnit => "()"
     TTuple(ts) => "(" + ts.map(default_value).join(", ") + ")"
+    TStruct(_) => "panic()"
   }
 }
 
@@ -187,6 +188,7 @@ fn Printer::stmt(self : Printer, s : IStmt) -> Unit {
       self.line("\{kw}\{a} = \{alloc_expr(ty, render(n), render(init))}")
     }
     IPush(a, e) => self.line("\{a}.push(\{render(e)})")
+    IFStore(v, f, e) => self.line("\{v}.\{f} = \{render(e)}")
     ICopy(dst, src) => {
       let kw = if self.inline.contains(dst) { "let " } else { "" }
       self.line("\{kw}\{dst} = \{src}.copy()")
@@ -251,9 +253,18 @@ fn print_fn(lf : LFn) -> String {
       }
     }
   }
-  let p : Printer = { lf, inline, lines: [], indent: 1, counter: 0, }
+  let p : Printer = { lf, inline, lines: [], indent: 1, counter: 0 }
+  // locals that the body never mentions (e.g. adjoints of constants)
+  let used = Set([])
+  for s in lf.body {
+    stmt_reads(s, used)
+    stmt_writes(s, used)
+  }
+  for r in lf.rets {
+    used.insert(r)
+  }
   for l in lf.locals {
-    if inline.contains(l.0) {
+    if inline.contains(l.0) || !used.contains(l.0) {
       continue
     }
     // locals that are only ever pushed to (tapes) do not need `mut`
