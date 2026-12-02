@@ -61,6 +61,141 @@ pub fn t_spring_gdir(x : Double, x__d : Double, y : Double, y__d : Double, dx : 
 }
 
 ///|
+/// Reverse-mode derivative of `beads_e` generated from `#autodiff.reverse(d_beads_e, Duplicated, Active)`.
+pub fn d_beads_e(bs : Array[Bead], bs__b : Array[Bead], __seed : Double) -> Double {
+  let mut s : Double = 0.0
+  let mut i : Int = 0
+  let mut __ret__b : Double = 0.0
+  let mut s__b : Double = 0.0
+  let mut __n1 : Int = 0
+  let __sd : Array[Double] = []
+  let mut __pd : Int = 0
+  let __si : Array[Int] = []
+  let mut __pi : Int = 0
+  let mut __j4 : Int = 0
+  let mut __g5 : Double = 0.0
+  let mut __g6 : Double = 0.0
+  let mut __g7 : Double = 0.0
+  let mut __g8 : Double = 0.0
+  let mut __g9 : Double = 0.0
+  let mut __v10 : Double = 0.0
+  let mut __g11 : Double = 0.0
+  let mut __v12 : Double = 0.0
+  let mut __g13 : Double = 0.0
+  let mut __i1 : Int = 0
+  let bs_bx = Array::makei(bs.length(), fn(__e) { bs[__e].bx })
+  let bs_bx__b = Array::makei(bs__b.length(), fn(__e) { bs__b[__e].bx })
+  let bs_bk = Array::makei(bs.length(), fn(__e) { bs[__e].bk })
+  let bs_bk__b = Array::makei(bs__b.length(), fn(__e) { bs__b[__e].bk })
+  let __dy = __seed
+  s = 0.0
+  let __hi = bs_bx.length()
+  i = 0
+  __n1 = 0
+  while (i < __hi) {
+    __sd.push(s)
+    s += (((bs_bk[i] * bs_bx[i]) * bs_bx[i]) * bs_bx[i])
+    i += 1
+    __n1 += 1
+  }
+  __si.push(__n1)
+  let __ret = s
+  __ret__b = __dy
+  __pd = __sd.length()
+  __pi = __si.length()
+  let __g2 = __ret__b
+  __ret__b = 0.0
+  s__b += __g2
+  __pi -= 1
+  let __n3 = __si[__pi]
+  __j4 = 0
+  while (__j4 < __n3) {
+    i -= 1
+    __g5 = s__b
+    s__b = 0.0
+    __pd -= 1
+    s = __sd[__pd]
+    s__b += __g5
+    __g6 = (__g5 * bs_bx[i])
+    __g7 = (__g6 * bs_bx[i])
+    __g8 = (__g7 * bs_bx[i])
+    bs_bk__b[i] = (bs_bk__b[i] + __g8)
+    __g9 = (__g7 * bs_bk[i])
+    bs_bx__b[i] = (bs_bx__b[i] + __g9)
+    __v10 = (bs_bk[i] * bs_bx[i])
+    __g11 = (__g6 * __v10)
+    bs_bx__b[i] = (bs_bx__b[i] + __g11)
+    __v12 = (__v10 * bs_bx[i])
+    __g13 = (__g5 * __v12)
+    bs_bx__b[i] = (bs_bx__b[i] + __g13)
+    __j4 += 1
+  }
+  s__b = 0.0
+  __i1 = 0
+  while (__i1 < bs__b.length()) {
+    bs__b[__i1].bx = bs_bx__b[__i1]
+    bs__b[__i1].bk = bs_bk__b[__i1]
+    __i1 += 1
+  }
+  __ret
+}
+
+///|
+/// Forward-mode derivative of `beads_g` generated from `#autodiff.forward(t_beads_g, Dual, Dual)`.
+pub fn t_beads_g(x : Double, x__d : Double) -> (Double, Double) {
+  let __s_bx__d = x__d
+  let __s_bx = x
+  let __s_bk__d = 0.0
+  let __s_bk = 1.5
+  let __v1 = (2.0 * x)
+  let __d2 = (x__d * 2.0)
+  let __s__1_bx__d = __d2
+  let __s__1_bx = __v1
+  let __s__1_bk__d = 0.0
+  let __s__1_bk = 0.5
+  let bs_bx__d = Array::make(2, 0.0)
+  let bs_bx = Array::make(2, 0.0)
+  bs_bx__d[0] = __s_bx__d
+  bs_bx[0] = __s_bx
+  bs_bx__d[1] = __s__1_bx__d
+  bs_bx[1] = __s__1_bx
+  let bs_bk__d = Array::make(2, 0.0)
+  let bs_bk = Array::make(2, 0.0)
+  bs_bk__d[0] = __s_bk__d
+  bs_bk[0] = __s_bk
+  bs_bk__d[1] = __s__1_bk__d
+  bs_bk[1] = __s__1_bk
+  let __s__2_bx__d = 0.0
+  let __s__2_bx = 0.0
+  let __s__2_bk__d = 0.0
+  let __s__2_bk = 0.0
+  let __s__3_bx__d = 0.0
+  let __s__3_bx = 0.0
+  let __s__3_bk__d = 0.0
+  let __s__3_bk = 0.0
+  let sh_bx__d = Array::make(2, 0.0)
+  let sh_bx = Array::make(2, 0.0)
+  sh_bx__d[0] = __s__2_bx__d
+  sh_bx[0] = __s__2_bx
+  sh_bx__d[1] = __s__3_bx__d
+  sh_bx[1] = __s__3_bx
+  let sh_bk__d = Array::make(2, 0.0)
+  let sh_bk = Array::make(2, 0.0)
+  sh_bk__d[0] = __s__2_bk__d
+  sh_bk[0] = __s__2_bk
+  sh_bk__d[1] = __s__3_bk__d
+  sh_bk[1] = __s__3_bk
+  let _ = __ad_fwd_d_beads_e(bs_bx, bs_bx__d, bs_bk, bs_bk__d, sh_bx, sh_bx__d, sh_bk, sh_bk__d, 1.0, 0.0)
+  let __v3 = (sh_bx[0] + sh_bx[1])
+  let __d4 = (sh_bx__d[0] + sh_bx__d[1])
+  let __v5 = (__v3 + sh_bk[1])
+  let __d6 = (__d4 + sh_bk__d[1])
+  let __ret__d = __d6
+  let __ret = __v5
+  (__ret, __ret__d)
+}
+
+///|
 fn __ad_fwd_d_spring_e(s_sx1 : Double, s_sx1__d : Double, s_sy1 : Double, s_sy1__d : Double, __seed : Double, __seed__d : Double) -> (Double, Double, Double, Double, Double, Double) {
   let mut s_sx__b : Double = 0.0
   let mut s_sy__b : Double = 0.0
@@ -193,4 +328,189 @@ fn __ad_fwd_d_spring_e(s_sx1 : Double, s_sx1__d : Double, s_sy1 : Double, s_sy1_
   let __gr1_sy__d = s_sy__b__d
   let __gr1_sy = s_sy__b
   (__ret, __gr1_sx, __gr1_sy, __ret__d, __gr1_sx__d, __gr1_sy__d)
+}
+
+///|
+fn __ad_fwd_d_beads_e(bs_bx1 : Array[Double], bs_bx1__d : Array[Double], bs_bk1 : Array[Double], bs_bk1__d : Array[Double], bs__b_bx : Array[Double], bs__b_bx__d : Array[Double], bs__b_bk : Array[Double], bs__b_bk__d : Array[Double], __seed : Double, __seed__d : Double) -> (Double, Double) {
+  let mut s : Double = 0.0
+  let mut i : Int = 0
+  let mut __ret__b : Double = 0.0
+  let mut s__b : Double = 0.0
+  let mut __n1 : Int = 0
+  let __sd : Array[Double] = []
+  let mut __pd : Int = 0
+  let __si : Array[Int] = []
+  let mut __pi : Int = 0
+  let mut __j4 : Int = 0
+  let mut __g5 : Double = 0.0
+  let mut __g6 : Double = 0.0
+  let mut __g7 : Double = 0.0
+  let mut __g8 : Double = 0.0
+  let mut __g9 : Double = 0.0
+  let mut __v10 : Double = 0.0
+  let mut __g11 : Double = 0.0
+  let mut __v12 : Double = 0.0
+  let mut __g13 : Double = 0.0
+  let mut s__d : Double = 0.0
+  let mut __ret__b__d : Double = 0.0
+  let mut s__b__d : Double = 0.0
+  let __sd__d : Array[Double] = []
+  let mut __g5__d : Double = 0.0
+  let mut __g6__d : Double = 0.0
+  let mut __g7__d : Double = 0.0
+  let mut __g8__d : Double = 0.0
+  let mut __g9__d : Double = 0.0
+  let mut __v10__d : Double = 0.0
+  let mut __g11__d : Double = 0.0
+  let mut __v12__d : Double = 0.0
+  let mut __g13__d : Double = 0.0
+  let mut __v1 : Double = 0.0
+  let mut __d2 : Double = 0.0
+  let mut __v3 : Double = 0.0
+  let mut __d4 : Double = 0.0
+  let mut __v5 : Double = 0.0
+  let mut __d6 : Double = 0.0
+  let mut __v7 : Double = 0.0
+  let mut __d8 : Double = 0.0
+  let mut __v11 : Double = 0.0
+  let mut __d12 : Double = 0.0
+  let mut __v13 : Double = 0.0
+  let mut __d14 : Double = 0.0
+  let mut __v15 : Double = 0.0
+  let mut __d16 : Double = 0.0
+  let mut __v17 : Double = 0.0
+  let mut __d18 : Double = 0.0
+  let mut __v19 : Double = 0.0
+  let mut __d20 : Double = 0.0
+  let mut __v21 : Double = 0.0
+  let mut __d22 : Double = 0.0
+  let mut __v23 : Double = 0.0
+  let mut __d24 : Double = 0.0
+  let mut __v25 : Double = 0.0
+  let mut __d26 : Double = 0.0
+  let mut __v27 : Double = 0.0
+  let mut __d28 : Double = 0.0
+  let mut __v29 : Double = 0.0
+  let mut __d30 : Double = 0.0
+  let mut __v31 : Double = 0.0
+  let mut __d32 : Double = 0.0
+  let mut __v33 : Double = 0.0
+  let mut __d34 : Double = 0.0
+  let mut __v35 : Double = 0.0
+  let mut __d36 : Double = 0.0
+  let bs_bx = bs_bx1
+  let bs_bx__d = bs_bx1__d
+  let bs_bx__b = bs__b_bx
+  let bs_bx__b__d = bs__b_bx__d
+  let bs_bk = bs_bk1
+  let bs_bk__d = bs_bk1__d
+  let bs_bk__b = bs__b_bk
+  let bs_bk__b__d = bs__b_bk__d
+  let __dy__d = __seed__d
+  let __dy = __seed
+  s__d = 0.0
+  s = 0.0
+  let __hi = bs_bx.length()
+  i = 0
+  __n1 = 0
+  while (i < __hi) {
+    __sd.push(s)
+    __sd__d.push(s__d)
+    __v1 = (bs_bk[i] * bs_bx[i])
+    __d2 = ((bs_bk__d[i] * bs_bx[i]) + (bs_bx__d[i] * bs_bk[i]))
+    __v3 = (__v1 * bs_bx[i])
+    __d4 = ((__d2 * bs_bx[i]) + (bs_bx__d[i] * __v1))
+    __v5 = (__v3 * bs_bx[i])
+    __d6 = ((__d4 * bs_bx[i]) + (bs_bx__d[i] * __v3))
+    __v7 = (s + __v5)
+    __d8 = (s__d + __d6)
+    s__d = __d8
+    s = __v7
+    i += 1
+    __n1 += 1
+  }
+  __si.push(__n1)
+  let __ret__d = s__d
+  let __ret = s
+  __ret__b__d = __dy__d
+  __ret__b = __dy
+  __pd = __sd.length()
+  __pi = __si.length()
+  let __g2__d = __ret__b__d
+  let __g2 = __ret__b
+  __ret__b__d = 0.0
+  __ret__b = 0.0
+  let __v9 = (s__b + __g2)
+  let __d10 = (s__b__d + __g2__d)
+  s__b__d = __d10
+  s__b = __v9
+  __pi -= 1
+  let __n3 = __si[__pi]
+  __j4 = 0
+  while (__j4 < __n3) {
+    i -= 1
+    __g5__d = s__b__d
+    __g5 = s__b
+    s__b__d = 0.0
+    s__b = 0.0
+    __pd -= 1
+    s__d = __sd__d[__pd]
+    s = __sd[__pd]
+    __v11 = (s__b + __g5)
+    __d12 = (s__b__d + __g5__d)
+    s__b__d = __d12
+    s__b = __v11
+    __v13 = (__g5 * bs_bx[i])
+    __d14 = ((__g5__d * bs_bx[i]) + (bs_bx__d[i] * __g5))
+    __g6__d = __d14
+    __g6 = __v13
+    __v15 = (__g6 * bs_bx[i])
+    __d16 = ((__g6__d * bs_bx[i]) + (bs_bx__d[i] * __g6))
+    __g7__d = __d16
+    __g7 = __v15
+    __v17 = (__g7 * bs_bx[i])
+    __d18 = ((__g7__d * bs_bx[i]) + (bs_bx__d[i] * __g7))
+    __g8__d = __d18
+    __g8 = __v17
+    __v19 = (bs_bk__b[i] + __g8)
+    __d20 = (bs_bk__b__d[i] + __g8__d)
+    bs_bk__b__d[i] = __d20
+    bs_bk__b[i] = __v19
+    __v21 = (__g7 * bs_bk[i])
+    __d22 = ((__g7__d * bs_bk[i]) + (bs_bk__d[i] * __g7))
+    __g9__d = __d22
+    __g9 = __v21
+    __v23 = (bs_bx__b[i] + __g9)
+    __d24 = (bs_bx__b__d[i] + __g9__d)
+    bs_bx__b__d[i] = __d24
+    bs_bx__b[i] = __v23
+    __v25 = (bs_bk[i] * bs_bx[i])
+    __d26 = ((bs_bk__d[i] * bs_bx[i]) + (bs_bx__d[i] * bs_bk[i]))
+    __v10__d = __d26
+    __v10 = __v25
+    __v27 = (__g6 * __v10)
+    __d28 = ((__g6__d * __v10) + (__v10__d * __g6))
+    __g11__d = __d28
+    __g11 = __v27
+    __v29 = (bs_bx__b[i] + __g11)
+    __d30 = (bs_bx__b__d[i] + __g11__d)
+    bs_bx__b__d[i] = __d30
+    bs_bx__b[i] = __v29
+    __v31 = (__v10 * bs_bx[i])
+    __d32 = ((__v10__d * bs_bx[i]) + (bs_bx__d[i] * __v10))
+    __v12__d = __d32
+    __v12 = __v31
+    __v33 = (__g5 * __v12)
+    __d34 = ((__g5__d * __v12) + (__v12__d * __g5))
+    __g13__d = __d34
+    __g13 = __v33
+    __v35 = (bs_bx__b[i] + __g13)
+    __d36 = (bs_bx__b__d[i] + __g13__d)
+    bs_bx__b__d[i] = __d36
+    bs_bx__b[i] = __v35
+    __j4 += 1
+  }
+  s__b__d = 0.0
+  s__b = 0.0
+  (__ret, __ret__d)
 }

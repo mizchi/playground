@@ -26,3 +26,15 @@ test "spring: Hessian-vector product through a struct gradient" {
     }
   }
 }
+
+///|
+test "beads: forward over a reverse gradient of an array of structs" {
+  let h = 1.0e-5
+  for x in [0.4, -0.9] {
+    let fd = (beads_g(x + h) - beads_g(x - h)) / (2.0 * h)
+    let (v, t) = t_beads_g(x, 1.0)
+    if (v - beads_g(x)).abs() > 1.0e-9 || (t - fd).abs() > 1.0e-4 * (1.0 + fd.abs()) {
+      fail("beads \{x}: \{t} vs \{fd}")
+    }
+  }
+}

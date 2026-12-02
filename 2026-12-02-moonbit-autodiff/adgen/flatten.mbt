@@ -17,7 +17,11 @@ fn Ctx::plain_struct(self : Ctx, n : String) -> Bool {
 fn Ctx::plain_type(self : Ctx, t : Ty) -> Bool {
   match t {
     TStruct(n) => self.plain_struct(n)
-    TArray(e) | TFixedArray(e) => self.plain_type(e) && !(e is TStruct(_))
+    // an array of structs is passed as one array per (scalar) field
+    TArray(TStruct(n)) | TFixedArray(TStruct(n)) =>
+      self.plain_struct(n) &&
+      struct_leaves(self.structs, n).iter().all(fn(l) { !l.1.is_array() })
+    TArray(e) | TFixedArray(e) => self.plain_type(e)
     TTuple(ts) => ts.iter().all(fn(x) { self.plain_type(x) })
     TFunc(_, _) => false
     _ => true
@@ -26,11 +30,22 @@ fn Ctx::plain_type(self : Ctx, t : Ty) -> Bool {
 
 ///|
 /// The flattened form of wrapper `lf` (named `name`) and the indices of the
-/// struct parameters it writes; `None` when it uses enums or arrays of
-/// structs.
+/// struct parameters it writes; `None` when it has an array of structs as a
+/// result or local.
 fn Ctx::flatten_wrapper(self : Ctx, lf : LFn, name : String) -> (LFn, Array[Int])? {
   for _, t in lf.types {
     if !self.plain_type(t) {
+      return None
+    }
+  }
+  let soa : Set[String] = Set([])
+  for p in lf.params {
+    if soa_elem(p.1) is Some(_) {
+      soa.insert(p.0)
+    }
+  }
+  for l in lf.locals {
+    if soa_elem(l.1) is Some(_) {
       return None
     }
   }
@@ -75,7 +90,8 @@ fn Ctx::flatten_wrapper(self : Ctx, lf : LFn, name : String) -> (LFn, Array[Int]
       match leaf_names.get(key) {
         Some(x) => (l, x)
         None => {
-          let x = fresh(v + "_" + l.0.replace_all(old=".", new="_"), l.1)
+          let lt = if soa.contains(v) { TArray(l.1) } else { l.1 }
+          let x = fresh(v + "_" + l.0.replace_all(old=".", new="_"), lt)
           leaf_names.set(key, x)
           (l, x)
         }
@@ -104,7 +120,15 @@ fn Ctx::flatten_wrapper(self : Ctx, lf : LFn, name : String) -> (LFn, Array[Int]
           }
         }
       }
-      t => params.push((p.0, t))
+      t =>
+        match soa_elem(t) {
+          // field arrays are written in place
+          Some(n) =>
+            for x in leaves_of(p.0, n) {
+              params.push((x.1, types.get(x.1).unwrap()))
+            }
+          None => params.push((p.0, t))
+        }
     }
   }
   let locals = []
@@ -137,11 +161,30 @@ fn Ctx::flatten_wrapper(self : Ctx, lf : LFn, name : String) -> (LFn, Array[Int]
     match e {
       INum(_) | IBool(_) => e
       IVar(v) => {
-        if lf.types.get(v) is Some(TStruct(_)) {
+        if lf.types.get(v) is Some(TStruct(_)) || soa.contains(v) {
           failed = true
         }
         e
       }
+      IIntr("length", [IVar(v)]) if soa.contains(v) =>
+        match self.structs.get(soa_elem(lf.types.get(v).unwrap()).unwrap()) {
+          Some(sd) if sd.fields.length() > 0 =>
+            IIntr("length", [IVar(leaf(v, struct_leaves(self.structs, sd.name)[0].0))])
+          _ => {
+            failed = true
+            e
+          }
+        }
+      // `Array::makei(ps.length(), fn(e) { ps[e].x })` is the field array
+      IMakei(i, _, IPath(IIndex(v, IVar(j)), accs, _)) if soa.contains(v) &&
+        i == j &&
+        accs.iter().all(fn(a) { a is AField(_) }) =>
+        IVar(leaf(v, accs.map(fn(a) {
+            match a {
+              AField(f) => f
+              _ => ""
+            }
+          }).join(".")))
       IBin(op, a, b) => IBin(op, expr(a), expr(b))
       IUn(op, a) => IUn(op, expr(a))
       IIntr(f, args) => IIntr(f, args.map(expr))
@@ -222,6 +265,14 @@ fn Ctx::flatten_wrapper(self : Ctx, lf : LFn, name : String) -> (LFn, Array[Int]
         IFStore(v, path, e) => out.push(IAssign(leaf(v, path), expr(e)))
         IStore(a, i, e) => out.push(IStore(a, expr(i), expr(e)))
         IIf(c, t, e) => out.push(IIf(expr(c), stmts(t), stmts(e)))
+        // copying field arrays back into an array of structs: they are
+        // written in place already
+        IWhile(_, b) if b
+          .iter()
+          .any(fn(x) {
+            (x is IFStore(base, _, _) && base.contains("[")) ||
+            (x is IStore(a, _, _) && soa.contains(a))
+          }) => ()
         IWhile(c, b) => out.push(IWhile(expr(c), stmts(b)))
         IAlloc(a, n, x) => out.push(IAlloc(a, expr(n), expr(x)))
         ICallS(outs, f, args) => out.push(ICallS(outs, f, args.map(expr)))

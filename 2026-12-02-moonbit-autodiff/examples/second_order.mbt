@@ -37,3 +37,30 @@ pub fn spring_hvp(
 ) -> Double {
   t_spring_gdir(x, vx, y, vy, dx, dy).1
 }
+
+///|
+pub(all) struct Bead {
+  mut bx : Double
+  mut bk : Double
+}
+
+///|
+/// Energy of a chain of beads (an array of structs).
+#autodiff.reverse(d_beads_e, Duplicated, Active)
+pub fn beads_e(bs : Array[Bead]) -> Double {
+  let mut s = 0.0
+  for i in 0..<bs.length() {
+    s = s + bs[i].bk * bs[i].bx * bs[i].bx * bs[i].bx
+  }
+  s
+}
+
+///|
+/// d/dx of the gradient of `beads_e` at beads placed at `x` and `2x`.
+#autodiff.forward(t_beads_g, Dual, Dual)
+pub fn beads_g(x : Double) -> Double {
+  let bs = [{ bx: x, bk: 1.5 }, { bx: 2.0 * x, bk: 0.5 }]
+  let sh = [{ bx: 0.0, bk: 0.0 }, { bx: 0.0, bk: 0.0 }]
+  let _ = d_beads_e(bs, sh, 1.0)
+  sh[0].bx + sh[1].bx + sh[1].bk
+}

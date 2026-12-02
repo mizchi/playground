@@ -2107,7 +2107,7 @@ fn Lowerer::lower_call_args(
   let sig = match self.sigs.get(f) {
     Some(sig) if sig.flat == "" =>
       raise self.err(
-        "`\{f}` takes or returns arrays of structs; calling it from differentiated code is not supported",
+        "`\{f}` returns an array of structs; calling it from differentiated code is not supported",
       )
     Some(sig) => sig
     None =>
