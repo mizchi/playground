@@ -28,3 +28,5 @@ dev_build(rule: "autodiff", input: "matrix.mbt", output: "matrix.g.mbt")
 dev_build(rule: "autodiff", input: "particles.mbt", output: "particles.g.mbt")
 
 dev_build(rule: "autodiff", input: "recursion.mbt", output: "recursion.g.mbt")
+
+dev_build(rule: "autodiff", input: "higher_order.mbt", output: "higher_order.g.mbt")

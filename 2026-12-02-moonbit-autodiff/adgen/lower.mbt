@@ -76,6 +76,9 @@ priv struct Closure {
   ret : Ty?
   body : Block
   scopes : Array[Map[String, String]] // scopes at the definition
+  /// a function value chosen at run time: the tag variable and the
+  /// alternatives (closure handles) it selects from
+  union : (String, Array[String])?
 }
 
 ///|
@@ -120,7 +123,17 @@ priv struct Lowerer {
   /// leaves of struct copies of array-of-struct elements (`let p = ps[i]`):
   /// writes to them would not reach the array
   snaps : Set[String]
+  /// arrays of function values (handle -> closures)
+  carrays : Map[String, Array[String]]
+  /// closure-valued expressions replaced by `__ad_close(k)` markers, with
+  /// the sink (index into `sinks`) collecting what they evaluate to
+  marks : Array[(Expr, Int)]
+  sinks : Array[Array[String]]
 }
+
+///|
+/// The type given to function values in hints and handles.
+let fn_marker : Ty = TFunc([], TUnit)
 
 ///|
 fn Lowerer::err(self : Lowerer, msg : String) -> ParseError {
@@ -463,7 +476,7 @@ fn Lowerer::def_closure(
   body : Block,
   self_name : String?,
 ) -> String {
-  let h = self.fresh_handle(base, TUnit)
+  let h = self.fresh_handle(base, fn_marker)
   let snap = self.scopes.map(fn(m) {
     let c : Map[String, String] = Map([])
     for k, v in m {
@@ -480,7 +493,7 @@ fn Lowerer::def_closure(
       { stmts: body.stmts[0:body.stmts.length() - 1].to_owned(), tail: r }
     _ => body
   }
-  self.closures.set(h, { params, ret, body, scopes: snap })
+  self.closures.set(h, { params, ret, body, scopes: snap, union: None })
   h
 }
 
@@ -488,10 +501,231 @@ fn Lowerer::def_closure(
 /// The closure an expression denotes, if any (a lambda or a closure variable).
 fn Lowerer::closure_of(self : Lowerer, e : Expr) -> String? {
   match e {
-    Var(x) => self.closure_handle(x)
+    Var(x) =>
+      match self.closure_handle(x) {
+        Some(h) => Some(h)
+        None if self.scoped(x) is None &&
+          !self.globals.contains(x) &&
+          self.call_sig(x) is Some(sig) => {
+          // a top-level function used as a value: `fn(a0, ..) { x(a0, ..) }`
+          let ps = sig.params.mapi(fn(i, t) { ("arg\{i}", Some(t)) })
+          let ret = match sig.rets {
+            [] => TUnit
+            [t] => t
+            ts => TTuple(ts)
+          }
+          let body = { stmts: [], tail: Some(Call(x, ps.map(fn(p) { Var(p.0) }))) }
+          Some(self.def_closure("__fv", ps, Some(ret), body, None))
+        }
+        None => None
+      }
     Lambda(ps, ret, body, _) => Some(self.def_closure("__fn", ps, ret, body, None))
     _ => None
   }
+}
+
+///|
+/// The closure an argument or `let` value denotes, evaluating it when it is
+/// computed (`if c { f } else { g }`, `make(k)`, `fs[i]`).
+fn Lowerer::closure_value(
+  self : Lowerer,
+  e : Expr,
+  out : Array[IStmt],
+) -> String? raise ParseError {
+  match self.closure_of(e) {
+    Some(h) => Some(h)
+    None =>
+      if self.hint(e) is Some(TFunc(_, _)) {
+        Some(self.closure_expr(e, out))
+      } else {
+        None
+      }
+  }
+}
+
+///|
+/// The array of function values `x` names, if any.
+fn Lowerer::carray(self : Lowerer, x : String) -> Array[String]? {
+  match self.scoped(x) {
+    Some(u) => self.carrays.get(u)
+    None => None
+  }
+}
+
+///|
+/// A function value that is one of `alts`, chosen by the Int variable `tag`.
+fn Lowerer::union_of(self : Lowerer, tag : String, alts : Array[String]) -> String {
+  if alts.length() == 1 {
+    return alts[0]
+  }
+  let c0 = self.closures.get(alts[0]).unwrap()
+  let h = self.fresh_handle("__fu", fn_marker)
+  self.closures.set(h, {
+    params: c0.params,
+    ret: c0.ret,
+    body: { stmts: [], tail: None },
+    scopes: [],
+    union: Some((tag, alts)),
+  })
+  h
+}
+
+///|
+/// Replace the closure-valued results of `e` by markers feeding sink `s`.
+fn Lowerer::mark(self : Lowerer, e : Expr, s : Int) -> Expr {
+  match e {
+    If(c, t, el) => If(c, self.mark_block(t, s), el.map(fn(b) { self.mark_block(b, s) }))
+    Match(sc, arms) => Match(sc, arms.map(fn(a) { (a.0, a.1, self.mark(a.2, s)) }))
+    BlockE(b) => BlockE(self.mark_block(b, s))
+    _ => {
+      let k = self.marks.length()
+      self.marks.push((e, s))
+      Call("__ad_close", [Num(k.to_string(), false)])
+    }
+  }
+}
+
+///|
+fn Lowerer::mark_block(self : Lowerer, b : Block, s : Int) -> Block {
+  { stmts: self.mark_returns(b, s).stmts, tail: b.tail.map(fn(e) { self.mark(e, s) }) }
+}
+
+///|
+/// Mark the values of `return`s in a block (whose tail is kept).
+fn Lowerer::mark_returns(self : Lowerer, b : Block, s : Int) -> Block {
+  let go = fn(x : Block) { self.mark_returns(x, s) }
+  let stmts = b.stmts.map(fn(st) {
+    match st {
+      Return(Some(e)) => Return(Some(self.mark(e, s)))
+      While(c, x) => While(c, go(x))
+      ForRange(v, lo, hi, inc, x) => ForRange(v, lo, hi, inc, go(x))
+      ForC(v, i, c, u, x) => ForC(v, i, c, u, go(x))
+      ForEach(i, v, a, x) => ForEach(i, v, a, go(x))
+      Guard(c, x) => Guard(c, go(x))
+      ExprS(If(c, t, el)) => ExprS(If(c, go(t), el.map(go)))
+      ExprS(BlockE(x)) => ExprS(BlockE(go(x)))
+      _ => st
+    }
+  })
+  { stmts, tail: b.tail }
+}
+
+///|
+/// Evaluate a function-valued expression to a closure handle.
+fn Lowerer::closure_expr(
+  self : Lowerer,
+  e : Expr,
+  out : Array[IStmt],
+) -> String raise ParseError {
+  if self.closure_of(e) is Some(h) {
+    return h
+  }
+  match e {
+    Index(Var(fs), i) if self.carray(fs) is Some(hs) => {
+      let tag = match self.lower_expr(i, TInt, out) {
+        IVar(v) => v
+        iv => {
+          let v = self.fresh("__ctag", TInt)
+          out.push(IAssign(v, iv))
+          v
+        }
+      }
+      return self.union_of(tag, hs)
+    }
+    Labeled(_, x) => return self.closure_expr(x, out)
+    _ => ()
+  }
+  let s = self.sinks.length()
+  self.sinks.push([])
+  let tag = self.fresh("__ctag", TInt)
+  match e {
+    Call(f, args) if self.closure_handle(f) is Some(h) =>
+      self.call_returning_closure(h, srcs(args), tag, s, out)
+    Method(r, "__call", args) => {
+      let h = self.closure_expr(r, out)
+      self.call_returning_closure(h, srcs(args), tag, s, out)
+    }
+    If(_, _, _) | Match(_, _) | BlockE(_) =>
+      self.assign_into(self.mark(e, s), [tag], out)
+    _ => raise self.err("expected a function value here")
+  }
+  let alts = self.sinks.pop().unwrap()
+  if alts.length() == 0 {
+    raise self.err("expected a function value here")
+  }
+  self.union_of(tag, alts)
+}
+
+///|
+/// Inline a call of closure `h` whose result is itself a function value.
+fn Lowerer::call_returning_closure(
+  self : Lowerer,
+  h : String,
+  args : Array[Arg],
+  tag : String,
+  s : Int,
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  let c = self.closures.get(h).unwrap()
+  if c.union is Some(_) {
+    raise self.err(
+      "calling a function value chosen at run time that returns a function is not supported",
+    )
+  }
+  let h2 = self.fresh_handle("__fr", fn_marker)
+  self.closures.set(h2, { ..c, body: self.mark_block(c.body, s) })
+  self.inline_call(h2, args, [tag], out)
+}
+
+///|
+/// The value of marker `__ad_close(k)`: the index of the closure it denotes
+/// among its sink's alternatives.
+fn Lowerer::lower_mark(
+  self : Lowerer,
+  k : Int,
+  out : Array[IStmt],
+) -> IExpr raise ParseError {
+  let (ce, s) = self.marks[k]
+  let h = self.closure_expr(ce, out)
+  let alts = self.sinks[s]
+  let off = alts.length()
+  match self.closures.get(h).unwrap().union {
+    Some((t, hs)) => {
+      for x in hs {
+        alts.push(x)
+      }
+      IBin("+", INum(off.to_string()), IVar(t))
+    }
+    None => {
+      alts.push(h)
+      INum(off.to_string())
+    }
+  }
+}
+
+///|
+/// Call `body` with the function value `r` bound to the name `__fc`.
+fn[T] Lowerer::with_callee(
+  self : Lowerer,
+  r : Expr,
+  out : Array[IStmt],
+  body : () -> T raise ParseError,
+) -> T raise ParseError {
+  let h = self.closure_expr(r, out)
+  self.scopes.push(Map([("__fc", h)]))
+  // (an error aborts the whole function, so the scope need not be popped)
+  let v = body()
+  self.scopes.pop() |> ignore
+  v
+}
+
+///|
+fn digits(s : String) -> Int {
+  let mut k = 0
+  for c in s {
+    k = k * 10 + (c.to_int() - '0'.to_int())
+  }
+  k
 }
 
 ///|
@@ -506,6 +740,9 @@ fn Lowerer::arg_hint(self : Lowerer, a : Arg) -> Ty? {
 /// Result type of calling closure `h` with `args`.
 fn Lowerer::closure_ret(self : Lowerer, h : String, args : Array[Arg]) -> Ty? {
   let c = self.closures.get(h).unwrap()
+  if c.union is Some((_, alts)) {
+    return self.closure_ret(alts[0], args)
+  }
   if c.ret is Some(t) {
     return Some(t)
   }
@@ -541,6 +778,38 @@ fn Lowerer::inline_call(
   out : Array[IStmt],
 ) -> Unit raise ParseError {
   let c = self.closures.get(h).unwrap()
+  if c.union is Some((tag, alts)) {
+    // evaluate the arguments once, then dispatch on the tag
+    let args = args.map(fn(a) raise ParseError {
+      match a {
+        ASrc(Var(_) | Num(_, _) | BoolLit(_) | Lambda(_, _, _, _)) => a
+        ASrc(x) =>
+          match self.hint(x) {
+            Some(TDouble | TInt | TBool as t) => {
+              let v = self.fresh("__ua", t)
+              out.push(IAssign(v, self.lower_expr(x, t, out)))
+              AIr(IVar(v), t)
+            }
+            _ => a
+          }
+        AIr(_, _) => a
+      }
+    })
+    let mut chain : Array[IStmt] = []
+    for k = alts.length() - 1; k >= 0; k = k - 1 {
+      let b = []
+      self.inline_call(alts[k], args, into, b)
+      chain = if k == alts.length() - 1 {
+        b
+      } else {
+        [IIf(IBin("==", IVar(tag), INum(k.to_string())), b, chain)]
+      }
+    }
+    for st in chain {
+      out.push(st)
+    }
+    return
+  }
   if c.params.length() != args.length() {
     raise self.err(
       "closure takes \{c.params.length()} argument(s) but \{args.length()} were given",
@@ -565,7 +834,7 @@ fn Lowerer::inline_call(
         pm.set(pn, v)
       }
       ASrc(a) =>
-        match self.closure_of(a) {
+        match self.closure_value(a, out) {
           Some(ch) => pm.set(pn, ch)
           None => {
             let ty = match pt {
@@ -663,6 +932,10 @@ fn Lowerer::lower_struct(
       self.build_enum(en, k, [], out)
     Call(f, args) if self.variant(f) is Some((en, k)) =>
       self.build_enum(en, k, args, out)
+    Method(r, "__call", args) =>
+      self.with_callee(r, out, fn() raise ParseError {
+        self.lower_struct(Call("__fc", args), expected, out)
+      })
     Var(x) => {
       let u = self.lookup(x)
       match (self.types.get(u), self.svals.get(u)) {
@@ -1330,7 +1603,23 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
     Var(x) if self.scoped(x) is None && self.variant(x) is Some((en, _)) =>
       Some(TStruct(en))
     Call(f, _) if self.variant(f) is Some((en, _)) => Some(TStruct(en))
-    Var(x) => self.ty_of_var(x)
+    Call("__ad_close", _) => Some(TInt)
+    Var(x) =>
+      match self.ty_of_var(x) {
+        Some(t) => Some(t)
+        None if self.call_sig(x) is Some(_) => Some(fn_marker)
+        None => None
+      }
+    Method(r, "__call", args) =>
+      match r {
+        Index(Var(fs), _) if self.carray(fs) is Some(hs) =>
+          self.closure_ret(hs[0], srcs(args))
+        _ =>
+          match self.hint(r) {
+            Some(TFunc(_, ret)) if ret != TUnit => Some(ret)
+            _ => None
+          }
+      }
     Match(scrut, arms) => {
       let st = self.hint(scrut)
       let mut unit = false
@@ -1410,7 +1699,8 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
         Some(x) => self.hint(x)
         None => self.infer_struct(fields.map(fn(f) { f.0 })).map(fn(n) { TStruct(n) })
       }
-    Lambda(_, _, _, _) => None
+    Lambda(ps, ret, _, _) =>
+      Some(TFunc(ps.map(fn(p) { p.1.unwrap_or(TDouble) }), ret.unwrap_or(TUnit)))
     Labeled(_, x) => self.hint(x)
     If(_, t, el) =>
       match self.hint_block(t) {
@@ -1599,8 +1889,8 @@ fn Lowerer::lower_expr(
         raise self.err("unsupported constant `\{x}`")
       } else {
         let u = self.lookup(x)
-        if self.closures.contains(u) {
-          raise self.err("the closure `\{x}` can only be called")
+        if self.closures.contains(u) || self.carrays.contains(u) {
+          raise self.err("the function value `\{x}` is used where a number is expected")
         }
         if self.types.get(u) is Some(TStruct(_)) {
           raise self.err("the struct `\{x}` is used where a number is expected")
@@ -1641,7 +1931,15 @@ fn Lowerer::lower_expr(
         IBin(op, self.lower_expr(a, t, out), self.lower_expr(b, t, out))
       }
     Un(op, a) => IUn(op, self.lower_expr(a, expected, out))
+    Call("__ad_close", [Num(k, false)]) =>
+      self.lower_mark(digits(k), out)
     Call(f, args) => self.lower_call(f, args, expected, out)
+    Method(Var(x), "length", []) if self.carray(x) is Some(hs) =>
+      INum(hs.length().to_string())
+    Method(r, "__call", args) =>
+      self.with_callee(r, out, fn() raise ParseError {
+        self.lower_expr(Call("__fc", args), expected, out)
+      })
     Method(_, _, _) if self.resolve_method(e) is Call(f, args) =>
       self.lower_call(f, args, expected, out)
     Method(recv, m, args) => self.lower_method(recv, m, args, expected, out)
@@ -2091,6 +2389,11 @@ fn Lowerer::assign_into(
   out : Array[IStmt],
 ) -> Unit raise ParseError {
   let e = self.resolve_method(e)
+  if e is Method(r, "__call", args) {
+    return self.with_callee(r, out, fn() raise ParseError {
+      self.assign_into(Call("__fc", args), vs, out)
+    })
+  }
   let jumps = expr_jumps(e, false)
   let stmts = []
   match e {
@@ -2197,6 +2500,35 @@ fn Lowerer::lower_stmt(
     s => s
   }
   match s {
+    ExprS(Method(r, "__call", args)) | Let("_", _, _, Method(r, "__call", args)) =>
+      self.with_callee(r, out, fn() raise ParseError {
+        self.lower_stmt(ExprS(Call("__fc", args)), out)
+      })
+    LetTuple(pats, Method(r, "__call", args)) =>
+      self.with_callee(r, out, fn() raise ParseError {
+        self.lower_stmt(LetTuple(pats, Call("__fc", args)), out)
+      })
+    Let(name, _, ann, ArrayLit(es)) if (match ann {
+        Some(t) => Some(t)
+        None => self.hint(ArrayLit(es))
+      })
+      is Some(TArray(TFunc(_, _)) | TFixedArray(TFunc(_, _))) => {
+      let hs = []
+      for x in es {
+        hs.push(self.closure_expr(x, out))
+      }
+      if name.contains("__") {
+        raise self.err("identifiers containing `__` are reserved (`\{name}`)")
+      }
+      let u = self.fresh_handle(name, TArray(fn_marker))
+      self.carrays.set(u, hs)
+      self.bind_as(name, u)
+    }
+    Let(name, _, ann, value) if !(value is Lambda(_, _, _, _)) &&
+      (ann is Some(TFunc(_, _)) || self.hint(value) is Some(TFunc(_, _))) => {
+      let h = self.closure_expr(value, out)
+      self.bind_as(name, h)
+    }
     Let(name, _, ann, value) if self.soa_of(
         match ann {
           Some(t) => Some(t)
@@ -2621,6 +2953,23 @@ fn Lowerer::lower_stmt(
         body,
         fn(_) {  },
         fn(b) raise ParseError { if upd is Some(us) { self.lower_stmt(us, b) } },
+        out,
+      )
+      self.scopes.pop() |> ignore
+    }
+    ForEach(idx, x, Var(fs), body) if self.carray(fs) is Some(hs) => {
+      self.scopes.push(Map([]))
+      let i = match idx {
+        Some(n) => self.bind(n, TInt)
+        None => self.fresh("__it", TInt)
+      }
+      out.push(IAssign(i, INum("0")))
+      let n = hs.length().to_string()
+      self.lower_loop(
+        fn(_) { IBin("<", IVar(i), INum(n)) },
+        body,
+        fn(_) raise ParseError { self.bind_as(x, self.union_of(i, hs)) },
+        fn(b) { b.push(IAssign(i, IBin("+", IVar(i), INum("1")))) },
         out,
       )
       self.scopes.pop() |> ignore
@@ -3138,6 +3487,22 @@ fn Iface::wrapped(self : Iface) -> Bool {
 }
 
 ///|
+/// Whether a function takes or returns function values.
+fn is_higher_order(d : FnDecl) -> Bool {
+  d.params.iter().any(fn(p) { has_fn_type(p.1) }) || has_fn_type(d.ret)
+}
+
+///|
+fn has_fn_type(t : Ty) -> Bool {
+  match t {
+    TFunc(_, _) => true
+    TArray(e) | TFixedArray(e) => has_fn_type(e)
+    TTuple(ts) => ts.iter().any(has_fn_type)
+    _ => false
+  }
+}
+
+///|
 fn lower_fn(
   sigs : Map[String, Sig],
   plain : Map[String, Sig],
@@ -3178,9 +3543,45 @@ fn lower_fn(
     inlining: [],
     hinting: Set([]),
     snaps: Set([]),
+    carrays: Map([]),
+    marks: [],
+    sinks: [],
   }
   for p in d.params {
     used.insert(p.0)
+  }
+  // functions taking or returning functions are inlined like local closures
+  let hofs = mono.decls.filter(fn(x) {
+    x.tparams.length() == 0 && x.body is Some(_) && is_higher_order(x)
+  })
+  if is_higher_order(d) {
+    raise l.err(
+      "a differentiated function cannot take or return functions; differentiate a function that calls it instead",
+    )
+  }
+  let hof_handles = hofs.map(fn(x) {
+    let h = l.fresh_handle("__hof_" + mangle(x.name), fn_marker)
+    top.set(x.name, h)
+    h
+  })
+  for k, x in hofs {
+    let body = x.body.unwrap()
+    let body = match body.stmts.last() {
+      Some(Return(r)) if body.tail is None =>
+        { stmts: body.stmts[0:body.stmts.length() - 1].to_owned(), tail: r }
+      _ => body
+    }
+    let snap : Map[String, String] = Map([])
+    for n, h in top {
+      snap.set(n, h)
+    }
+    l.closures.set(hof_handles[k], {
+      params: x.params.map(fn(p) { (p.0, Some(p.1)) }),
+      ret: Some(x.ret),
+      body,
+      scopes: [snap],
+      union: None,
+    })
   }
   let params = []
   let iparams = []

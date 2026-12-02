@@ -32,6 +32,7 @@ fn subst_ty(t : Ty, m : Map[String, Ty]) -> Ty {
     TArray(e) => TArray(subst_ty(e, m))
     TFixedArray(e) => TFixedArray(subst_ty(e, m))
     TTuple(ts) => TTuple(ts.map(fn(x) { subst_ty(x, m) }))
+    TFunc(ps, r) => TFunc(ps.map(fn(x) { subst_ty(x, m) }), subst_ty(r, m))
     _ => t
   }
 }

@@ -102,7 +102,7 @@ fn default_value(t : Ty) -> String {
     TFixedArray(e) => "FixedArray::make(0, \{default_value(e)})"
     TUnit => "()"
     TTuple(ts) => "(" + ts.map(default_value).join(", ") + ")"
-    TStruct(_) => "panic()"
+    TStruct(_) | TFunc(_, _) => "panic()"
   }
 }
 

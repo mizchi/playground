@@ -215,6 +215,7 @@ pub(all) enum Ty {
   TFixedArray(Ty)
   TTuple(Array[Ty])
   TStruct(String)
+  TFunc(Array[Ty], Ty)
 }
 pub fn Ty::is_array(Self) -> Bool
 pub fn Ty::to_moonbit(Self) -> String

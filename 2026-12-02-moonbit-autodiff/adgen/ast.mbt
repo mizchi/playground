@@ -15,6 +15,7 @@ pub(all) enum Ty {
   TFixedArray(Ty)
   TTuple(Array[Ty])
   TStruct(String)
+  TFunc(Array[Ty], Ty) // `(A, B) -> R` (only for inlined code)
 }
 
 ///|
@@ -28,6 +29,8 @@ pub fn Ty::to_moonbit(self : Ty) -> String {
     TFixedArray(t) => "FixedArray[\{t.to_moonbit()}]"
     TTuple(ts) => "(" + ts.map(fn(t) { t.to_moonbit() }).join(", ") + ")"
     TStruct(n) => n
+    TFunc(ps, r) =>
+      "(" + ps.map(fn(t) { t.to_moonbit() }).join(", ") + ") -> " + r.to_moonbit()
   }
 }
 

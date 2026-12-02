@@ -86,6 +86,10 @@ fn Parser::parse_type(self : Parser) -> Ty raise ParseError {
       }
     }
     self.expect(")")
+    if self.at("->") {
+      ignore(self.next())
+      return TFunc(ts, self.parse_type())
+    }
     return match ts.length() {
       0 => TUnit
       1 => ts[0]
@@ -325,6 +329,12 @@ fn Parser::parse_postfix(self : Parser) -> Expr raise ParseError {
       let idx = self.parse_expr()
       self.expect("]")
       e = Index(e, idx)
+    } else if t.text == "(" &&
+      t.kind == Sym &&
+      !t.nl_before &&
+      e is (Index(_, _) | Field(_, _)) {
+      // `fs[i](x)`: calling a closure taken from an array
+      e = Method(e, "__call", self.parse_args())
     } else {
       break
     }
@@ -984,6 +994,18 @@ fn Parser::parse_fn(
       } else if want_body {
         let body = self.parse_block()
         Some({ vis, name, tparams, params, ret, body: Some(body), attrs, line, })
+      } else if params.iter().any(fn(p) { has_fn_type(p.1) }) || has_fn_type(ret) {
+        // functions taking or returning functions are inlined into their
+        // callers, so their bodies are needed (when we can parse them)
+        let at = self.pos
+        let body = Some(self.parse_block()) catch {
+          _ => {
+            self.pos = at
+            self.skip_balanced("{", "}")
+            None
+          }
+        }
+        Some({ vis, name, tparams, params, ret, body, attrs, line, })
       } else {
         self.skip_balanced("{", "}")
         Some({ vis, name, tparams, params, ret, body: None, attrs, line, })

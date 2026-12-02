@@ -335,7 +335,8 @@ test "errors: closures" {
       ),
     ),
     content=(
-      #|in fn `f` (line 2): the closure `g` can only be called
+      #|in fn `f` (line 2): the function value `g` is used where a number is expected
+
     ),
   )
   inspect(
