@@ -1,0 +1,12 @@
+[package]
+name = "ttlcache"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# ライブラリ本体は依存ゼロ。moka は比較用の examples/replay.rs だけで使う
+[dev-dependencies]
+moka = { version = "0.12", features = ["sync"] }
+
+[profile.release]
+debug = false

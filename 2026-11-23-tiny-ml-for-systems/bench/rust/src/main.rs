@@ -79,7 +79,8 @@ fn load_bloom() -> Split {
 
 /// 時系列で分ける: 先頭 30% で学習、残りで評価 (TS の実験と同じ)
 fn load_cache() -> Split {
-    let (d, n) = (11, 600_000);
+    let d = 11;
+    let n = fs::metadata(format!("{DATA}/cache_y.f32")).unwrap().len() as usize / 4;
     let train = n * 3 / 10;
     let x = read_f32(&format!("{DATA}/cache_X.f32"));
     let y = read_f32(&format!("{DATA}/cache_y.f32"));
@@ -171,10 +172,10 @@ fn read_u32(path: &str) -> Vec<u32> {
 /// キャッシュ実験 (先頭 30% で学習) のモデルで、全行のスコアを書く
 fn write_scores() {
     let d = 11;
-    let n = 600_000;
-    let train = n * 3 / 10;
     let x = read_f32(&format!("{DATA}/cache_X.f32"));
     let y = read_f32(&format!("{DATA}/cache_y.f32"));
+    let n = y.len(); // 合成トレースは 60 万、実トレースは長さが違う
+    let train = n * 3 / 10;
     let (xtr, ytr) = (&x[..train * d], &y[..train]);
     for (name, sizes) in [("rust-own-logreg", vec![11, 1]), ("rust-own-mlp16", vec![11, 16, 1])] {
         let mut m = Mlp::new(&sizes, &mut Rng::new(1));
@@ -540,7 +541,7 @@ fn gates() {
     let ids = read_u32(&format!("{DATA}/cache_id.u32"));
     let sizes = read_u32(&format!("{DATA}/cache_size.u32"));
     let meta = fs::read_to_string(format!("{DATA}/cache.json")).unwrap();
-    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').parse().unwrap();
+    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').trim().parse().unwrap();
     let mean = sizes.iter().map(|&s| s as u64).sum::<u64>() / sizes.len() as u64;
     let est = cap / mean;
     let configs = [
@@ -583,7 +584,7 @@ fn simulate() {
     let ids = read_u32(&format!("{DATA}/cache_id.u32"));
     let sizes = read_u32(&format!("{DATA}/cache_size.u32"));
     let meta = fs::read_to_string(format!("{DATA}/cache.json")).unwrap();
-    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').parse().unwrap();
+    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').trim().parse().unwrap();
     let x = read_f32(&format!("{DATA}/cache_X.f32"));
     let y = read_f32(&format!("{DATA}/cache_y.f32"));
     let mut rows: Vec<(String, Hit)> = vec![];
@@ -649,7 +650,7 @@ fn simulate() {
     rows.push(("LRU + oracle (future)".into(), lru_with(&ids, &sizes, cap, |t| y[t] > 0.5)));
 
     // 微分可能プログラミングで学習した TTL (../jax/ttl.py、../autodiff)
-    let h0: f64 = meta.split("\"H\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    let h0: f64 = meta.split("\"H\":").nth(1).unwrap().split(',').next().unwrap().trim().parse().unwrap();
     rows.push((format!("TTL cache, constant TTL={h0}"), ttl_cache(&ids, &sizes, cap, |_| h0)));
     rows.push(("LRU + TinyLFU gate (own)".into(), lru_tinylfu(&ids, &sizes, cap)));
     if let Ok(dir) = fs::read_dir(format!("{DATA}/ttl")) {
