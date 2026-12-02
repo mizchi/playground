@@ -10,6 +10,8 @@ priv struct Lowerer {
   assign_count : Map[String, Int32]
   assigned_in_loop : Set[String]
   written_params : Set[String]
+  /// types of block-local `let`s seen while computing type hints
+  hint_scopes : Array[Map[String, Ty]]
 }
 
 ///|
@@ -65,6 +67,11 @@ fn Lowerer::note_assign(self : Lowerer, u : String) -> Unit {
 
 ///|
 fn Lowerer::ty_of_var(self : Lowerer, name : String) -> Ty? {
+  for i = self.hint_scopes.length() - 1; i >= 0; i = i - 1 {
+    if self.hint_scopes[i].get(name) is Some(t) {
+      return Some(t)
+    }
+  }
   for i = self.scopes.length() - 1; i >= 0; i = i - 1 {
     if self.scopes[i].get(name) is Some(u) {
       return self.types.get(u)
@@ -114,24 +121,38 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
         _ => None
       }
     If(_, t, el) =>
-      match t.tail {
-        Some(x) =>
-          match self.hint(x) {
-            Some(ty) => Some(ty)
-            None =>
-              match el {
-                Some({ tail: Some(y), .. }) => self.hint(y)
-                _ => None
-              }
+      match self.hint_block(t) {
+        Some(TUnit) | None =>
+          match el {
+            Some(b) => self.hint_block(b)
+            None => None
           }
-        None => None
+        ty => ty
       }
-    BlockE(b) =>
-      match b.tail {
-        Some(x) => self.hint(x)
-        None => Some(TUnit)
-      }
+    BlockE(b) => self.hint_block(b)
   }
+}
+
+///|
+/// Type of a block's result, taking the block's own `let`s into account.
+fn Lowerer::hint_block(self : Lowerer, b : Block) -> Ty? {
+  guard b.tail is Some(x) else { return Some(TUnit) }
+  self.hint_scopes.push(Map([]))
+  for st in b.stmts {
+    if st is Let(name, _, ann, v) {
+      let ty = match ann {
+        Some(t) => Some(t)
+        None => self.hint(v)
+      }
+      self.hint_scopes[self.hint_scopes.length() - 1].set(
+        name,
+        ty.unwrap_or(TInt),
+      )
+    }
+  }
+  let r = self.hint(x)
+  self.hint_scopes.pop() |> ignore
+  r
 }
 
 ///|
@@ -505,6 +526,7 @@ pub fn lower_fn(fns : Map[String, FnDecl], d : FnDecl) -> LFn raise ParseError {
     assign_count: Map([]),
     assigned_in_loop: Set([]),
     written_params: Set([]),
+    hint_scopes: [],
   }
   let body = match d.body {
     Some(b) => b

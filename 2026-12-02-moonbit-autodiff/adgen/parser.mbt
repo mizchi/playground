@@ -380,10 +380,10 @@ fn Parser::parse_for(self : Parser) -> Stmt raise ParseError {
     let lo = self.parse_binary(4)
     let inclusive = if self.at("..<") {
       false
-    } else if self.at("..=") {
+    } else if self.at("..=") || self.at("..<=") {
       true
     } else {
-      raise self.fail("only `a..<b` / `a..=b` ranges are supported")
+      raise self.fail("only `a..<b` / `a..<=b` ranges are supported")
     }
     ignore(self.next())
     let hi = self.parse_binary(4)

@@ -5,3 +5,5 @@ import {
 rule(name: "autodiff", command: "./adgen.sh $input $output")
 
 dev_build(rule: "autodiff", input: "funcs.mbt", output: "funcs.g.mbt")
+
+dev_build(rule: "autodiff", input: "edge.mbt", output: "edge.g.mbt")

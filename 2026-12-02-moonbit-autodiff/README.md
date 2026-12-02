@@ -40,6 +40,7 @@ examples/   利用側モジュール。moon.pkg の pre-build で funcs.mbt → 
   funcs.mbt         属性付きの関数
   funcs.g.mbt       生成物 (コミット済み。依存先では pre-build が走らないため)
   funcs_wbtest.mbt  生成された導関数を有限差分と比較するテスト
+  edge.mbt          エッジケース (FixedArray, ..<=, else if, ブロック式, 多段呼び出し) と edge_wbtest.mbt
 ```
 
 `examples/moon.pkg`:
@@ -92,7 +93,7 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 
 - 型: `Double`, `Int`, `Bool`, `Array[Double]`, `FixedArray[Double]`（Int の値・配列は微分対象外として扱う）
 - 戻り値: `Double` または `Unit`
-- 文: `let` / `let mut`、`=`、`+=` などの複合代入、`a[i] = e`、`if`（文・式の両方）、`while`、`for i in a..<b`、`for i in a..=b`、C 形式の `for`、末尾の `return`
+- 文: `let` / `let mut`、`=`、`+=` などの複合代入、`a[i] = e`、`if`（文・式の両方）、`while`、`for i in a..<b`、`for i in a..<=b`（旧 `..=` も可）、C 形式の `for`、末尾の `return`
 - 局所配列: ループの外での `Array::make(n, v)` / `FixedArray::make(n, v)`
 - 組み込み関数
   - `@math` の `sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 ln ln_1p log2 log10 cbrt pow atan2 hypot floor ceil round trunc`
@@ -115,7 +116,7 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 
 ## 結果
 
-`examples/funcs_wbtest.mbt` で 7 件のテストがすべて通る。
+`examples` で 8 件のテストがすべて通る。
 
 - `f`: forward と reverse の値・勾配が有限差分と一致する。seed は線形にスケールする。
 - `rosenbrock`: 配列の勾配が有限差分と一致し、最小点では勾配が 0 になる。forward の JVP は ⟨grad, dir⟩ と一致する。
@@ -124,5 +125,6 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 - `logreg_loss`: `#autodiff.differentiable` な `sigmoid` を経由した勾配（reverse）と、b 方向の微分（forward）が一致する。この勾配で勾配降下すると loss が下がる。
 - `axpy_sq`: Unit を返す in-place 関数で、出力配列の shadow を seed にした reverse と、forward が正しい。
 - `smooth`: 局所配列・C 形式のループ・各種の組み込み関数を組み合わせても、有限差分と一致する。
+- `edge`: FixedArray と `..<=`、反復回数が引数で決まる `while`（0 回を含む）、`else if` の連鎖、ブロック式、末尾の `return`、2 段の differentiable 呼び出しで、forward・reverse とも有限差分と一致する。
 
 生成コードの例は `examples/funcs.g.mbt`、または `adgen/adgen_test.mbt` のスナップショットを参照。
