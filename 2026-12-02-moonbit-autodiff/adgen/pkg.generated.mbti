@@ -1,0 +1,150 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mizchi/adgen"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/set",
+}
+
+// Values
+pub fn generate(String, source_name? : String) -> String raise ParseError
+
+pub fn lower_fn(Map[String, FnDecl], FnDecl) -> LFn raise ParseError
+
+pub fn parse_file(String) -> Array[FnDecl] raise ParseError
+
+pub fn render(IExpr) -> String
+
+pub fn tokenize(String) -> Array[Token]
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror ParseError {
+  ParseError(String)
+}
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct AdAttr {
+  mode : Mode
+  out_name : String
+  acts : Array[String]
+  line : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) struct Block {
+  stmts : Array[Stmt]
+  tail : Expr?
+}
+
+#derive(@debug.Debug)
+pub(all) enum Expr {
+  Num(String, Bool)
+  BoolLit(Bool)
+  Var(String)
+  Bin(String, Expr, Expr)
+  Un(String, Expr)
+  Call(String, Array[Expr])
+  Method(Expr, String, Array[Expr])
+  Index(Expr, Expr)
+  If(Expr, Block, Block?)
+  BlockE(Block)
+}
+
+#derive(@debug.Debug)
+pub(all) struct FnDecl {
+  vis : String
+  name : String
+  params : Array[(String, Ty)]
+  ret : Ty
+  body : Block?
+  attrs : Array[AdAttr]
+  line : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) enum IExpr {
+  INum(String)
+  IBool(Bool)
+  IVar(String)
+  IBin(String, IExpr, IExpr)
+  IUn(String, IExpr)
+  IIntr(String, Array[IExpr])
+  ICall(String, Array[IExpr])
+  IIndex(String, IExpr)
+}
+
+#derive(@debug.Debug)
+pub(all) enum IStmt {
+  IAssign(String, IExpr)
+  IStore(String, IExpr, IExpr)
+  IIf(IExpr, Array[IStmt], Array[IStmt])
+  IWhile(IExpr, Array[IStmt])
+  IAlloc(String, IExpr, IExpr)
+}
+
+pub(all) struct LFn {
+  decl : FnDecl
+  locals : Array[(String, Ty)]
+  types : Map[String, Ty]
+  body : Array[IStmt]
+  ret_var : String?
+  saved : @set.Set[String]
+  written_params : @set.Set[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  Forward
+  Reverse
+  Differentiable
+}
+
+#derive(@debug.Debug)
+pub(all) enum Stmt {
+  Let(String, Bool, Ty?, Expr)
+  Assign(String, String, Expr)
+  IndexAssign(String, Expr, String, Expr)
+  ExprS(Expr)
+  While(Expr, Block)
+  ForRange(String, Expr, Expr, Bool, Block)
+  ForC(String, Expr, Expr, Stmt?, Block)
+  Return(Expr?)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokKind {
+  Ident
+  PkgIdent
+  IntLit
+  FloatLit
+  StrLit
+  CharLit
+  Sym
+  EOF
+}
+
+#derive(@debug.Debug)
+pub(all) struct Token {
+  kind : TokKind
+  text : String
+  line : Int32
+  nl_before : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Ty {
+  TDouble
+  TInt
+  TBool
+  TUnit
+  TArray(Ty)
+  TFixedArray(Ty)
+}
+pub fn Ty::is_array(Self) -> Bool
+pub fn Ty::to_moonbit(Self) -> String
+
+// Type aliases
+
+// Traits

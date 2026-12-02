@@ -1,0 +1,128 @@
+# moonbit-autodiff: Rust `std::autodiff` 風の自動微分を MoonBit で
+
+関数に属性を付けると、その導関数が**ソース変換で**生成される仕組みを MoonBit で作る実験。
+
+```moonbit
+#autodiff.forward(d_f_dx, Dual, Const, Dual)
+#autodiff.reverse(d_f, Active, Active, Active)
+pub fn f(x : Double, y : Double) -> Double {
+  let z = x * x + @math.sin(y)
+  z * @math.exp(x) / y
+}
+
+// 生成される関数:
+//   pub fn d_f_dx(x : Double, x__d : Double, y : Double) -> (Double, Double)   // (f, ∂f/∂x·dx)
+//   pub fn d_f(x : Double, y : Double, __seed : Double) -> (Double, Double, Double) // (f, ∂f/∂x, ∂f/∂y)
+let (v, gx, gy) = d_f(0.7, 1.3, 1.0)
+```
+
+## 既存ライブラリの調査 (2026-12)
+
+MoonBit の autodiff は、どれも実行時に計算グラフ（テープ）を作る方式で、PyTorch の autograd に近い。
+
+- [MoonGrad](https://www.gitlink.org.cn/lyjttio/MoonGrad): テンソルと autograd。動的グラフ上で逆伝播する
+- [moonxi-net](https://www.moonbitlang.com/pearls/moonxi-net): `Grad[T]` と `loss.backward()` を持つ DL フレームワーク
+- [MoonTensorLite](https://www.gitlink.org.cn/Qlc67800/moontensorlite): 教育用
+- [MoonBit textbook 12 章 Autodiff](https://moonbitlang.github.io/moonbit-textbook/autodiff): 解説記事
+
+Rust の `std::autodiff`（Enzyme）は、属性を付けた関数をコンパイル時に変換して `df` を生やす。
+これに相当するものは無かったので自作した。MoonBit には proc macro が無いため、次の 2 つを組み合わせている。
+
+- **名前空間付き属性** `#autodiff.xxx(...)`: コンパイラは未知の名前空間付き属性を警告なしで無視する
+- **`moon.pkg` の `rule` / `dev_build`（pre-build）**: `moon check/build/test` の前に変換器を走らせ、`*.g.mbt` を生成する
+
+## 構成
+
+```
+adgen/      変換器 (MoonBit 製)。lexer → parser → IR への lowering → forward / reverse codegen
+  cmd/main/   CLI: adgen <input.mbt> <output.mbt>
+examples/   利用側モジュール。moon.pkg の pre-build で funcs.mbt → funcs.g.mbt を生成
+  funcs.mbt         属性付きの関数
+  funcs.g.mbt       生成物 (コミット済み。依存先では pre-build が走らないため)
+  funcs_wbtest.mbt  生成された導関数を有限差分と比較するテスト
+```
+
+`examples/moon.pkg`:
+
+```
+rule(name: "autodiff", command: "./adgen.sh $input $output")
+dev_build(rule: "autodiff", input: "funcs.mbt", output: "funcs.g.mbt")
+```
+
+## 動かし方
+
+```bash
+cd examples && moon test     # pre-build で funcs.g.mbt を再生成 → 有限差分テスト
+cd adgen && moon test        # 変換器のスナップショット / エラー系テスト
+```
+
+pre-build は入力ファイルの変更しか見ない。変換器（`adgen`）だけを変えたときは、`examples/funcs.g.mbt` を消してから実行する。
+
+## 属性とアクティビティ (Rust との対応)
+
+並びは Rust と同じで、`(出力名, 引数ごとのアクティビティ..., 戻り値のアクティビティ)`。戻り値が `Unit` の関数では、戻り値のアクティビティを省く。
+
+| 属性 | 引数 `Double` | 引数 `Array[Double]` | 戻り値 `Double` |
+|---|---|---|---|
+| `#autodiff.forward` | `Const` / `Dual` (直後に `x__d` を追加) | `Const` / `Dual` (接ベクトル配列を追加) | `Const` → `y`, `Dual` → `(y, dy)`, `DualOnly` → `dy` |
+| `#autodiff.reverse` | `Const` / `Active` (勾配を戻り値に追加) | `Const` / `Duplicated` (shadow 配列に `+=` で蓄積) | `Active` → 末尾に `__seed` を取り `(y, 勾配...)`, `ActiveOnly` → `勾配...`, `Const` → seed なし |
+| `#autodiff.differentiable` | – | – | 他の微分対象から呼べるようにするだけ（公開関数は生成しない） |
+
+Duplicated な出力配列の挙動も Enzyme に合わせた。
+- 呼び出し後、primal の書き込み結果は配列に残る
+- `ys__b` に置いた seed は、書き込み前の値に対する勾配に置き換わる
+
+例は `axpy_sq` を参照。
+
+## 変換の中身
+
+1. **lowering**: ローカル変数を α 変換して一意な名前にし、関数先頭へ巻き上げる。`for in` / C 形式の `for` は `while` に、`if` 式は一時変数への代入に直す。結果として IR は「代入・配列ストア・`if`・`while`」の 4 種類だけになる。
+2. **forward**: Double の変数と配列すべてに接ベクトル `v__d` を持たせ、各代入の直前で接ベクトルを計算する。制御フローは元の関数の構造をそのまま使う。
+3. **reverse**（Tapenade 風の store-all 方式）
+   - forward sweep:
+     - 上書きされうる変数（静的に 2 回以上代入されるか、ループ内で代入されるもの）は、上書き前の値を push する
+     - 配列ストアは古い要素を push する
+     - `if` は分岐ビットを、`while` は反復回数を push する
+   - reverse sweep: 文を逆順にたどる。各文で値を pop して代入前の状態に戻し、その状態で偏微分を評価して随伴変数 `v__b` に蓄積する。
+   - 部分式の値は、reverse sweep 内で文ごとに必要な分だけ再計算する（CSE 付き）。
+   - これにより、ループの中の値の書き換えや、ループ回数がデータに依存する場合（Newton 法など）も微分できる。
+4. **関数呼び出し**: 微分対象の関数から別の微分対象の関数を呼ぶと、内部ヘルパ `__ad_fwd_g` / `__ad_rev_g` を、呼び出しグラフをたどって必要な分だけ生成する。
+
+## サポートしている範囲
+
+- 型: `Double`, `Int`, `Bool`, `Array[Double]`, `FixedArray[Double]`（Int の値・配列は微分対象外として扱う）
+- 戻り値: `Double` または `Unit`
+- 文: `let` / `let mut`、`=`、`+=` などの複合代入、`a[i] = e`、`if`（文・式の両方）、`while`、`for i in a..<b`、`for i in a..=b`、C 形式の `for`、末尾の `return`
+- 局所配列: ループの外での `Array::make(n, v)` / `FixedArray::make(n, v)`
+- 組み込み関数
+  - `@math` の `sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 ln ln_1p log2 log10 cbrt pow atan2 hypot floor ceil round trunc`
+  - `x.sqrt()`、`x.abs()`、`x.pow(y)`、`i.to_double()`、`Double::from_int`、`a.length()`
+
+## 制限
+
+- 対応していないもの
+  - `break` / `continue`
+  - 途中での `return`
+  - ジェネリック関数・メソッド
+  - タプル・構造体
+  - クロージャ
+  - 配列のエイリアス
+  - ループ内での配列確保
+- 型推論は簡易的なので、整数リテラルは文脈から Double か Int かを決める。
+- reverse モードでは、配列引数に書き込む関数を「式の中から」呼べない。callee の副作用を巻き戻す仕組みが無いため。
+- テープは関数ごとに `Array` を使う。checkpointing や activity analysis などの最適化はしていない。そのため、定数にも随伴変数を割り当てる。
+- 二階微分（生成コードをもう一度変換すること）はできない。生成コードが使うタプル分解などを parser が受け付けないため。
+
+## 結果
+
+`examples/funcs_wbtest.mbt` で 7 件のテストがすべて通る。
+
+- `f`: forward と reverse の値・勾配が有限差分と一致する。seed は線形にスケールする。
+- `rosenbrock`: 配列の勾配が有限差分と一致し、最小点では勾配が 0 になる。forward の JVP は ⟨grad, dir⟩ と一致する。
+- `my_sqrt`: Newton 法 30 反復を通して微分すると、`0.5/√a` に一致する（forward・reverse とも）。
+- `piecewise`: `if` 式の両方の分岐で正しい。
+- `logreg_loss`: `#autodiff.differentiable` な `sigmoid` を経由した勾配（reverse）と、b 方向の微分（forward）が一致する。この勾配で勾配降下すると loss が下がる。
+- `axpy_sq`: Unit を返す in-place 関数で、出力配列の shadow を seed にした reverse と、forward が正しい。
+- `smooth`: 局所配列・C 形式のループ・各種の組み込み関数を組み合わせても、有限差分と一致する。
+
+生成コードの例は `examples/funcs.g.mbt`、または `adgen/adgen_test.mbt` のスナップショットを参照。
