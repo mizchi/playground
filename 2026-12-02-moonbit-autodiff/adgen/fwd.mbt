@@ -183,7 +183,8 @@ fn Fwd::expr(self : Fwd, e : IExpr) -> (IExpr, IExpr?) {
       let t = opt_add(opt_mul(tx, px), opt_mul(ty, py))
       (v, t.map(fn(t) { b.atom("__d", t) }))
     }
-    IIntr(_, _) | IPath(_, _, _) | IStruct(_, _) | IEnum(_, _, _) => (e, None)
+    IIntr(_, _) | IPath(_, _, _) | IStruct(_, _) | IEnum(_, _, _) | IMakei(_, _, _) =>
+      (e, None)
     ICond(c, x, y) => {
       let (vx, tx) = self.expr(x)
       let (vy, ty) = self.expr(y)

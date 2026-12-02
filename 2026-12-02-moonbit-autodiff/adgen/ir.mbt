@@ -22,6 +22,8 @@ pub(all) enum IExpr {
   /// an enum value with tag `t`: `if t == 0 { E::A(..) } else ..` (only in
   /// the wrappers that pack enum results)
   IEnum(String, IExpr, Array[(String, Array[(String?, IExpr)])])
+  /// `Array::makei(n, fn(i) { e })` (only in the wrappers of arrays of structs)
+  IMakei(String, IExpr, IExpr)
 }
 
 ///|
@@ -169,6 +171,7 @@ pub fn render(e : IExpr) -> String {
     IIndex(a, i) => "\{a}[\{render(i)}]"
     ICond(c, a, b) => "(if \{render(c)} { \{render(a)} } else { \{render(b)} })"
     IPath(b, accs, t) => render_path(render(b), accs[:], t, 0)
+    IMakei(i, n, e) => "Array::makei(\{render(n)}, fn(\{i}) { \{render(e)} })"
     IStruct(n, fs) =>
       "\{n}::{ " + fs.map(fn(f) { "\{f.0}: \{render(f.1)}" }).join(", ") + " }"
     IEnum(n, tag, vs) => {
@@ -229,6 +232,11 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
       }
     ICond(_, a, _) => ity(types, a)
     IStruct(n, _) | IEnum(n, _, _) => TStruct(n)
+    IMakei(i, _, e) => {
+      let t = types.copy()
+      t.set(i, TInt)
+      TArray(ity(t, e))
+    }
     IPath(_, _, t) => t
   }
 }
@@ -283,6 +291,10 @@ fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
       for f in fs {
         expr_reads(f.1, out)
       }
+    IMakei(_, n, e) => {
+      expr_reads(n, out)
+      expr_reads(e, out)
+    }
     IEnum(_, t, vs) => {
       expr_reads(t, out)
       for v in vs {

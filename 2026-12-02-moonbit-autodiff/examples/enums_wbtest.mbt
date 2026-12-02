@@ -63,3 +63,18 @@ test "grow" {
   inspect(v2 is Poly(n=4, ..), content="true")
   near_e(payload(t)[0], 2.0 * 0.5 * 0.6)
 }
+
+test "arrays of enums" {
+  let h = 1.0e-6
+  let (v, g) = d_total(0.7, 1.0)
+  inspect((v - total(0.7)).abs() < 1.0e-9, content="true")
+  let fd = (total(0.7 + h) - total(0.7 - h)) / (2.0 * h)
+  inspect((g - fd).abs() < 1.0e-4, content="true")
+  let (_, t) = t_total(0.7, 1.0)
+  inspect((t - fd).abs() < 1.0e-4, content="true")
+  let ss = [Circle(0.4), Rect(1.5, 0.5), Empty]
+  let (_, gs) = d_sum_areas(ss, 1.0)
+  inspect(gs[0] is Circle(c) && (c - @math.cos(0.4)).abs() < 1.0e-9, content="true")
+  inspect(gs[1] is Rect(a, b) && (a - 0.5).abs() < 1.0e-9 && (b - 1.5).abs() < 1.0e-9, content="true")
+  inspect(gs[2] is Empty, content="true")
+}

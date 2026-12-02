@@ -1722,6 +1722,640 @@ pub fn t_mix(x : Double, x__d : Double, y : Double, y__d : Double) -> (Double, D
 }
 
 ///|
+/// Reverse-mode derivative of `total` generated from `#autodiff.reverse(d_total, Active, Active)`.
+pub fn d_total(x : Double, __seed : Double) -> (Double, Double) {
+  let __e_Rect_0 : Double = 0.0
+  let __e_Rect_1 : Double = 0.0
+  let __e_Poly_0 : Int = 0
+  let __e_Poly_1 : Double = 0.0
+  let __e__1_Circle_0 : Double = 0.0
+  let __e__1_Poly_0 : Int = 0
+  let __e__1_Poly_1 : Double = 0.0
+  let __e__2_Circle_0 : Double = 0.0
+  let __e__2_Rect_0 : Double = 0.0
+  let __e__2_Rect_1 : Double = 0.0
+  let __e__2_Poly_0 : Int = 0
+  let __e__2_Poly_1 : Double = 0.0
+  let __e__3_Rect_0 : Double = 0.0
+  let __e__3_Rect_1 : Double = 0.0
+  let __e__3_Poly_0 : Int = 0
+  let __e__3_Poly_1 : Double = 0.0
+  let mut s : Double = 0.0
+  let mut __it : Int = 0
+  let mut __e__4_tag : Int = 0
+  let mut __e__4_Circle_0 : Double = 0.0
+  let mut __e__4_Rect_0 : Double = 0.0
+  let mut __e__4_Rect_1 : Double = 0.0
+  let mut __e__4_Poly_0 : Int = 0
+  let mut __e__4_Poly_1 : Double = 0.0
+  let mut __call : Double = 0.0
+  let mut x__b : Double = 0.0
+  let mut __ret__b : Double = 0.0
+  let mut __e_Circle_0__b : Double = 0.0
+  let mut __e__1_Rect_0__b : Double = 0.0
+  let mut __e__1_Rect_1__b : Double = 0.0
+  let mut __e__3_Circle_0__b : Double = 0.0
+  let mut s__b : Double = 0.0
+  let mut __e__4_Circle_0__b : Double = 0.0
+  let mut __e__4_Rect_0__b : Double = 0.0
+  let mut __e__4_Rect_1__b : Double = 0.0
+  let mut __e__4_Poly_1__b : Double = 0.0
+  let mut __call__b : Double = 0.0
+  let mut __e__5_Circle_0__b : Double = 0.0
+  let mut __e__5_Rect_0__b : Double = 0.0
+  let mut __e__5_Rect_1__b : Double = 0.0
+  let mut __e__5_Poly_1__b : Double = 0.0
+  let mut __call__1__b : Double = 0.0
+  let __si : Array[Int] = []
+  let mut __pi : Int = 0
+  let __sd : Array[Double] = []
+  let mut __pd : Int = 0
+  let mut __n1 : Int = 0
+  let mut __j15 : Int = 0
+  let mut __g16 : Double = 0.0
+  let mut __g17 : Double = 0.0
+  let mut __g18 : Double = 0.0
+  let mut __g19 : Double = 0.0
+  let mut __g20 : Double = 0.0
+  let mut __g21 : Double = 0.0
+  let mut __g22 : Double = 0.0
+  let mut __g23 : Double = 0.0
+  let mut __g24 : Double = 0.0
+  let mut __g25 : Double = 0.0
+  let __e_tag = 0
+  let __e_Circle_0 = x
+  let __e__1_tag = 1
+  let __e__1_Rect_0 = x
+  let __e__1_Rect_1 = (x + 1.0)
+  let __e__2_tag = 3
+  let __e__3_tag = 0
+  let __e__3_Circle_0 = (2.0 * x)
+  let shapes_tag = Array::make(4, 0)
+  __si.push(shapes_tag[0])
+  shapes_tag[0] = __e_tag
+  __si.push(shapes_tag[1])
+  shapes_tag[1] = __e__1_tag
+  __si.push(shapes_tag[2])
+  shapes_tag[2] = __e__2_tag
+  __si.push(shapes_tag[3])
+  shapes_tag[3] = __e__3_tag
+  let shapes_Circle_0 = Array::make(4, 0.0)
+  let shapes_Circle_0__b = Array::make(4, 0.0)
+  __sd.push(shapes_Circle_0[0])
+  shapes_Circle_0[0] = __e_Circle_0
+  __sd.push(shapes_Circle_0[1])
+  shapes_Circle_0[1] = __e__1_Circle_0
+  __sd.push(shapes_Circle_0[2])
+  shapes_Circle_0[2] = __e__2_Circle_0
+  __sd.push(shapes_Circle_0[3])
+  shapes_Circle_0[3] = __e__3_Circle_0
+  let shapes_Rect_0 = Array::make(4, 0.0)
+  let shapes_Rect_0__b = Array::make(4, 0.0)
+  __sd.push(shapes_Rect_0[0])
+  shapes_Rect_0[0] = __e_Rect_0
+  __sd.push(shapes_Rect_0[1])
+  shapes_Rect_0[1] = __e__1_Rect_0
+  __sd.push(shapes_Rect_0[2])
+  shapes_Rect_0[2] = __e__2_Rect_0
+  __sd.push(shapes_Rect_0[3])
+  shapes_Rect_0[3] = __e__3_Rect_0
+  let shapes_Rect_1 = Array::make(4, 0.0)
+  let shapes_Rect_1__b = Array::make(4, 0.0)
+  __sd.push(shapes_Rect_1[0])
+  shapes_Rect_1[0] = __e_Rect_1
+  __sd.push(shapes_Rect_1[1])
+  shapes_Rect_1[1] = __e__1_Rect_1
+  __sd.push(shapes_Rect_1[2])
+  shapes_Rect_1[2] = __e__2_Rect_1
+  __sd.push(shapes_Rect_1[3])
+  shapes_Rect_1[3] = __e__3_Rect_1
+  let shapes_Poly_0 = Array::make(4, 0)
+  __si.push(shapes_Poly_0[0])
+  shapes_Poly_0[0] = __e_Poly_0
+  __si.push(shapes_Poly_0[1])
+  shapes_Poly_0[1] = __e__1_Poly_0
+  __si.push(shapes_Poly_0[2])
+  shapes_Poly_0[2] = __e__2_Poly_0
+  __si.push(shapes_Poly_0[3])
+  shapes_Poly_0[3] = __e__3_Poly_0
+  let shapes_Poly_1 = Array::make(4, 0.0)
+  let shapes_Poly_1__b = Array::make(4, 0.0)
+  __sd.push(shapes_Poly_1[0])
+  shapes_Poly_1[0] = __e_Poly_1
+  __sd.push(shapes_Poly_1[1])
+  shapes_Poly_1[1] = __e__1_Poly_1
+  __sd.push(shapes_Poly_1[2])
+  shapes_Poly_1[2] = __e__2_Poly_1
+  __sd.push(shapes_Poly_1[3])
+  shapes_Poly_1[3] = __e__3_Poly_1
+  s = 0.0
+  let __hi = shapes_tag.length()
+  __it = 0
+  __n1 = 0
+  while (__it < __hi) {
+    __e__4_tag = shapes_tag[__it]
+    __e__4_Circle_0 = shapes_Circle_0[__it]
+    __e__4_Rect_0 = shapes_Rect_0[__it]
+    __e__4_Rect_1 = shapes_Rect_1[__it]
+    __e__4_Poly_0 = shapes_Poly_0[__it]
+    __e__4_Poly_1 = shapes_Poly_1[__it]
+    __sd.push(__call)
+    __call = __ad_flat_area(__e__4_tag, __e__4_Circle_0, __e__4_Rect_0, __e__4_Rect_1, __e__4_Poly_0, __e__4_Poly_1)
+    __sd.push(s)
+    s += __call
+    __it += 1
+    __n1 += 1
+  }
+  __si.push(__n1)
+  let __e__5_tag = shapes_tag[1]
+  let __e__5_Circle_0 = shapes_Circle_0[1]
+  let __e__5_Rect_0 = shapes_Rect_0[1]
+  let __e__5_Rect_1 = shapes_Rect_1[1]
+  let __e__5_Poly_0 = shapes_Poly_0[1]
+  let __e__5_Poly_1 = shapes_Poly_1[1]
+  let __call__1 = __ad_flat_area(__e__5_tag, __e__5_Circle_0, __e__5_Rect_0, __e__5_Rect_1, __e__5_Poly_0, __e__5_Poly_1)
+  let __ret = (s + (__call__1 * x))
+  __ret__b = __seed
+  __pi = __si.length()
+  __pd = __sd.length()
+  let __g2 = __ret__b
+  __ret__b = 0.0
+  s__b += __g2
+  let __g3 = (__g2 * x)
+  __call__1__b += __g3
+  let __g4 = (__g2 * __call__1)
+  x__b += __g4
+  let __g5 = __call__1__b
+  __call__1__b = 0.0
+  let (__g6, __g7, __g8, __g9) = __ad_rev_area(__e__5_tag, __e__5_Circle_0, __e__5_Rect_0, __e__5_Rect_1, __e__5_Poly_0, __e__5_Poly_1, __g5)
+  __e__5_Circle_0__b += __g6
+  __e__5_Rect_0__b += __g7
+  __e__5_Rect_1__b += __g8
+  __e__5_Poly_1__b += __g9
+  let __g10 = __e__5_Poly_1__b
+  __e__5_Poly_1__b = 0.0
+  shapes_Poly_1__b[1] = (shapes_Poly_1__b[1] + __g10)
+  let __g11 = __e__5_Rect_1__b
+  __e__5_Rect_1__b = 0.0
+  shapes_Rect_1__b[1] = (shapes_Rect_1__b[1] + __g11)
+  let __g12 = __e__5_Rect_0__b
+  __e__5_Rect_0__b = 0.0
+  shapes_Rect_0__b[1] = (shapes_Rect_0__b[1] + __g12)
+  let __g13 = __e__5_Circle_0__b
+  __e__5_Circle_0__b = 0.0
+  shapes_Circle_0__b[1] = (shapes_Circle_0__b[1] + __g13)
+  __pi -= 1
+  let __n14 = __si[__pi]
+  __j15 = 0
+  while (__j15 < __n14) {
+    __it -= 1
+    __g16 = s__b
+    s__b = 0.0
+    __pd -= 1
+    s = __sd[__pd]
+    s__b += __g16
+    __call__b += __g16
+    __e__4_tag = shapes_tag[__it]
+    __e__4_Circle_0 = shapes_Circle_0[__it]
+    __e__4_Rect_0 = shapes_Rect_0[__it]
+    __e__4_Rect_1 = shapes_Rect_1[__it]
+    __e__4_Poly_0 = shapes_Poly_0[__it]
+    __e__4_Poly_1 = shapes_Poly_1[__it]
+    __pd -= 1
+    __call = __sd[__pd]
+    __g17 = __call__b
+    __call__b = 0.0
+    let (__o1, __o2, __o3, __o4) = __ad_rev_area(__e__4_tag, __e__4_Circle_0, __e__4_Rect_0, __e__4_Rect_1, __e__4_Poly_0, __e__4_Poly_1, __g17)
+    __g18 = __o1
+    __g19 = __o2
+    __g20 = __o3
+    __g21 = __o4
+    __e__4_Circle_0__b += __g18
+    __e__4_Rect_0__b += __g19
+    __e__4_Rect_1__b += __g20
+    __e__4_Poly_1__b += __g21
+    __g22 = __e__4_Poly_1__b
+    __e__4_Poly_1__b = 0.0
+    shapes_Poly_1__b[__it] = (shapes_Poly_1__b[__it] + __g22)
+    __g23 = __e__4_Rect_1__b
+    __e__4_Rect_1__b = 0.0
+    shapes_Rect_1__b[__it] = (shapes_Rect_1__b[__it] + __g23)
+    __g24 = __e__4_Rect_0__b
+    __e__4_Rect_0__b = 0.0
+    shapes_Rect_0__b[__it] = (shapes_Rect_0__b[__it] + __g24)
+    __g25 = __e__4_Circle_0__b
+    __e__4_Circle_0__b = 0.0
+    shapes_Circle_0__b[__it] = (shapes_Circle_0__b[__it] + __g25)
+    __j15 += 1
+  }
+  s__b = 0.0
+  shapes_Poly_1__b[3] = 0.0
+  __pd -= 1
+  shapes_Poly_1[3] = __sd[__pd]
+  shapes_Poly_1__b[2] = 0.0
+  __pd -= 1
+  shapes_Poly_1[2] = __sd[__pd]
+  shapes_Poly_1__b[1] = 0.0
+  __pd -= 1
+  shapes_Poly_1[1] = __sd[__pd]
+  shapes_Poly_1__b[0] = 0.0
+  __pd -= 1
+  shapes_Poly_1[0] = __sd[__pd]
+  __pi -= 1
+  shapes_Poly_0[3] = __si[__pi]
+  __pi -= 1
+  shapes_Poly_0[2] = __si[__pi]
+  __pi -= 1
+  shapes_Poly_0[1] = __si[__pi]
+  __pi -= 1
+  shapes_Poly_0[0] = __si[__pi]
+  shapes_Rect_1__b[3] = 0.0
+  __pd -= 1
+  shapes_Rect_1[3] = __sd[__pd]
+  shapes_Rect_1__b[2] = 0.0
+  __pd -= 1
+  shapes_Rect_1[2] = __sd[__pd]
+  let __g32 = shapes_Rect_1__b[1]
+  shapes_Rect_1__b[1] = 0.0
+  __pd -= 1
+  shapes_Rect_1[1] = __sd[__pd]
+  __e__1_Rect_1__b += __g32
+  shapes_Rect_1__b[0] = 0.0
+  __pd -= 1
+  shapes_Rect_1[0] = __sd[__pd]
+  shapes_Rect_0__b[3] = 0.0
+  __pd -= 1
+  shapes_Rect_0[3] = __sd[__pd]
+  shapes_Rect_0__b[2] = 0.0
+  __pd -= 1
+  shapes_Rect_0[2] = __sd[__pd]
+  let __g36 = shapes_Rect_0__b[1]
+  shapes_Rect_0__b[1] = 0.0
+  __pd -= 1
+  shapes_Rect_0[1] = __sd[__pd]
+  __e__1_Rect_0__b += __g36
+  shapes_Rect_0__b[0] = 0.0
+  __pd -= 1
+  shapes_Rect_0[0] = __sd[__pd]
+  let __g38 = shapes_Circle_0__b[3]
+  shapes_Circle_0__b[3] = 0.0
+  __pd -= 1
+  shapes_Circle_0[3] = __sd[__pd]
+  __e__3_Circle_0__b += __g38
+  shapes_Circle_0__b[2] = 0.0
+  __pd -= 1
+  shapes_Circle_0[2] = __sd[__pd]
+  shapes_Circle_0__b[1] = 0.0
+  __pd -= 1
+  shapes_Circle_0[1] = __sd[__pd]
+  let __g41 = shapes_Circle_0__b[0]
+  shapes_Circle_0__b[0] = 0.0
+  __pd -= 1
+  shapes_Circle_0[0] = __sd[__pd]
+  __e_Circle_0__b += __g41
+  __pi -= 1
+  shapes_tag[3] = __si[__pi]
+  __pi -= 1
+  shapes_tag[2] = __si[__pi]
+  __pi -= 1
+  shapes_tag[1] = __si[__pi]
+  __pi -= 1
+  shapes_tag[0] = __si[__pi]
+  let __g42 = __e__3_Circle_0__b
+  __e__3_Circle_0__b = 0.0
+  let __g43 = (__g42 * 2.0)
+  x__b += __g43
+  let __g44 = __e__1_Rect_1__b
+  __e__1_Rect_1__b = 0.0
+  x__b += __g44
+  let __g45 = __e__1_Rect_0__b
+  __e__1_Rect_0__b = 0.0
+  x__b += __g45
+  let __g46 = __e_Circle_0__b
+  __e_Circle_0__b = 0.0
+  x__b += __g46
+  (__ret, x__b)
+}
+
+///|
+/// Forward-mode derivative of `total` generated from `#autodiff.forward(t_total, Dual, Dual)`.
+pub fn t_total(x : Double, x__d : Double) -> (Double, Double) {
+  let __e_Rect_0 : Double = 0.0
+  let __e_Rect_1 : Double = 0.0
+  let __e_Poly_0 : Int = 0
+  let __e_Poly_1 : Double = 0.0
+  let __e__1_Circle_0 : Double = 0.0
+  let __e__1_Poly_0 : Int = 0
+  let __e__1_Poly_1 : Double = 0.0
+  let __e__2_Circle_0 : Double = 0.0
+  let __e__2_Rect_0 : Double = 0.0
+  let __e__2_Rect_1 : Double = 0.0
+  let __e__2_Poly_0 : Int = 0
+  let __e__2_Poly_1 : Double = 0.0
+  let __e__3_Rect_0 : Double = 0.0
+  let __e__3_Rect_1 : Double = 0.0
+  let __e__3_Poly_0 : Int = 0
+  let __e__3_Poly_1 : Double = 0.0
+  let mut s : Double = 0.0
+  let mut __it : Int = 0
+  let mut __e__4_tag : Int = 0
+  let mut __e__4_Circle_0 : Double = 0.0
+  let mut __e__4_Rect_0 : Double = 0.0
+  let mut __e__4_Rect_1 : Double = 0.0
+  let mut __e__4_Poly_0 : Int = 0
+  let mut __e__4_Poly_1 : Double = 0.0
+  let mut __call : Double = 0.0
+  let __e_Rect_0__d : Double = 0.0
+  let __e_Rect_1__d : Double = 0.0
+  let __e_Poly_1__d : Double = 0.0
+  let __e__1_Circle_0__d : Double = 0.0
+  let __e__1_Poly_1__d : Double = 0.0
+  let __e__2_Circle_0__d : Double = 0.0
+  let __e__2_Rect_0__d : Double = 0.0
+  let __e__2_Rect_1__d : Double = 0.0
+  let __e__2_Poly_1__d : Double = 0.0
+  let __e__3_Rect_0__d : Double = 0.0
+  let __e__3_Rect_1__d : Double = 0.0
+  let __e__3_Poly_1__d : Double = 0.0
+  let mut s__d : Double = 0.0
+  let mut __e__4_Circle_0__d : Double = 0.0
+  let mut __e__4_Rect_0__d : Double = 0.0
+  let mut __e__4_Rect_1__d : Double = 0.0
+  let mut __e__4_Poly_1__d : Double = 0.0
+  let mut __call__d : Double = 0.0
+  let mut __v4 : Double = 0.0
+  let mut __d5 : Double = 0.0
+  let __e_tag = 0
+  let __e_Circle_0__d = x__d
+  let __e_Circle_0 = x
+  let __e__1_tag = 1
+  let __e__1_Rect_0__d = x__d
+  let __e__1_Rect_0 = x
+  let __v1 = (x + 1.0)
+  let __e__1_Rect_1__d = x__d
+  let __e__1_Rect_1 = __v1
+  let __e__2_tag = 3
+  let __e__3_tag = 0
+  let __v2 = (2.0 * x)
+  let __d3 = (x__d * 2.0)
+  let __e__3_Circle_0__d = __d3
+  let __e__3_Circle_0 = __v2
+  let shapes_tag = Array::make(4, 0)
+  shapes_tag[0] = __e_tag
+  shapes_tag[1] = __e__1_tag
+  shapes_tag[2] = __e__2_tag
+  shapes_tag[3] = __e__3_tag
+  let shapes_Circle_0__d = Array::make(4, 0.0)
+  let shapes_Circle_0 = Array::make(4, 0.0)
+  shapes_Circle_0__d[0] = __e_Circle_0__d
+  shapes_Circle_0[0] = __e_Circle_0
+  shapes_Circle_0__d[1] = __e__1_Circle_0__d
+  shapes_Circle_0[1] = __e__1_Circle_0
+  shapes_Circle_0__d[2] = __e__2_Circle_0__d
+  shapes_Circle_0[2] = __e__2_Circle_0
+  shapes_Circle_0__d[3] = __e__3_Circle_0__d
+  shapes_Circle_0[3] = __e__3_Circle_0
+  let shapes_Rect_0__d = Array::make(4, 0.0)
+  let shapes_Rect_0 = Array::make(4, 0.0)
+  shapes_Rect_0__d[0] = __e_Rect_0__d
+  shapes_Rect_0[0] = __e_Rect_0
+  shapes_Rect_0__d[1] = __e__1_Rect_0__d
+  shapes_Rect_0[1] = __e__1_Rect_0
+  shapes_Rect_0__d[2] = __e__2_Rect_0__d
+  shapes_Rect_0[2] = __e__2_Rect_0
+  shapes_Rect_0__d[3] = __e__3_Rect_0__d
+  shapes_Rect_0[3] = __e__3_Rect_0
+  let shapes_Rect_1__d = Array::make(4, 0.0)
+  let shapes_Rect_1 = Array::make(4, 0.0)
+  shapes_Rect_1__d[0] = __e_Rect_1__d
+  shapes_Rect_1[0] = __e_Rect_1
+  shapes_Rect_1__d[1] = __e__1_Rect_1__d
+  shapes_Rect_1[1] = __e__1_Rect_1
+  shapes_Rect_1__d[2] = __e__2_Rect_1__d
+  shapes_Rect_1[2] = __e__2_Rect_1
+  shapes_Rect_1__d[3] = __e__3_Rect_1__d
+  shapes_Rect_1[3] = __e__3_Rect_1
+  let shapes_Poly_0 = Array::make(4, 0)
+  shapes_Poly_0[0] = __e_Poly_0
+  shapes_Poly_0[1] = __e__1_Poly_0
+  shapes_Poly_0[2] = __e__2_Poly_0
+  shapes_Poly_0[3] = __e__3_Poly_0
+  let shapes_Poly_1__d = Array::make(4, 0.0)
+  let shapes_Poly_1 = Array::make(4, 0.0)
+  shapes_Poly_1__d[0] = __e_Poly_1__d
+  shapes_Poly_1[0] = __e_Poly_1
+  shapes_Poly_1__d[1] = __e__1_Poly_1__d
+  shapes_Poly_1[1] = __e__1_Poly_1
+  shapes_Poly_1__d[2] = __e__2_Poly_1__d
+  shapes_Poly_1[2] = __e__2_Poly_1
+  shapes_Poly_1__d[3] = __e__3_Poly_1__d
+  shapes_Poly_1[3] = __e__3_Poly_1
+  s__d = 0.0
+  s = 0.0
+  let __hi = shapes_tag.length()
+  __it = 0
+  while (__it < __hi) {
+    __e__4_tag = shapes_tag[__it]
+    __e__4_Circle_0__d = shapes_Circle_0__d[__it]
+    __e__4_Circle_0 = shapes_Circle_0[__it]
+    __e__4_Rect_0__d = shapes_Rect_0__d[__it]
+    __e__4_Rect_0 = shapes_Rect_0[__it]
+    __e__4_Rect_1__d = shapes_Rect_1__d[__it]
+    __e__4_Rect_1 = shapes_Rect_1[__it]
+    __e__4_Poly_0 = shapes_Poly_0[__it]
+    __e__4_Poly_1__d = shapes_Poly_1__d[__it]
+    __e__4_Poly_1 = shapes_Poly_1[__it]
+    let (__o1, __o2) = __ad_fwd_area(__e__4_tag, __e__4_Circle_0, __e__4_Circle_0__d, __e__4_Rect_0, __e__4_Rect_0__d, __e__4_Rect_1, __e__4_Rect_1__d, __e__4_Poly_0, __e__4_Poly_1, __e__4_Poly_1__d)
+    __call = __o1
+    __call__d = __o2
+    __v4 = (s + __call)
+    __d5 = (s__d + __call__d)
+    s__d = __d5
+    s = __v4
+    __it += 1
+  }
+  let __e__5_tag = shapes_tag[1]
+  let __e__5_Circle_0__d = shapes_Circle_0__d[1]
+  let __e__5_Circle_0 = shapes_Circle_0[1]
+  let __e__5_Rect_0__d = shapes_Rect_0__d[1]
+  let __e__5_Rect_0 = shapes_Rect_0[1]
+  let __e__5_Rect_1__d = shapes_Rect_1__d[1]
+  let __e__5_Rect_1 = shapes_Rect_1[1]
+  let __e__5_Poly_0 = shapes_Poly_0[1]
+  let __e__5_Poly_1__d = shapes_Poly_1__d[1]
+  let __e__5_Poly_1 = shapes_Poly_1[1]
+  let (__call__1, __call__1__d) = __ad_fwd_area(__e__5_tag, __e__5_Circle_0, __e__5_Circle_0__d, __e__5_Rect_0, __e__5_Rect_0__d, __e__5_Rect_1, __e__5_Rect_1__d, __e__5_Poly_0, __e__5_Poly_1, __e__5_Poly_1__d)
+  let __v6 = (__call__1 * x)
+  let __d7 = ((__call__1__d * x) + (x__d * __call__1))
+  let __v8 = (s + __v6)
+  let __d9 = (s__d + __d7)
+  let __ret__d = __d9
+  let __ret = __v8
+  (__ret, __ret__d)
+}
+
+///|
+/// Reverse-mode derivative of `sum_areas` generated from `#autodiff.reverse(d_sum_areas, Active, Active)`.
+pub fn d_sum_areas(ss : Array[Shape], __seed : Double) -> (Double, Array[Shape]) {
+  let mut s : Double = 0.0
+  let mut i : Int = 0
+  let mut __mt : Double = 0.0
+  let mut __e_tag : Int = 0
+  let mut __e_Circle_0 : Double = 0.0
+  let mut __e_Rect_0 : Double = 0.0
+  let mut __e_Rect_1 : Double = 0.0
+  let mut __e_Poly_0 : Int = 0
+  let mut __e_Poly_1 : Double = 0.0
+  let mut __call : Double = 0.0
+  let mut r : Double = 0.0
+  let mut __ret__b : Double = 0.0
+  let mut s__b : Double = 0.0
+  let mut __mt__b : Double = 0.0
+  let mut __e_Circle_0__b : Double = 0.0
+  let mut __e_Rect_0__b : Double = 0.0
+  let mut __e_Rect_1__b : Double = 0.0
+  let mut __e_Poly_1__b : Double = 0.0
+  let mut __call__b : Double = 0.0
+  let mut r__b : Double = 0.0
+  let mut __n1 : Int = 0
+  let __sd : Array[Double] = []
+  let mut __pd : Int = 0
+  let __sb : Array[Bool] = []
+  let mut __pb : Int = 0
+  let __si : Array[Int] = []
+  let mut __pi : Int = 0
+  let mut __j4 : Int = 0
+  let mut __g5 : Double = 0.0
+  let mut __g6 : Double = 0.0
+  let mut __g7 : Double = 0.0
+  let mut __g8 : Double = 0.0
+  let mut __g9 : Double = 0.0
+  let mut __g10 : Double = 0.0
+  let mut __g11 : Double = 0.0
+  let mut __g12 : Double = 0.0
+  let mut __g13 : Double = 0.0
+  let mut __g14 : Double = 0.0
+  let mut __g15 : Double = 0.0
+  let mut __g16 : Double = 0.0
+  let mut __g17 : Double = 0.0
+  let mut __g18 : Double = 0.0
+  let ss_tag = Array::makei(ss.length(), fn(__e) { (match ss[__e] { Shape::Circle(_) => 0; Shape::Rect(_, _) => 1; Shape::Poly(n=_, side=_) => 2; Shape::Empty => 3 }) })
+  let ss_Circle_0 = Array::makei(ss.length(), fn(__e) { (match ss[__e] { Shape::Circle(__x0) => __x0; _ => 0.0 }) })
+  let ss_Circle_0__b = Array::make(ss_Circle_0.length(), 0.0)
+  let ss_Rect_0 = Array::makei(ss.length(), fn(__e) { (match ss[__e] { Shape::Rect(__x0, _) => __x0; _ => 0.0 }) })
+  let ss_Rect_0__b = Array::make(ss_Rect_0.length(), 0.0)
+  let ss_Rect_1 = Array::makei(ss.length(), fn(__e) { (match ss[__e] { Shape::Rect(_, __x0) => __x0; _ => 0.0 }) })
+  let ss_Rect_1__b = Array::make(ss_Rect_1.length(), 0.0)
+  let ss_Poly_0 = Array::makei(ss.length(), fn(__e) { (match ss[__e] { Shape::Poly(n=__x0, side=_) => __x0; _ => 0 }) })
+  let ss_Poly_1 = Array::makei(ss.length(), fn(__e) { (match ss[__e] { Shape::Poly(n=_, side=__x0) => __x0; _ => 0.0 }) })
+  let ss_Poly_1__b = Array::make(ss_Poly_1.length(), 0.0)
+  let __dy = __seed
+  s = 0.0
+  let __hi = ss_tag.length()
+  i = 0
+  __n1 = 0
+  while (i < __hi) {
+    __e_tag = ss_tag[i]
+    __e_Circle_0 = ss_Circle_0[i]
+    __e_Rect_0 = ss_Rect_0[i]
+    __e_Rect_1 = ss_Rect_1[i]
+    __e_Poly_0 = ss_Poly_0[i]
+    __e_Poly_1 = ss_Poly_1[i]
+    if (__e_tag == 0) {
+      r = __e_Circle_0
+      __sd.push(__mt)
+      __mt = @math.sin(r)
+      __sb.push(true)
+    } else {
+      __sd.push(__call)
+      __call = __ad_flat_area(__e_tag, __e_Circle_0, __e_Rect_0, __e_Rect_1, __e_Poly_0, __e_Poly_1)
+      __sd.push(__mt)
+      __mt = __call
+      __sb.push(false)
+    }
+    __sd.push(s)
+    s += __mt
+    i += 1
+    __n1 += 1
+  }
+  __si.push(__n1)
+  let __ret = s
+  __ret__b = __dy
+  __pd = __sd.length()
+  __pb = __sb.length()
+  __pi = __si.length()
+  let __g2 = __ret__b
+  __ret__b = 0.0
+  s__b += __g2
+  __pi -= 1
+  let __n3 = __si[__pi]
+  __j4 = 0
+  while (__j4 < __n3) {
+    i -= 1
+    __g5 = s__b
+    s__b = 0.0
+    __pd -= 1
+    s = __sd[__pd]
+    s__b += __g5
+    __mt__b += __g5
+    __e_tag = ss_tag[i]
+    __e_Circle_0 = ss_Circle_0[i]
+    __e_Rect_0 = ss_Rect_0[i]
+    __e_Rect_1 = ss_Rect_1[i]
+    __e_Poly_0 = ss_Poly_0[i]
+    __e_Poly_1 = ss_Poly_1[i]
+    __pb -= 1
+    if __sb[__pb] {
+      r = __e_Circle_0
+      __g6 = __mt__b
+      __mt__b = 0.0
+      __pd -= 1
+      __mt = __sd[__pd]
+      __g7 = (__g6 * @math.cos(r))
+      r__b += __g7
+      __g8 = r__b
+      r__b = 0.0
+      __e_Circle_0__b += __g8
+    } else {
+      __g9 = __mt__b
+      __mt__b = 0.0
+      __pd -= 1
+      __mt = __sd[__pd]
+      __call__b += __g9
+      __pd -= 1
+      __call = __sd[__pd]
+      __g10 = __call__b
+      __call__b = 0.0
+      let (__o1, __o2, __o3, __o4) = __ad_rev_area(__e_tag, __e_Circle_0, __e_Rect_0, __e_Rect_1, __e_Poly_0, __e_Poly_1, __g10)
+      __g11 = __o1
+      __g12 = __o2
+      __g13 = __o3
+      __g14 = __o4
+      __e_Circle_0__b += __g11
+      __e_Rect_0__b += __g12
+      __e_Rect_1__b += __g13
+      __e_Poly_1__b += __g14
+    }
+    __g15 = __e_Poly_1__b
+    __e_Poly_1__b = 0.0
+    ss_Poly_1__b[i] = (ss_Poly_1__b[i] + __g15)
+    __g16 = __e_Rect_1__b
+    __e_Rect_1__b = 0.0
+    ss_Rect_1__b[i] = (ss_Rect_1__b[i] + __g16)
+    __g17 = __e_Rect_0__b
+    __e_Rect_0__b = 0.0
+    ss_Rect_0__b[i] = (ss_Rect_0__b[i] + __g17)
+    __g18 = __e_Circle_0__b
+    __e_Circle_0__b = 0.0
+    ss_Circle_0__b[i] = (ss_Circle_0__b[i] + __g18)
+    __j4 += 1
+  }
+  s__b = 0.0
+  let __gr1 = Array::makei(ss.length(), fn(__e) { (if ss_tag[__e] == 0 { Shape::Circle(ss_Circle_0__b[__e]) } else if ss_tag[__e] == 1 { Shape::Rect(ss_Rect_0__b[__e], ss_Rect_1__b[__e]) } else if ss_tag[__e] == 2 { Shape::Poly(n=ss_Poly_0[__e], side=ss_Poly_1__b[__e]) } else { Shape::Empty }) })
+  (__ret, __gr1)
+}
+
+///|
 fn __ad_rev_area(s_tag : Int, s_Circle_0 : Double, s_Rect_0 : Double, s_Rect_1 : Double, s_Poly_0 : Int, s_Poly_1 : Double, __seed : Double) -> (Double, Double, Double, Double) {
   let mut __mt : Double = 0.0
   let mut n : Int = 0

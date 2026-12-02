@@ -117,6 +117,9 @@ priv struct Lowerer {
   closures : Map[String, Closure] // local functions (unique name -> closure)
   inlining : Array[String]
   hinting : Set[String]
+  /// leaves of struct copies of array-of-struct elements (`let p = ps[i]`):
+  /// writes to them would not reach the array
+  snaps : Set[String]
 }
 
 ///|
@@ -239,6 +242,7 @@ fn Lowerer::make_sval(
   base : String,
   n : String,
   param : Bool,
+  soa? : Bool = false,
 ) -> SVal raise ParseError {
   let sd = self.struct_def(n)
   let fs = []
@@ -248,27 +252,127 @@ fn Lowerer::make_sval(
     }
     let name = base + "_" + f.0
     match f.1 {
-      TStruct(m) => fs.push((f.0, self.make_sval(name, m, param)))
-      TDouble | TInt | TBool =>
+      TStruct(m) => fs.push((f.0, self.make_sval(name, m, param, soa~)))
+      TDouble | TInt | TBool | TArray(_) | TFixedArray(_) => {
+        if f.1.is_array() && !(is_diff_array(f.1) || elem_type(f.1) is (TInt | TBool)) {
+          raise self.err(
+            "field `\{f.0} : \{f.1.to_moonbit()}` of `\{n}` is not supported (array fields must hold Double, Int or Bool)",
+          )
+        }
+        // in an array of structs, every field is an array
+        let t = if soa { TArray(f.1) } else { f.1 }
         fs.push(
           (
             f.0,
             SLeaf(
               if param {
-                self.fresh_handle(name, f.1)
+                self.fresh_handle(name, t)
               } else {
-                self.fresh(name, f.1)
+                self.fresh(name, t)
               },
             ),
           ),
         )
+      }
       t =>
         raise self.err(
-          "field `\{f.0} : \{t.to_moonbit()}` of `\{n}` is not supported (struct fields must be Double, Int, Bool or structs)",
+          "field `\{f.0} : \{t.to_moonbit()}` of `\{n}` is not supported (struct fields must be Double, Int, Bool, arrays or structs)",
         )
     }
   }
   SNode(n, fs)
+}
+
+///|
+/// The element struct of an array of structs.
+fn Lowerer::soa_of(self : Lowerer, t : Ty?) -> String? {
+  match t {
+    Some(TArray(TStruct(n))) | Some(TFixedArray(TStruct(n))) if self.structs.contains(n) =>
+      Some(n)
+    _ => None
+  }
+}
+
+///|
+/// A new array-of-structs variable: one array per field.
+fn Lowerer::new_soa(
+  self : Lowerer,
+  base : String,
+  n : String,
+) -> String raise ParseError {
+  let h = self.fresh_handle(base, TArray(TStruct(n)))
+  self.svals.set(h, self.make_sval(h, n, false, soa=true))
+  h
+}
+
+///|
+/// The array-of-structs variable `e` denotes, with its element struct.
+fn Lowerer::soa_var(self : Lowerer, e : Expr) -> (String, String)? {
+  match e {
+    Var(x) =>
+      match self.scoped(x) {
+        Some(u) =>
+          match self.soa_of(self.types.get(u)) {
+            Some(n) => Some((u, n))
+            None => None
+          }
+        None => None
+      }
+    _ => None
+  }
+}
+
+///|
+/// `ps[i].a.b` on an array of structs: the field's array and the index.
+fn Lowerer::soa_leaf(
+  self : Lowerer,
+  e : Expr,
+  out : Array[IStmt],
+) -> (String, IExpr)? raise ParseError {
+  let path = []
+  let mut cur = e
+  while cur is Field(r, f) {
+    path.insert(0, f)
+    cur = r
+  }
+  guard path.length() > 0 && cur is Index(base, idx) else { return None }
+  guard self.soa_var(base) is Some((u, n)) else { return None }
+  let mut sv = self.svals.get(u).unwrap()
+  for f in path {
+    match sv.child(f) {
+      Some(c) => sv = c
+      None => raise self.err("`\{n}` has no field `\{f}`")
+    }
+  }
+  match sv {
+    SLeaf(arr) => Some((arr, self.lower_expr(idx, TInt, out)))
+    SNode(_, _) => None
+  }
+}
+
+///|
+/// A copy of element `i` of an array of structs.
+fn Lowerer::soa_elem(
+  self : Lowerer,
+  u : String,
+  n : String,
+  i : IExpr,
+  out : Array[IStmt],
+) -> SRes raise ParseError {
+  let tmp = self.new_struct("__e", n)
+  let tsv = self.svals.get(tmp).unwrap()
+  let srcs = self.svals.get(u).unwrap().leaves()
+  for k, l in tsv.leaves() {
+    out.push(IAssign(l.1, IIndex(srcs[k].1, i)))
+    self.snaps.insert(l.1)
+  }
+  { n, sv: tsv, owner: Some(tmp) }
+}
+
+///|
+/// The first field array of an array of structs (for its length).
+fn Lowerer::soa_len(self : Lowerer, u : String) -> IExpr {
+  IIntr("length", [IVar(self.svals.get(u).unwrap().leaves()[0].1)])
 }
 
 ///|
@@ -528,6 +632,11 @@ fn Lowerer::array_var(self : Lowerer, e : Expr) -> String raise ParseError {
   match e {
     Var(x) => {
       let u = self.lookup(x)
+      if self.soa_of(self.types.get(u)) is Some(_) {
+        raise self.err(
+          "`\{x}` is an array of structs; only indexing, `.length()`, `for .. in` and passing it to functions are supported",
+        )
+      }
       if self.types.get(u) is Some(t) && t.is_array() {
         u
       } else {
@@ -557,6 +666,10 @@ fn Lowerer::lower_struct(
         (Some(TStruct(n)), Some(sv)) => { n, sv, owner: None }
         _ => raise self.err("`\{x}` is not a struct")
       }
+    }
+    Index(a, i) if self.soa_var(a) is Some((u, n)) => {
+      let ii = self.atomize(self.lower_expr(i, TInt, out), TInt, out)
+      self.soa_elem(u, n, ii, out)
     }
     Match(scrut, arms) => {
       let n = match self.hint(e) {
@@ -619,6 +732,8 @@ fn Lowerer::lower_struct(
           None => None
         }
         match (given, target) {
+          (Some(v), SLeaf(t)) if fd.1.is_array() =>
+            out.push(IAssign(t, self.aref(v, out)))
           (Some(v), SLeaf(t)) => out.push(IAssign(t, self.lower_expr(v, fd.1, out)))
           (Some(v), SNode(m, _)) => {
             let r = self.lower_struct(v, Some(m), out)
@@ -786,6 +901,17 @@ fn Lowerer::zero_elem(self : Lowerer, elem : Ty) -> IExpr {
 fn Lowerer::aref(self : Lowerer, e : Expr, out : Array[IStmt]) -> IExpr raise ParseError {
   match e {
     Var(_) => IVar(self.array_var(e))
+    Field(r, f) =>
+      match self.soa_leaf(e, out) {
+        Some((arr, i)) => IIndex(arr, i)
+        None => {
+          let pr = self.lower_struct(r, None, out)
+          match pr.sv.child(f) {
+            Some(SLeaf(v)) if self.types.get(v) is Some(t) && t.is_array() => IVar(v)
+            _ => raise self.err("field `\{f}` of `\{pr.n}` is not an array")
+          }
+        }
+      }
     Index(a, i) => {
       let av = self.avar(a, out)
       if !elem_type(self.types.get(av).unwrap()).is_array() {
@@ -1204,7 +1330,10 @@ fn Lowerer::lower_method(
     ("to_double", []) => IIntr("to_double", [self.lower_expr(recv, TInt, out)])
     ("to_int", []) => IIntr("to_int", [self.lower_expr(recv, TDouble, out)])
     ("length", []) =>
-      IIntr("length", [IVar(self.avar(recv, out))])
+      match self.soa_var(recv) {
+        Some((u, _)) => self.soa_len(u)
+        None => IIntr("length", [IVar(self.avar(recv, out))])
+      }
     ("fold", [Labeled("init", init), f]) | ("fold", [init, f]) => {
       let a = self.avar(recv, out)
       let elem = elem_type(self.types.get(a).unwrap())
@@ -1304,6 +1433,7 @@ fn Lowerer::lower_expr(
       }
       IIndex(u, self.lower_expr(idx, TInt, out))
     }
+    Field(_, _) if self.soa_leaf(e, out) is Some((arr, i)) => IIndex(arr, i)
     Field(r, f) => {
       let pr = self.lower_struct(r, None, out)
       match pr.sv.child(f) {
@@ -1506,12 +1636,20 @@ fn Lowerer::lower_call_args(
         if sig.writes.contains(i) {
           let leaves = r.sv.leaves()
           for k, info in struct_leaves(self.structs, n) {
-            if info.2 {
+            if info.2 && !info.1.is_array() {
               extra.push(if r.owner is None { Some(leaves[k].1) } else { None })
             }
           }
         }
       }
+      TArray(TStruct(n)) | TFixedArray(TStruct(n)) if self.structs.contains(n) =>
+        match self.soa_var(a) {
+          Some((u, m)) if m == n =>
+            for l in self.svals.get(u).unwrap().leaves() {
+              iargs.push(IVar(l.1))
+            }
+          _ => raise self.err("expected a variable of type `\{pty.to_moonbit()}`")
+        }
       _ if pty.is_array() => iargs.push(IVar(self.avar(a, out)))
       _ => iargs.push(self.lower_expr(a, pty, out))
     }
@@ -1840,6 +1978,13 @@ fn Lowerer::lower_stmt(
     s => s
   }
   match s {
+    Let(name, _, ann, value) if self.soa_of(
+        match ann {
+          Some(t) => Some(t)
+          None => self.hint(value)
+        },
+      )
+      is Some(n) => self.lower_soa_let(name, n, value, out)
     Let(name, _, _, Lambda(ps, ret, body, self_name)) => {
       if name.contains("__") {
         raise self.err("identifiers containing `__` are reserved (`\{name}`)")
@@ -2114,6 +2259,17 @@ fn Lowerer::lower_stmt(
       let iv = self.lower_expr(desugar_op(op, Var(name), value), ty, out)
       out.push(IAssign(u, iv))
     }
+    IndexAssign(base, idx, op, value) if self.soa_var(base) is Some((u, n)) => {
+      if op != "=" {
+        raise self.err("`\{op}` is not supported on structs")
+      }
+      let ii = self.atomize(self.lower_expr(idx, TInt, out), TInt, out)
+      let r = self.lower_struct(value, Some(n), out)
+      let dst = self.svals.get(u).unwrap().leaves()
+      for k, l in r.sv.leaves() {
+        out.push(IStore(dst[k].1, ii, IVar(l.1)))
+      }
+    }
     IndexAssign(base, idx, op, value) => {
       let u = match base {
         Var(name) => self.lookup_mut(name)
@@ -2141,6 +2297,20 @@ fn Lowerer::lower_stmt(
       self.scopes.pop() |> ignore
       out.push(IStore(u, ii, iv))
     }
+    FieldAssign(lhs, op, value) if self.soa_leaf(lhs, out) is Some((arr, i)) => {
+      let elem = elem_type(self.types.get(arr).unwrap())
+      let i = self.atomize(i, TInt, out)
+      if elem.is_array() {
+        if op != "=" {
+          raise self.err("`\{op}` is not supported on arrays")
+        }
+        out.push(IStore(arr, i, IVar(self.avar(value, out))))
+      } else {
+        // `ps[i].x op= v`: the element is read through the same index
+        let iv = self.lower_expr(desugar_op(op, lhs, value), elem, out)
+        out.push(IStore(arr, i, iv))
+      }
+    }
     FieldAssign(Field(base, f) as lhs, op, value) => {
       let pr = self.lower_struct(base, None, out)
       if pr.owner is Some(_) {
@@ -2153,6 +2323,11 @@ fn Lowerer::lower_stmt(
       }
       if !fd.2 {
         raise self.err("field `\{f}` of `\{pr.n}` is not `mut`")
+      }
+      if pr.sv.child(f).unwrap().leaves().iter().any(fn(l) { self.snaps.contains(l.1) }) {
+        raise self.err(
+          "this struct is a copy of an array element; write the field through the array (`xs[i].\{f} = ..`)",
+        )
       }
       match (pr.sv.child(f).unwrap(), fd.1) {
         (SLeaf(v), ty) =>
@@ -2227,6 +2402,27 @@ fn Lowerer::lower_stmt(
         body,
         fn(_) {  },
         fn(b) raise ParseError { if upd is Some(us) { self.lower_stmt(us, b) } },
+        out,
+      )
+      self.scopes.pop() |> ignore
+    }
+    ForEach(idx, x, arr, body) if self.soa_var(arr) is Some((u, n)) => {
+      let hi_var = self.fresh("__hi", TInt)
+      out.push(IAssign(hi_var, self.soa_len(u)))
+      self.scopes.push(Map([]))
+      let i = match idx {
+        Some(n) => self.bind(n, TInt)
+        None => self.fresh("__it", TInt)
+      }
+      out.push(IAssign(i, INum("0")))
+      self.lower_loop(
+        fn(_) { IBin("<", IVar(i), IVar(hi_var)) },
+        body,
+        fn(b) raise ParseError {
+          let r = self.soa_elem(u, n, IVar(i), b)
+          self.bind_as(x, r.owner.unwrap())
+        },
+        fn(b) { b.push(IAssign(i, IBin("+", IVar(i), INum("1")))) },
         out,
       )
       self.scopes.pop() |> ignore
@@ -2381,8 +2577,14 @@ fn sig_of_decl(d : FnDecl, flat : String, writes : Array[Int]) -> Sig {
 ///|
 /// Whether a function passes structs across its boundary.
 fn uses_structs(d : FnDecl) -> Bool {
-  d.params.iter().any(fn(p) { p.1 is TStruct(_) }) ||
-  ret_components(d.ret).iter().any(fn(t) { t is TStruct(_) })
+  d.params.iter().any(fn(p) { is_struct_like(p.1) }) ||
+  ret_components(d.ret).iter().any(fn(t) { is_struct_like(t) })
+}
+
+///|
+/// A struct or an array of structs (passed field by field).
+fn is_struct_like(t : Ty) -> Bool {
+  t is (TStruct(_) | TArray(TStruct(_)) | TFixedArray(TStruct(_)))
 }
 
 ///|
@@ -2712,8 +2914,8 @@ priv struct Iface {
 
 ///|
 fn Iface::wrapped(self : Iface) -> Bool {
-  self.params.iter().any(fn(p) { p.1 is TStruct(_) }) ||
-  self.rets.iter().any(fn(r) { r.0 is TStruct(_) })
+  self.params.iter().any(fn(p) { is_struct_like(p.1) }) ||
+  self.rets.iter().any(fn(r) { is_struct_like(r.0) })
 }
 
 ///|
@@ -2756,6 +2958,7 @@ fn lower_fn(
     closures: Map([]),
     inlining: [],
     hinting: Set([]),
+    snaps: Set([]),
   }
   for p in d.params {
     used.insert(p.0)
@@ -2798,6 +3001,19 @@ fn lower_fn(
           l.svals.set(pn, psv)
         }
       }
+      TArray(TStruct(n)) | TFixedArray(TStruct(n)) if structs.contains(n) => {
+        // an array of structs: one array per field (written in place)
+        types.set(pn, TArray(TStruct(n)))
+        top.set(pn, pn)
+        let psv = l.make_sval(pn, n, true, soa=true)
+        let leaves = psv.leaves()
+        for x in leaves {
+          params.push((x.1, types.get(x.1).unwrap()))
+          param_leaves.insert(x.1)
+        }
+        iparams.push((pn, pty, leaves))
+        l.svals.set(pn, psv)
+      }
       _ => {
         types.set(pn, pty)
         top.set(pn, pn)
@@ -2822,7 +3038,14 @@ fn lower_fn(
     let base = if comps.length() == 1 { "__ret" } else { "__ret\{i + 1}" }
     match t {
       TDouble | TInt | TBool => targets.push(l.fresh(base, t))
-      TStruct(n) => targets.push(l.new_struct(base, n))
+      TStruct(n) => {
+        if struct_leaves(structs, n).iter().any(fn(x) { x.1.is_array() }) {
+          raise l.err(
+            "struct results with array fields are not supported (pass the struct as a parameter and write its arrays instead)",
+          )
+        }
+        targets.push(l.new_struct(base, n))
+      }
       t =>
         raise l.err(
           "return type `\{t.to_moonbit()}` is not supported (use Double, Int, Bool, a struct, a tuple of those, or Unit)",
@@ -2858,7 +3081,7 @@ fn lower_fn(
     guard d.params[j].1 is TStruct(n) else { continue }
     let leaves = l.svals.get(d.params[j].0).unwrap().leaves()
     for k, info in struct_leaves(structs, n) {
-      if info.2 {
+      if info.2 && !info.1.is_array() {
         let io = l.fresh("__io", info.1)
         stmts.push(IAssign(io, IVar(leaves[k].1)))
         inout.push((j, info.0, rets.length()))
@@ -3457,4 +3680,74 @@ fn Lowerer::lower_match(
       out.push(IIf(conj_simple([IUn("!", IVar(m)), cond]), then_, []))
     }
   }
+}
+
+///|
+/// `let ps = <array of structs>`.
+fn Lowerer::lower_soa_let(
+  self : Lowerer,
+  name : String,
+  n : String,
+  value : Expr,
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  if self.soa_var(value) is Some((u, m)) && m == n {
+    // another name for the same array
+    self.bind_as(name, u)
+    return
+  }
+  let h = self.new_soa(name, n)
+  let dst = self.svals.get(h).unwrap().leaves()
+  let elem_of = fn(l : (String, String)) { elem_type(self.types.get(l.1).unwrap()) }
+  match value {
+    Method(src, "copy", []) =>
+      match self.soa_var(src) {
+        Some((u, m)) if m == n =>
+          for k, l in self.svals.get(u).unwrap().leaves() {
+            out.push(ICopy(dst[k].1, l.1))
+          }
+        _ => raise self.err("expected an array of `\{n}`")
+      }
+    ArrayLit(es) => {
+      let vals = es.map(fn(e) raise ParseError {
+        self.lower_struct(e, Some(n), out).sv.leaves()
+      })
+      for k, l in dst {
+        out.push(IAlloc(l.1, INum(es.length().to_string()), self.zero_elem(elem_of(l))))
+        for j, v in vals {
+          out.push(IStore(l.1, INum(j.to_string()), IVar(v[k].1)))
+        }
+      }
+    }
+    Call("Array::make" | "FixedArray::make", [len, init]) => {
+      let len = self.atomize(self.lower_expr(len, TInt, out), TInt, out)
+      let r = self.lower_struct(init, Some(n), out).sv.leaves()
+      for k, l in dst {
+        out.push(IAlloc(l.1, len, IVar(r[k].1)))
+      }
+    }
+    Call("Array::makei" | "FixedArray::makei", [len, f]) => {
+      let len = self.atomize(self.lower_expr(len, TInt, out), TInt, out)
+      let c = self.closure_arg("makei", f)
+      for l in dst {
+        out.push(IAlloc(l.1, len, self.zero_elem(elem_of(l))))
+      }
+      self.index_loop(
+        len,
+        fn(i, b) raise ParseError {
+          let t = self.new_struct("__m", n)
+          self.inline_call(c, [AIr(i, TInt)], [t], b)
+          for k, l in self.svals.get(t).unwrap().leaves() {
+            b.push(IStore(dst[k].1, i, IVar(l.1)))
+          }
+        },
+        out,
+      )
+    }
+    _ =>
+      raise self.err(
+        "unsupported array-of-structs value (use a literal, `Array::make`, `Array::makei`, `.copy()` or a variable)",
+      )
+  }
+  self.bind_as(name, h)
 }

@@ -80,3 +80,27 @@ pub fn mix(x : Double, y : Double) -> Double {
 fn k_of(x : Double) -> Int {
   (x.abs() * 2.0).to_int()
 }
+
+// arrays of enums
+#autodiff.reverse(d_total, Active, Active)
+#autodiff.forward(t_total, Dual, Dual)
+pub fn total(x : Double) -> Double {
+  let shapes = [Circle(x), Rect(x, x + 1.0), Empty, Circle(2.0 * x)]
+  let mut s = 0.0
+  for sh in shapes {
+    s += area(sh)
+  }
+  s + area(shapes[1]) * x
+}
+
+#autodiff.reverse(d_sum_areas, Active, Active)
+pub fn sum_areas(ss : Array[Shape]) -> Double {
+  let mut s = 0.0
+  for i in 0..<ss.length() {
+    s += match ss[i] {
+      Circle(r) => @math.sin(r)
+      other => area(other)
+    }
+  }
+  s
+}

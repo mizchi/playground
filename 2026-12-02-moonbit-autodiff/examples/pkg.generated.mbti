@@ -2,6 +2,8 @@
 package "mizchi/adgen_examples"
 
 // Values
+pub fn advance(Array[Particle], Double) -> Double
+
 pub fn axpy_sq(Double, Array[Double], Array[Double]) -> Unit
 
 pub fn build(Array[Double]) -> Double
@@ -10,11 +12,15 @@ pub fn conv(Double) -> Double
 
 pub fn d2k(Double, Double) -> Double
 
+pub fn d_advance(Array[Particle], Array[Particle], Double, Double) -> Double
+
 pub fn d_axpy_sq(Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Double
 
 pub fn d_build(Array[Double], Array[Double], Double) -> Double
 
 pub fn d_conv(Double, Double) -> (Double, Double)
+
+pub fn d_dense(Dense, Array[Double], Array[Double], Double) -> (Double, Dense)
 
 pub fn d_e1(FixedArray[Double], FixedArray[Double], Double) -> Double
 
@@ -46,6 +52,8 @@ pub fn d_my_sqrt(Double, Double) -> Double
 
 pub fn d_odd(Double, Int32, Double) -> (Double, Double)
 
+pub fn d_pair_energy(Array[Particle], Array[Particle], Double, Double) -> (Double, Double)
+
 pub fn d_piecewise(Double, Double) -> (Double, Double)
 
 pub fn d_polar(Double, Double, Vec2) -> (Vec2, Double, Double)
@@ -68,6 +76,8 @@ pub fn d_simulate(Body, Body, Double, Double) -> (Double, Double)
 
 pub fn d_smooth(Array[Double], Array[Double], Double) -> Double
 
+pub fn d_soa_mixed(Array[Double], Array[Double], Double) -> Double
+
 pub fn d_soft_clip(Double, Double) -> (Double, Double)
 
 pub fn d_softmax_dot(Array[Double], Array[Double], Array[Double], Array[Double], Double) -> Double
@@ -76,7 +86,15 @@ pub fn d_sq(Double, Double) -> (Double, Double)
 
 pub fn d_step(Body, Body, Double) -> Double
 
+pub fn d_sum_areas(Array[Shape], Double) -> (Double, Array[Shape])
+
 pub fn d_tn(Gv, Double) -> (Double, Gv)
+
+pub fn d_total(Double, Double) -> (Double, Double)
+
+pub fn d_wave(Array[Particle], Double) -> (Double, Array[Particle])
+
+pub fn dense(Dense, Array[Double]) -> Double
 
 pub fn dk(Double, Double) -> Double
 
@@ -136,6 +154,8 @@ pub fn my_sqrt(Double) -> Double
 
 pub fn odd_part(Double, Int32) -> Double
 
+pub fn pair_energy(Array[Particle], Double) -> Double
+
 pub fn piecewise(Double) -> Double
 
 pub fn polar(Double, Double) -> Vec2
@@ -162,6 +182,8 @@ pub fn simulate(Body, Double) -> Double
 
 pub fn smooth(Array[Double]) -> Double
 
+pub fn soa_mixed(Array[Double]) -> Double
+
 pub fn soft_clip(Double) -> Double
 
 pub fn softmax_dot(Array[Double], Array[Double]) -> Double
@@ -170,11 +192,17 @@ pub fn[T : Mul] sq(T) -> T
 
 pub fn step(Body, Double) -> Unit
 
+pub fn sum_areas(Array[Shape]) -> Double
+
+pub fn t_advance(Array[Particle], Array[Particle], Double) -> (Double, Double)
+
 pub fn t_axpy_sq(Double, Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
 
 pub fn t_build(Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_conv(Double, Double) -> (Double, Double)
+
+pub fn t_dense(Dense, Dense, Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_e1(FixedArray[Double], FixedArray[Double]) -> (Double, Double)
 
@@ -202,6 +230,8 @@ pub fn t_my_sqrt(Double, Double) -> Double
 
 pub fn t_odd(Double, Double, Int32) -> (Double, Double)
 
+pub fn t_pair_energy(Array[Particle], Array[Particle], Double, Double) -> (Double, Double)
+
 pub fn t_piecewise(Double, Double) -> (Double, Double)
 
 pub fn t_polar(Double, Double, Double, Double) -> (Vec2, Vec2)
@@ -220,6 +250,8 @@ pub fn t_shrink(Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_simulate(Body, Body, Double, Double) -> (Double, Double)
 
+pub fn t_soa_mixed(Array[Double], Array[Double]) -> (Double, Double)
+
 pub fn t_soft_clip(Double, Double) -> (Double, Double)
 
 pub fn t_softmax_dot(Array[Double], Array[Double], Array[Double]) -> (Double, Double)
@@ -228,7 +260,13 @@ pub fn t_sq(Double, Double) -> (Double, Double)
 
 pub fn t_step(Body, Body, Double, Double) -> Unit
 
+pub fn t_total(Double, Double) -> (Double, Double)
+
+pub fn total(Double) -> Double
+
 pub fn[T : HasNorm] twice_norm(T) -> Double
+
+pub fn wave(Array[Particle]) -> Double
 
 // Errors
 
@@ -237,6 +275,11 @@ pub(all) struct Body {
   mut pos : Vec2
   mut vel : Vec2
   mut mass : Double
+}
+
+pub(all) struct Dense {
+  w : Array[Double]
+  b : Double
 }
 
 pub(all) struct Gv {
@@ -249,6 +292,12 @@ pub(all) struct Params {
   mut a : Double
   mut b : Double
   n : Int32
+}
+
+pub(all) struct Particle {
+  mut x : Double
+  mut y : Double
+  id : Int32
 }
 
 pub(all) struct Piece {

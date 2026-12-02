@@ -97,6 +97,7 @@ pub(all) enum IExpr {
   IPath(IExpr, Array[Acc], Ty)
   IStruct(String, Array[(String, IExpr)])
   IEnum(String, IExpr, Array[(String, Array[(String?, IExpr)])])
+  IMakei(String, IExpr, IExpr)
 }
 
 #derive(@debug.Debug)

@@ -93,7 +93,7 @@ fn Rev::active(self : Rev, e : IExpr) -> Bool {
     IBin(_, a, b) => self.active(a) || self.active(b)
     IUn(_, a) => self.active(a)
     IIntr("to_double" | "length" | "to_int", _) => false
-    IPath(_, _, _) | IStruct(_, _) | IEnum(_, _, _) => false
+    IPath(_, _, _) | IStruct(_, _) | IEnum(_, _, _) | IMakei(_, _, _) => false
     IIntr(_, args) => args.iter().any(fn(a) { self.active(a) })
     ICond(_, a, b) => self.active(a) || self.active(b)
     INum(_) | IBool(_) => false
@@ -110,6 +110,7 @@ fn Rev::val(self : Rev, e : IExpr) -> IExpr {
     | IIndex(_, _)
     | IPath(_, _, _)
     | IStruct(_, _)
+    | IMakei(_, _, _)
     | IEnum(_, _, _) => e
     _ if self.ty(e) != TDouble => e
     _ => {
@@ -163,7 +164,7 @@ fn Rev::bp(self : Rev, e : IExpr, g : IExpr) -> Unit {
       let a = self.adj.get(arr).unwrap()
       b.emit(IStore(a, i, add(IIndex(a, i), g)))
     }
-    IPath(_, _, _) | IStruct(_, _) | IEnum(_, _, _) => ()
+    IPath(_, _, _) | IStruct(_, _) | IEnum(_, _, _) | IMakei(_, _, _) => ()
     IUn(_, x) => self.bp(x, self.seed(neg(g)))
     IBin(op, x, y) =>
       match op {
