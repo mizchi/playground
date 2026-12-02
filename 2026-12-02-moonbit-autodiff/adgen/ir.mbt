@@ -133,6 +133,26 @@ fn intr_call(name : String, args : Array[String]) -> String {
     "to_int" => "\{args[0]}.to_int()"
     "to_double" => "\{args[0]}.to_double()"
     "length" => "\{args[0]}.length()"
+    // `[a, depth]`: same shape as the (nested) array `a`
+    "zeros_like" | "deep_copy" => {
+      fn go(x : String, d : Int, k : Int) -> String {
+        if d <= 1 {
+          if name == "zeros_like" {
+            "Array::make(\{x}.length(), 0.0)"
+          } else {
+            "\{x}.copy()"
+          }
+        } else {
+          "\{x}.map(fn(r\{k}) { \{go("r\{k}", d - 1, k + 1)} })"
+        }
+      }
+
+      let mut d = 0
+      for c in args[1] {
+        d = d * 10 + (c.to_int() - '0'.to_int())
+      }
+      go(args[0], d, 1)
+    }
     _ => "@math.\{name}(\{args.join(", ")})"
   }
 }
@@ -200,6 +220,7 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
     IUn("!", _) => TBool
     IUn(_, a) => ity(types, a)
     IIntr("length" | "to_int", _) => TInt
+    IIntr("zeros_like" | "deep_copy", [a, ..]) => ity(types, a)
     IIntr(_, _) => TDouble
     IIndex(a, _) =>
       match types.get(a) {
@@ -213,13 +234,33 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
 }
 
 ///|
-fn is_double_array(t : Ty) -> Bool {
-  t is (TArray(TDouble) | TFixedArray(TDouble))
+fn has_deriv(t : Ty) -> Bool {
+  t == TDouble || is_diff_array(t)
 }
 
 ///|
-fn has_deriv(t : Ty) -> Bool {
-  t == TDouble || is_double_array(t)
+/// An array of Doubles or a (nested) array of such arrays: `Array[Array[Double]]`.
+fn is_diff_array(t : Ty) -> Bool {
+  match t {
+    TArray(TDouble) | TFixedArray(TDouble) => true
+    TArray(e) => is_diff_array(e)
+    _ => false
+  }
+}
+
+///|
+/// An array whose elements are arrays (rows are references).
+fn is_nested_array(t : Ty) -> Bool {
+  t is (TArray(TArray(_) | TFixedArray(_)) | TFixedArray(TArray(_) | TFixedArray(_)))
+}
+
+///|
+/// Nesting depth of an array type (`Array[Double]` is 1).
+fn array_depth(t : Ty) -> Int {
+  match t {
+    TArray(e) | TFixedArray(e) => 1 + array_depth(e)
+    _ => 0
+  }
 }
 
 ///|
@@ -398,4 +439,10 @@ fn saved_vars(lf : LFn) -> (Set[String], Map[String, Int32]) {
     }
   }
   (saved, counts)
+}
+
+///|
+/// `zeros_like(a)` / `deep_copy(a)` for an array `a : t` (`IAssign` it).
+fn shape_op(op : String, a : IExpr, t : Ty) -> IExpr {
+  IIntr(op, [a, INum(array_depth(t).to_string())])
 }

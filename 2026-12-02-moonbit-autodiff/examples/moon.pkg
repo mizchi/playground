@@ -22,3 +22,5 @@ dev_build(rule: "autodiff", input: "methods.mbt", output: "methods.g.mbt")
 dev_build(rule: "autodiff", input: "enums.mbt", output: "enums.g.mbt")
 
 dev_build(rule: "autodiff", input: "generics.mbt", output: "generics.g.mbt")
+
+dev_build(rule: "autodiff", input: "matrix.mbt", output: "matrix.g.mbt")

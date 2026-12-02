@@ -219,9 +219,28 @@ fn Fwd::stmts(self : Fwd, ss : Array[IStmt]) -> Unit raise ParseError {
 }
 
 ///|
+/// Tangent of an array-valued expression (a variable, a row `m[i]`): an
+/// array aliasing the tangent of what `e` aliases, or fresh zeros.
+fn Fwd::tan_ref(self : Fwd, e : IExpr, t : Ty) -> IExpr {
+  match e {
+    IVar(x) if self.tan_of(x) is Some(tx) => tx
+    IIndex(m, i) if self.tan_of(m) is Some(tm) => IIndex(tm.to_name(), i)
+    IIntr("deep_copy", [IVar(x), d]) if self.tan_of(x) is Some(tx) =>
+      IIntr("deep_copy", [tx, d])
+    _ => self.b.zeros(self.b.atom("__a", e), t)
+  }
+}
+
+///|
 fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
   let b = self.b
   match s {
+    IAssign(v, e) if self.b.types.get(v) is Some(t) && t.is_array() => {
+      b.emit(IAssign(v, e))
+      if self.tan_of(v) is Some(tv) {
+        b.emit(IAssign(tv.to_name(), self.tan_ref(e, t)))
+      }
+    }
     IAssign(v, e) =>
       match self.tan_of(v) {
         Some(tv) => {
@@ -231,6 +250,13 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
         }
         None => b.emit(IAssign(v, e))
       }
+    IStore(a, i, e) if elem_type(self.ty(IVar(a))).is_array() => {
+      let k = b.atom("__k", i)
+      b.emit(IStore(a, k, e))
+      if self.tan_of(a) is Some(ta) {
+        b.emit(IStore(ta.to_name(), k, self.tan_ref(e, elem_type(self.ty(IVar(a))))))
+      }
+    }
     IStore(a, i, e) => {
       let k = b.atom("__k", i)
       let (val, t) = self.expr(e)
@@ -246,6 +272,13 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
     }
     IWhile(c, body) =>
       b.emit(IWhile(c, b.block_r(fn() raise ParseError { self.stmts(body) })))
+    IAlloc(a, n, init) if self.ty(init).is_array() => {
+      let k = b.atom("__k", n)
+      b.emit(IAlloc(a, k, init))
+      if self.tan_of(a) is Some(ta) {
+        b.emit(IAlloc(ta.to_name(), k, self.tan_ref(init, self.ty(init))))
+      }
+    }
     IAlloc(a, n, init) => {
       let k = b.atom("__k", n)
       let (iv, ti) = self.expr(init)
@@ -267,10 +300,10 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
       if self.tan_of(dst) is Some(td) {
         match self.tan_of(src) {
           Some(ts) => b.emit(ICopy(td.to_name(), ts.to_name()))
-          None =>
-            b.emit(
-              IAlloc(td.to_name(), IIntr("length", [IVar(src)]), num("0.0")),
-            )
+          None => {
+            let z = b.zeros(IVar(src), self.ty(IVar(src)))
+            b.emit(IAssign(td.to_name(), z))
+          }
         }
       }
     }
@@ -281,16 +314,12 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
       let new_args = []
       for i, arg in args {
         let pty = callee.params[i].1
-        if is_double_array(pty) {
+        if is_diff_array(pty) {
           new_args.push(arg)
           new_args.push(
             match self.tan_of(arg.to_name()) {
               Some(t) => t
-              None => {
-                let z = b.fresh("__z", pty)
-                b.emit(IAlloc(z, IIntr("length", [arg]), num("0.0")))
-                IVar(z)
-              }
+              None => b.zeros(arg, pty)
             },
           )
         } else if pty == TDouble {

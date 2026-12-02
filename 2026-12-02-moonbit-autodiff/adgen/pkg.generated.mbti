@@ -165,7 +165,7 @@ pub(all) enum Stmt {
   Let(String, Bool, Ty?, Expr)
   LetTuple(Array[String?], Expr)
   Assign(String, String, Expr)
-  IndexAssign(String, Expr, String, Expr)
+  IndexAssign(Expr, Expr, String, Expr)
   ExprS(Expr)
   While(Expr, Block)
   ForRange(String, Expr, Expr, Bool, Block)

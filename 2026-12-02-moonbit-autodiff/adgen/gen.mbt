@@ -34,9 +34,16 @@ fn Ctx::written_lf(self : Ctx, lf : LFn) -> Set[String] {
 
 ///|
 fn Ctx::written_into(self : Ctx, lf : LFn, w : Set[String]) -> Unit {
+  // `r = m[i]`, `r = m`, `m[i] = r`: writes through `r` write `m`
+  let aliases : Array[(String, String)] = []
   fn go(ss : Array[IStmt]) -> Unit {
     for s in ss {
       match s {
+        IAssign(r, IIndex(m, _) | IVar(m)) if lf.types.get(r) is Some(t) && t.is_array() => aliases.push((r, m))
+        IStore(m, _, IVar(r)) | IAlloc(m, _, IVar(r)) if lf.types.get(r) is Some(t) && t.is_array() => {
+          w.insert(m)
+          aliases.push((r, m))
+        }
         IStore(a, _, _)
         | IAlloc(a, _, _)
         | IPush(a, _)
@@ -71,6 +78,16 @@ fn Ctx::written_into(self : Ctx, lf : LFn, w : Set[String]) -> Unit {
   }
 
   go(lf.body)
+  let mut changed = true
+  while changed {
+    changed = false
+    for e in aliases {
+      if w.contains(e.0) && !w.contains(e.1) {
+        w.insert(e.1)
+        changed = true
+      }
+    }
+  }
 }
 
 ///|
@@ -150,7 +167,7 @@ let flat_prefix = "__ad_flat_"
 fn Ctx::rev_act(_self : Ctx, t : Ty) -> String {
   match t {
     TDouble => "Active"
-    _ if is_double_array(t) => "Duplicated"
+    _ if is_diff_array(t) => "Duplicated"
     _ => "Const"
   }
 }

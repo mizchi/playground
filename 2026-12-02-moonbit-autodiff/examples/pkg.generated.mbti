@@ -4,11 +4,15 @@ package "mizchi/adgen_examples"
 // Values
 pub fn axpy_sq(Double, Array[Double], Array[Double]) -> Unit
 
+pub fn build(Array[Double]) -> Double
+
 pub fn conv(Double) -> Double
 
 pub fn d2k(Double, Double) -> Double
 
 pub fn d_axpy_sq(Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Double
+
+pub fn d_build(Array[Double], Array[Double], Double) -> Double
 
 pub fn d_conv(Double, Double) -> (Double, Double)
 
@@ -49,6 +53,10 @@ pub fn d_polar(Double, Double, Vec2) -> (Vec2, Double, Double)
 pub fn d_poly(Double, Array[Double], Array[Double], Double) -> (Double, Double)
 
 pub fn d_power(Double, Int32, Double) -> (Double, Double)
+
+pub fn d_quad(Array[Array[Double]], Array[Array[Double]], Array[Double], Array[Double], Double) -> Double
+
+pub fn d_relax(Array[Array[Double]], Array[Array[Double]], Double, Double) -> (Double, Double)
 
 pub fn d_rosenbrock(Array[Double], Array[Double], Double) -> Double
 
@@ -136,6 +144,10 @@ pub fn poly(Double, Array[Double]) -> Double
 
 pub fn power(Double, Int32) -> Double
 
+pub fn quad(Array[Array[Double]], Array[Double]) -> Double
+
+pub fn relax(Array[Array[Double]], Double) -> Double
+
 pub fn rosen(Array[Double]) -> Double
 
 pub fn rosen_dir(Array[Double], Array[Double]) -> Double
@@ -159,6 +171,8 @@ pub fn[T : Mul] sq(T) -> T
 pub fn step(Body, Double) -> Unit
 
 pub fn t_axpy_sq(Double, Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
+
+pub fn t_build(Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_conv(Double, Double) -> (Double, Double)
 
@@ -195,6 +209,10 @@ pub fn t_polar(Double, Double, Double, Double) -> (Vec2, Vec2)
 pub fn t_poly(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_power(Double, Double, Int32) -> (Double, Double)
+
+pub fn t_quad(Array[Array[Double]], Array[Array[Double]], Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_relax(Array[Array[Double]], Array[Array[Double]], Double, Double) -> (Double, Double)
 
 pub fn t_search(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
 

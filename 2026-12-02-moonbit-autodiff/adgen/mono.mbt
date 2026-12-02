@@ -93,7 +93,7 @@ fn subst_stmt(s : Stmt, m : Map[String, Ty]) -> Stmt {
     Let(n, mu, ann, e) => Let(n, mu, ann.map(fn(t) { subst_ty(t, m) }), go(e))
     LetTuple(ps, e) => LetTuple(ps, go(e))
     Assign(n, op, e) => Assign(n, op, go(e))
-    IndexAssign(a, i, op, e) => IndexAssign(a, go(i), op, go(e))
+    IndexAssign(a, i, op, e) => IndexAssign(go(a), go(i), op, go(e))
     ExprS(e) => ExprS(go(e))
     While(c, b) => While(go(c), blk(b))
     ForRange(v, lo, hi, inc, b) => ForRange(v, go(lo), go(hi), inc, blk(b))

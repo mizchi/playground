@@ -759,27 +759,23 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise ParseError {
       ignore(self.next())
       return Assign(t.text, t1.text, self.parse_expr())
     }
-    if t1.kind == Sym && t1.text == "." {
-      // `p.a.b = e`
+    if t1.kind == Sym && (t1.text == "." || t1.text == "[") {
+      // `p.a.b = e`, `a[i][j] = e`, `p.xs[i] = e`
       let save = self.pos
       let lhs = self.parse_postfix()
       let op = self.peek()
-      if lhs is Field(_, _) && op.kind == Sym && is_assign_op(op.text) {
-        ignore(self.next())
-        return FieldAssign(lhs, op.text, self.parse_expr())
-      }
-      self.pos = save
-    }
-    if t1.kind == Sym && t1.text == "[" {
-      let save = self.pos
-      ignore(self.next())
-      ignore(self.next())
-      let idx = self.parse_expr()
-      self.expect("]")
-      let op = self.peek()
       if op.kind == Sym && is_assign_op(op.text) {
-        ignore(self.next())
-        return IndexAssign(t.text, idx, op.text, self.parse_expr())
+        match lhs {
+          Field(_, _) => {
+            ignore(self.next())
+            return FieldAssign(lhs, op.text, self.parse_expr())
+          }
+          Index(a, i) => {
+            ignore(self.next())
+            return IndexAssign(a, i, op.text, self.parse_expr())
+          }
+          _ => ()
+        }
       }
       self.pos = save
     }

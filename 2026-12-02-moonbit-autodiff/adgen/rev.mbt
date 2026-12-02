@@ -132,6 +132,17 @@ fn Rev::val(self : Rev, e : IExpr) -> IExpr {
 }
 
 ///|
+/// Adjoint of an array-valued expression (a variable, a row `m[i]`): an
+/// array aliasing the adjoint of what `e` aliases, or fresh zeros.
+fn Rev::adj_ref(self : Rev, e : IExpr, t : Ty) -> IExpr {
+  match e {
+    IVar(x) if self.adj.get(x) is Some(ax) => IVar(ax)
+    IIndex(m, i) if self.adj.get(m) is Some(am) => IIndex(am, i)
+    _ => self.b.zeros(self.b.atom("__a", e), t)
+  }
+}
+
+///|
 fn Rev::seed(self : Rev, e : IExpr) -> IExpr {
   self.b.atom("__g", e)
 }
@@ -249,7 +260,9 @@ fn Rev::recompute_plan(
   let recomputed : Map[String, Int32] = Map([])
   for d, s in ss {
     guard s is IAssign(v, e) else { continue }
-    if !self.saved.contains(v) || self.counts.get(v) != Some(1) {
+    if !self.saved.contains(v) ||
+      self.counts.get(v) != Some(1) ||
+      (self.src.types.get(v) is Some(t) && t.is_array() && !(e is (IIndex(_, _) | IVar(_)))) {
       continue
     }
     // last statement (after d) that reads v
@@ -306,6 +319,16 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
   let b = self.b
   for idx, s in ss {
     match s {
+      // an array reference (`r = m[i]`): its adjoint aliases the same row
+      IAssign(v, e) if self.src.types.get(v) is Some(t) && t.is_array() => {
+        if !plan.contains(idx) {
+          self.save_array(ss, idx, v)
+        }
+        b.emit(s)
+        if self.adj.get(v) is Some(av) {
+          b.emit(IAssign(av, self.adj_ref(e, t)))
+        }
+      }
       IAssign(v, _) => {
         if self.must_save(ss, idx, v) &&
           !plan.contains(idx) &&
@@ -316,8 +339,21 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
       }
       IStore(a, i, e) => {
         let k = b.atom("__k", i)
-        self.push(elem_type(self.src.types.get(a).unwrap()), IIndex(a, k))
-        b.emit(IStore(a, k, e))
+        let elem = elem_type(self.src.types.get(a).unwrap())
+        self.push(elem, IIndex(a, k))
+        if elem.is_array() {
+          // storing a row: the adjoint row is stored alongside
+          match self.adj.get(a) {
+            Some(aa) => {
+              self.push(elem, IIndex(aa, k))
+              b.emit(IStore(a, k, e))
+              b.emit(IStore(aa, k, self.adj_ref(e, elem)))
+            }
+            None => b.emit(IStore(a, k, e))
+          }
+        } else {
+          b.emit(IStore(a, k, e))
+        }
       }
       IIf(c, t, e) => {
         let t2 = b.block_r(fn() raise ParseError {
@@ -346,14 +382,25 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
         let k = b.atom("__k", n)
         b.emit(IAlloc(a, k, init))
         if self.adj.get(a) is Some(aa) {
-          b.emit(IAlloc(aa, k, num("0.0")))
+          let t = self.ty(init)
+          let z = if t.is_array() { self.adj_ref(init, t) } else { num("0.0") }
+          b.emit(IAlloc(aa, k, z))
         }
       }
       ICopy(dst, src) => {
         self.save_array(ss, idx, dst)
         b.emit(s)
         if self.adj.get(dst) is Some(aa) {
-          b.emit(IAlloc(aa, IIntr("length", [IVar(src)]), num("0.0")))
+          let t = self.src.types.get(dst).unwrap()
+          if is_nested_array(t) {
+            // a shallow copy shares its rows, and so does the adjoint
+            match self.adj.get(src) {
+              Some(asrc) => b.emit(ICopy(aa, asrc))
+              None => b.emit(IAssign(aa, b.zeros(IVar(src), t)))
+            }
+          } else {
+            b.emit(IAlloc(aa, IIntr("length", [IVar(src)]), num("0.0")))
+          }
         }
       }
       IFStore(_, _, _) => raise nested_reverse_error(self.src.name)
@@ -481,14 +528,10 @@ fn Rev::rev_call(
   for i, arg in args {
     let pty = callee.params[i].1
     call_args.push(arg)
-    if is_double_array(pty) {
+    if is_diff_array(pty) {
       let shadow = match self.adj.get(arg.to_name()) {
         Some(aa) => IVar(aa)
-        None => {
-          let z = b.fresh("__z", pty)
-          b.emit(IAlloc(z, IIntr("length", [arg]), num("0.0")))
-          IVar(z)
-        }
+        None => b.zeros(arg, pty)
       }
       call_args.push(shadow)
     } else if pty == TDouble {
@@ -530,6 +573,13 @@ fn Rev::rev_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
       defs.sort()
       for d in defs {
         b.emit(ss[d])
+        // a recomputed array reference also re-points its adjoint
+        if ss[d] is IAssign(v, e) &&
+          self.src.types.get(v) is Some(t) &&
+          t.is_array() &&
+          self.adj.get(v) is Some(av) {
+          b.emit(IAssign(av, self.adj_ref(e, t)))
+        }
       }
     }
     let restore = !plan.contains(idx)
@@ -554,6 +604,10 @@ fn Rev::rev_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
           }
         } else if self.invertible(s) is Some(undo) {
           b.emit(undo)
+        } else if t.is_array() {
+          if restore {
+            self.restore_array(ss, idx, v)
+          }
         } else if self.must_save(ss, idx, v) && restore {
           b.emit(IAssign(v, self.pop(t)))
         }
@@ -572,6 +626,9 @@ fn Rev::rev_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
         }
         if adj is Some(aa) {
           b.emit(IStore(aa, k, num("0.0")))
+        }
+        if elem.is_array() && self.adj.get(arr) is Some(aa) {
+          b.emit(IStore(aa, k, self.pop(elem)))
         }
         b.emit(IStore(arr, k, self.pop(elem)))
         if g is Some(g) {
@@ -607,6 +664,7 @@ fn Rev::rev_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
       }
       ICopy(dst, src) => {
         match (self.adj.get(dst), self.adj.get(src)) {
+          _ if is_nested_array(self.src.types.get(dst).unwrap()) => ()
           (Some(ad), Some(as_)) =>
             self.each_index(dst, fn(i) {
               [IStore(as_, i, add(IIndex(as_, i), IIndex(ad, i)))]
@@ -674,7 +732,7 @@ fn reverse(
         }
       }
       ("Const", _) => ()
-      ("Duplicated", t) if is_double_array(t) => {
+      ("Duplicated", t) if is_diff_array(t) => {
         let a = b.derived(pn + "__b", t)
         b.locals.pop() |> ignore // a parameter, not a local
         g.adj.set(pn, a)
@@ -739,7 +797,11 @@ fn reverse(
   for p in src.params {
     if p.1.is_array() && written.contains(p.0) {
       let fin = b.fresh("__final", p.1)
-      b.emit(ICopy(fin, p.0))
+      if is_nested_array(p.1) {
+        b.emit(IAssign(fin, shape_op("deep_copy", IVar(p.0), p.1)))
+      } else {
+        b.emit(ICopy(fin, p.0))
+      }
       finals.push((p.0, fin))
     }
   }
@@ -749,14 +811,7 @@ fn reverse(
   }
   g.rev_sweep(src.body)
   for pf in finals {
-    let i = b.fresh("__i", TInt)
-    b.emit(IAssign(i, num("0")))
-    b.emit(
-      IWhile(IBin("<", IVar(i), IIntr("length", [IVar(pf.0)])), [
-        IStore(pf.0, IVar(i), IIndex(pf.1, IVar(i))),
-        IAssign(i, add(IVar(i), num("1"))),
-      ]),
-    )
+    copy_into(b, pf.0, pf.1)
   }
   let outs = if ret_act == "ActiveOnly" { [] } else { values }
   for x in grads {
@@ -772,4 +827,27 @@ fn reverse(
     types: b.types,
     body: b.body(),
   }
+}
+
+///|
+/// Copy the contents of array `src` into array `dst` element by element
+/// (row by row for nested arrays, keeping the rows of `dst`).
+fn copy_into(b : Builder, dst : String, src : String) -> Unit {
+  let t = b.types.get(dst).unwrap()
+  let i = b.fresh("__i", TInt)
+  b.emit(IAssign(i, num("0")))
+  let body = b.block(fn() {
+    if is_nested_array(t) {
+      let rt = elem_type(t)
+      let rd = b.fresh("__rd", rt)
+      let rs = b.fresh("__rs", rt)
+      b.emit(IAssign(rd, IIndex(dst, IVar(i))))
+      b.emit(IAssign(rs, IIndex(src, IVar(i))))
+      copy_into(b, rd, rs)
+    } else {
+      b.emit(IStore(dst, IVar(i), IIndex(src, IVar(i))))
+    }
+    b.emit(IAssign(i, add(IVar(i), num("1"))))
+  })
+  b.emit(IWhile(IBin("<", IVar(i), IIntr("length", [IVar(dst)])), body))
 }

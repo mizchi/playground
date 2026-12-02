@@ -474,7 +474,7 @@ fn Lowerer::inline_call(
                 let r = self.lower_struct(a, Some(n), out)
                 pm.set(pn, self.struct_handle(pn, r))
               }
-              _ if ty.is_array() => pm.set(pn, self.array_var(a))
+              _ if ty.is_array() => pm.set(pn, self.avar(a, out))
               _ => {
                 let v = self.fresh(pn, ty)
                 out.push(IAssign(v, self.lower_expr(a, ty, out)))
@@ -739,7 +739,7 @@ fn Lowerer::lower_map(
   h : String,
   args : (IExpr) -> Array[Arg],
   out : Array[IStmt],
-) -> Unit raise ParseError {
+) -> String raise ParseError {
   let probe = args(INum("0"))
   let elem = match ann {
     Some(TArray(t)) | Some(TFixedArray(t)) => t
@@ -749,13 +749,15 @@ fn Lowerer::lower_map(
         None => TDouble
       }
   }
-  if !(elem is (TDouble | TInt | TBool)) {
-    raise self.err("`\{name}`: only arrays of Double, Int or Bool can be built")
+  if !(elem is (TDouble | TInt | TBool) || is_diff_array(elem)) {
+    raise self.err(
+      "`\{name}`: only arrays of Double, Int, Bool or Double arrays can be built",
+    )
   }
   let ty = if fixed { TFixedArray(elem) } else { TArray(elem) }
   let u = self.fresh(name, ty)
   let n = self.atomize(len, TInt, out)
-  out.push(IAlloc(u, n, zero_of(elem)))
+  out.push(IAlloc(u, n, self.zero_elem(elem)))
   self.index_loop(
     n,
     fn(i, b) raise ParseError {
@@ -765,7 +767,121 @@ fn Lowerer::lower_map(
     },
     out,
   )
-  self.bind_as(name, u)
+  u
+}
+
+///|
+/// Initial element of a new array: zero, or an empty row for arrays of arrays.
+fn Lowerer::zero_elem(self : Lowerer, elem : Ty) -> IExpr {
+  if elem.is_array() {
+    IVar(self.fresh("__empty", elem)) // never assigned: printed as `[]`
+  } else {
+    zero_of(elem)
+  }
+}
+
+///|
+/// An array-valued expression as an IR reference: a variable or a row `m[i]`
+/// (new arrays are built into fresh variables).
+fn Lowerer::aref(self : Lowerer, e : Expr, out : Array[IStmt]) -> IExpr raise ParseError {
+  match e {
+    Var(_) => IVar(self.array_var(e))
+    Index(a, i) => {
+      let av = self.avar(a, out)
+      if !elem_type(self.types.get(av).unwrap()).is_array() {
+        raise self.err("expected an array, found a number")
+      }
+      IIndex(av, self.lower_expr(i, TInt, out))
+    }
+    Method(src, "copy", []) => {
+      let a = self.avar(src, out)
+      let u = self.fresh("__a", self.types.get(a).unwrap())
+      out.push(ICopy(u, a))
+      IVar(u)
+    }
+    Call("Array::make" | "FixedArray::make" as ctor, [n, init]) => {
+      let elem = match self.hint(init) {
+        Some(t) => t
+        None => TInt
+      }
+      let len = self.lower_expr(n, TInt, out)
+      let iv = if elem.is_array() {
+        self.aref(init, out)
+      } else {
+        self.lower_expr(init, elem, out)
+      }
+      let ty = if ctor == "Array::make" { TArray(elem) } else { TFixedArray(elem) }
+      let u = self.fresh("__a", ty)
+      out.push(IAlloc(u, len, iv))
+      IVar(u)
+    }
+    ArrayLit(es) => {
+      let ty = match self.hint(e) {
+        Some(t) => t
+        None => raise self.err("cannot infer the type of this array")
+      }
+      let elem = elem_type(ty)
+      let vals = es.map(fn(x) raise ParseError {
+        if elem.is_array() {
+          IVar(self.avar(x, out))
+        } else {
+          self.atomize(self.lower_expr(x, elem, out), elem, out)
+        }
+      })
+      let u = self.fresh("__a", ty)
+      out.push(IAlloc(u, INum(es.length().to_string()), self.zero_elem(elem)))
+      for i, v in vals {
+        out.push(IStore(u, INum(i.to_string()), v))
+      }
+      IVar(u)
+    }
+    Call("Array::makei" | "FixedArray::makei" as ctor, [n, f]) => {
+      let len = self.lower_expr(n, TInt, out)
+      let h = self.closure_arg("makei", f)
+      IVar(
+        self.lower_map("__a", None, ctor == "FixedArray::makei", len, h, fn(i) {
+          [AIr(i, TInt)]
+        }, out),
+      )
+    }
+    Method(recv, "map" | "mapi" as m, [f]) => {
+      let a = self.avar(recv, out)
+      let aty = self.types.get(a).unwrap()
+      let elem = elem_type(aty)
+      let h = self.closure_arg(m, f)
+      IVar(
+        self.lower_map(
+          "__a",
+          None,
+          aty is TFixedArray(_),
+          IIntr("length", [IVar(a)]),
+          h,
+          fn(i) {
+            if m == "map" {
+              [AIr(IIndex(a, i), elem)]
+            } else {
+              [AIr(i, TInt), AIr(IIndex(a, i), elem)]
+            }
+          },
+          out,
+        ),
+      )
+    }
+    _ => raise self.err("unsupported array expression")
+  }
+}
+
+///|
+/// `aref` bound to a variable.
+fn Lowerer::avar(self : Lowerer, e : Expr, out : Array[IStmt]) -> String raise ParseError {
+  match self.aref(e, out) {
+    IVar(v) => v
+    r => {
+      let u = self.fresh("__r", ity(self.types, r))
+      out.push(IAssign(u, r))
+      u
+    }
+  }
 }
 
 
@@ -912,6 +1028,10 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
             }
           _ => Some(TDouble)
         }
+      } else if f == "Array::make" && args.length() == 2 {
+        self.hint(args[1]).map(fn(t) { TArray(t) })
+      } else if f == "FixedArray::make" && args.length() == 2 {
+        self.hint(args[1]).map(fn(t) { TFixedArray(t) })
       } else if f.has_prefix("Double::") {
         if f == "Double::to_int" {
           Some(TInt)
@@ -1084,12 +1204,9 @@ fn Lowerer::lower_method(
     ("to_double", []) => IIntr("to_double", [self.lower_expr(recv, TInt, out)])
     ("to_int", []) => IIntr("to_int", [self.lower_expr(recv, TDouble, out)])
     ("length", []) =>
-      match recv {
-        Var(a) => IIntr("length", [IVar(self.lookup(a))])
-        _ => raise self.err("`.length()` is only supported on variables")
-      }
+      IIntr("length", [IVar(self.avar(recv, out))])
     ("fold", [Labeled("init", init), f]) | ("fold", [init, f]) => {
-      let a = self.array_var(recv)
+      let a = self.avar(recv, out)
       let elem = elem_type(self.types.get(a).unwrap())
       let h = self.closure_arg("fold", f)
       let t = match self.hint(init) {
@@ -1180,14 +1297,13 @@ fn Lowerer::lower_expr(
     Method(_, _, _) if self.resolve_method(e) is Call(f, args) =>
       self.lower_call(f, args, expected, out)
     Method(recv, m, args) => self.lower_method(recv, m, args, expected, out)
-    Index(arr, idx) =>
-      match arr {
-        Var(a) => {
-          let u = self.lookup(a)
-          IIndex(u, self.lower_expr(idx, TInt, out))
-        }
-        _ => raise self.err("indexing is only supported on variables")
+    Index(arr, idx) => {
+      let u = self.avar(arr, out)
+      if elem_type(self.types.get(u).unwrap()).is_array() {
+        raise self.err("an array row is used where a number is expected")
       }
+      IIndex(u, self.lower_expr(idx, TInt, out))
+    }
     Field(r, f) => {
       let pr = self.lower_struct(r, None, out)
       match pr.sv.child(f) {
@@ -1396,7 +1512,7 @@ fn Lowerer::lower_call_args(
           }
         }
       }
-      _ if pty.is_array() => iargs.push(IVar(self.array_var(a)))
+      _ if pty.is_array() => iargs.push(IVar(self.avar(a, out)))
       _ => iargs.push(self.lower_expr(a, pty, out))
     }
   }
@@ -1420,7 +1536,9 @@ fn stmt_jumps(s : Stmt, in_nested_loop : Bool) -> Bool {
     Break | Continue => !in_nested_loop
     Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) =>
       expr_jumps(e, in_nested_loop)
-    IndexAssign(_, i, _, e) | FieldAssign(i, _, e) =>
+    IndexAssign(a, i, _, e) =>
+      expr_jumps(Index(a, i), in_nested_loop) || expr_jumps(e, in_nested_loop)
+    FieldAssign(i, _, e) =>
       expr_jumps(i, in_nested_loop) || expr_jumps(e, in_nested_loop)
     Guard(c, b) =>
       expr_jumps(c, in_nested_loop) || block_jumps(b, in_nested_loop)
@@ -1680,6 +1798,7 @@ fn Lowerer::assign_into(
           let r = self.lower_struct(e, Some(n), out)
           self.copy_struct(self.svals.get(vs[0]).unwrap(), r.sv, stmts)
         }
+        ty if ty.is_array() => stmts.push(IAssign(vs[0], self.aref(e, out)))
         ty => {
           let iv = self.lower_expr(e, ty, out)
           stmts.push(IAssign(vs[0], iv))
@@ -1729,11 +1848,11 @@ fn Lowerer::lower_stmt(
       self.bind_as(name, h)
     }
     Let(name, _, ann, Method(recv, "map" | "mapi" as m, [f])) => {
-      let a = self.array_var(recv)
+      let a = self.avar(recv, out)
       let aty = self.types.get(a).unwrap()
       let elem = elem_type(aty)
       let h = self.closure_arg(m, f)
-      self.lower_map(
+      let u = self.lower_map(
         name,
         ann,
         aty is TFixedArray(_),
@@ -1748,11 +1867,12 @@ fn Lowerer::lower_stmt(
         },
         out,
       )
+      self.bind_as(name, u)
     }
     Let(name, _, ann, Call("Array::makei" | "FixedArray::makei" as ctor, [n, f])) => {
       let len = self.lower_expr(n, TInt, out)
       let h = self.closure_arg("makei", f)
-      self.lower_map(
+      let u = self.lower_map(
         name,
         ann,
         ctor == "FixedArray::makei",
@@ -1761,9 +1881,10 @@ fn Lowerer::lower_stmt(
         fn(i) { [AIr(i, TInt)] },
         out,
       )
+      self.bind_as(name, u)
     }
     ExprS(Method(recv, "each" | "eachi" as m, [f])) => {
-      let a = self.array_var(recv)
+      let a = self.avar(recv, out)
       let elem = elem_type(self.types.get(a).unwrap())
       let h = self.closure_arg(m, f)
       self.index_loop(
@@ -1799,7 +1920,11 @@ fn Lowerer::lower_stmt(
         TFixedArray(elem)
       }
       let len = self.lower_expr(n, TInt, out)
-      let iv = self.lower_expr(init, elem, out)
+      let iv = if elem.is_array() {
+        self.aref(init, out) // every element is the same row
+      } else {
+        self.lower_expr(init, elem, out)
+      }
       let u = self.bind(name, ty)
       out.push(IAlloc(u, len, iv))
     }
@@ -1818,10 +1943,14 @@ fn Lowerer::lower_stmt(
       }
       let vals = []
       for e in es {
-        vals.push(self.lower_expr(e, elem, out))
+        if elem.is_array() {
+          vals.push(IVar(self.avar(e, out)))
+        } else {
+          vals.push(self.lower_expr(e, elem, out))
+        }
       }
       let u = self.bind(name, ty)
-      out.push(IAlloc(u, INum(es.length().to_string()), zero_of(elem)))
+      out.push(IAlloc(u, INum(es.length().to_string()), self.zero_elem(elem)))
       for i, v in vals {
         out.push(IStore(u, INum(i.to_string()), v))
       }
@@ -1951,9 +2080,11 @@ fn Lowerer::lower_stmt(
         return
       }
       if ty.is_array() {
-        raise self.err(
-          "array aliasing (`let \{name} = <array>`) is not supported; use `.copy()`",
-        )
+        // `let r = m[i]` / `let a = b`: a reference to the same array
+        let r = self.aref(value, out)
+        let u = self.bind(name, ty)
+        out.push(IAssign(u, r))
+        return
       }
       let iv = self.lower_expr(value, ty, out)
       let u = self.bind(name, ty)
@@ -1974,23 +2105,40 @@ fn Lowerer::lower_stmt(
         return
       }
       if ty.is_array() {
-        raise self.err("array assignment (`\{name} = ..`) is not supported")
+        if op != "=" {
+          raise self.err("`\{op}` is not supported on arrays")
+        }
+        out.push(IAssign(u, self.aref(value, out)))
+        return
       }
       let iv = self.lower_expr(desugar_op(op, Var(name), value), ty, out)
       out.push(IAssign(u, iv))
     }
-    IndexAssign(name, idx, op, value) => {
-      let u = self.lookup_mut(name)
+    IndexAssign(base, idx, op, value) => {
+      let u = match base {
+        Var(name) => self.lookup_mut(name)
+        _ => self.avar(base, out)
+      }
       let elem = match self.types.get(u) {
         Some(TArray(t)) | Some(TFixedArray(t)) => t
-        _ => raise self.err("`\{name}` is not an array")
+        _ => raise self.err("indexing a value that is not an array")
       }
       let ii = self.lower_expr(idx, TInt, out)
+      if elem.is_array() {
+        if op != "=" {
+          raise self.err("`\{op}` is not supported on arrays")
+        }
+        out.push(IStore(u, ii, IVar(self.avar(value, out))))
+        return
+      }
+      // `a[i] op= v` reads the same element (`u` already holds the row)
+      self.scopes.push(Map([("__arr", u)]))
       let iv = self.lower_expr(
-        desugar_op(op, Index(Var(name), idx), value),
+        desugar_op(op, Index(Var("__arr"), idx), value),
         elem,
         out,
       )
+      self.scopes.pop() |> ignore
       out.push(IStore(u, ii, iv))
     }
     FieldAssign(Field(base, f) as lhs, op, value) => {
@@ -2040,6 +2188,7 @@ fn Lowerer::lower_stmt(
       let (iargs, sig, extra) = self.lower_call_args(f, args, out)
       out.push(ICallS(extra, sig.flat, iargs))
     }
+    ExprS(Call("ignore", [_])) => ()
     ExprS(_) => raise self.err("unsupported expression statement")
     Guard(c, b) => self.lower_stmt(ExprS(If(Un("!", c), b, None)), out)
     While(c, body) =>
@@ -2083,10 +2232,7 @@ fn Lowerer::lower_stmt(
       self.scopes.pop() |> ignore
     }
     ForEach(idx, x, arr, body) => {
-      let a = match arr {
-        Var(a) => self.lookup(a)
-        _ => raise self.err("`for .. in` is only supported on array variables")
-      }
+      let a = self.avar(arr, out)
       let elem = match self.types.get(a) {
         Some(TArray(t)) | Some(TFixedArray(t)) => t
         _ => raise self.err("`for .. in` is only supported on arrays")
@@ -2303,7 +2449,11 @@ fn walk_block(b : Block, fs : (Stmt) -> Unit, fe : (Expr) -> Unit) -> Unit {
     fs(s)
     match s {
       Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) => expr(e)
-      IndexAssign(_, i, _, e) | FieldAssign(i, _, e) => {
+      IndexAssign(a, i, _, e) => {
+        expr(Index(a, i))
+        expr(e)
+      }
+      FieldAssign(i, _, e) => {
         expr(i)
         expr(e)
       }
@@ -2494,7 +2644,11 @@ fn collect_calls(b : Block, out : Set[String]) -> Unit {
   fn stmt(s : Stmt) -> Unit {
     match s {
       Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) => expr(e)
-      IndexAssign(_, i, _, e) | FieldAssign(i, _, e) => {
+      IndexAssign(a, i, _, e) => {
+        expr(Index(a, i))
+        expr(e)
+      }
+      FieldAssign(i, _, e) => {
         expr(i)
         expr(e)
       }

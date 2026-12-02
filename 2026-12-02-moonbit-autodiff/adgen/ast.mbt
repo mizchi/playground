@@ -91,7 +91,7 @@ pub(all) enum Stmt {
   Let(String, Bool, Ty?, Expr) // name, mut, annotation, value
   LetTuple(Array[String?], Expr) // `let (a, _, b) = f(..)`
   Assign(String, String, Expr) // name, op ("=", "+=", ...), value
-  IndexAssign(String, Expr, String, Expr) // array, index, op, value
+  IndexAssign(Expr, Expr, String, Expr) // array, index, op, value
   ExprS(Expr)
   While(Expr, Block)
   ForRange(String, Expr, Expr, Bool, Block) // var, lo, hi, inclusive, body

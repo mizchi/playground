@@ -378,3 +378,15 @@ fn print_fn(lf : LFn) -> String {
   let doc = if lf.doc == "" { "" } else { "/// \{lf.doc}\n" }
   "///|\n" + doc + head + "\n" + p.lines.join("\n") + "\n}"
 }
+
+///|
+/// A fresh array of zeros shaped like array `a : t`.
+fn Builder::zeros(self : Builder, a : IExpr, t : Ty) -> IExpr {
+  let z = self.fresh("__z", t)
+  if is_nested_array(t) {
+    self.emit(IAssign(z, shape_op("zeros_like", a, t)))
+  } else {
+    self.emit(IAlloc(z, IIntr("length", [a]), INum("0.0")))
+  }
+  IVar(z)
+}
