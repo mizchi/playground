@@ -8,6 +8,7 @@
 | 計測の生データと再現手順 | `bench/README.md`、`bench/onnx/README.md`、`templates/RESULT.md` |
 | すぐ使える雛形（TS・Rust・Python・Julia） | `templates/README.md` |
 | 図つきの解説（`mizchi/explainer` スキル、検証済み） | `explainer/README.md` |
+| 微分可能プログラミングの手法と、各言語での使い方 | `DIFFPROG.md` |
 
 数字はすべて 4 コアの Linux での 1 回ずつの計測で、データは合成。キャッシュ容量は 0.5%。
 OHR はリクエスト数で数えたヒット率（応答の速さに効く）、BHR はバイト数で数えたヒット率（裏側への転送量に効く）。
