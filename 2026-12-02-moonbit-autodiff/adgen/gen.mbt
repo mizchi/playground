@@ -5,7 +5,7 @@
 priv struct Ctx {
   lfns : Map[String, LFn]
   generating : Set[String] // helpers whose generation has started
-  helper_out : Array[String]
+  helper_out : Array[LFn]
   written_cache : Map[String, Set[String]]
   nondiff : Set[String] // non-differentiable functions (no derivative flows)
   structs : Map[String, StructDef]
@@ -20,6 +20,19 @@ fn Ctx::written(self : Ctx, f : String) -> Set[String] {
   let w : Set[String] = Set([])
   self.written_cache.set(f, w) // recursion guard
   guard self.lfns.get(f) is Some(lf) else { return w }
+  self.written_into(lf, w)
+  w
+}
+
+///|
+fn Ctx::written_lf(self : Ctx, lf : LFn) -> Set[String] {
+  let w : Set[String] = Set([])
+  self.written_into(lf, w)
+  w
+}
+
+///|
+fn Ctx::written_into(self : Ctx, lf : LFn, w : Set[String]) -> Unit {
   fn go(ss : Array[IStmt]) -> Unit {
     for s in ss {
       match s {
@@ -57,11 +70,10 @@ fn Ctx::written(self : Ctx, f : String) -> Set[String] {
   }
 
   go(lf.body)
-  w
 }
 
 ///|
-/// Whether `f` may write to an array or struct parameter.
+/// Whether `f` may write to an array parameter.
 fn Ctx::writes_ref_params(self : Ctx, f : String) -> Bool {
   if self.nondiff.contains(f) {
     return false
@@ -71,30 +83,8 @@ fn Ctx::writes_ref_params(self : Ctx, f : String) -> Bool {
     Some(lf) =>
       lf.params
       .iter()
-      .any(fn(p) { (p.1.is_array() || p.1 is TStruct(_)) && w.contains(p.0) })
+      .any(fn(p) { p.1.is_array() && w.contains(p.0) })
     None => true
-  }
-}
-
-///|
-/// Double fields of a struct, and whether all of them are mutable (needed to
-/// accumulate gradients into a shadow).
-fn Ctx::double_fields(self : Ctx, n : String) -> (Array[String], Bool) {
-  match self.structs.get(n) {
-    Some(sd) => {
-      let fs = sd.fields.filter(fn(f) { f.1 == TDouble })
-      (fs.map(fn(f) { f.0 }), fs.iter().all(fn(f) { f.2 }))
-    }
-    None => ([], false)
-  }
-}
-
-///|
-/// A copy of struct `v` whose Double fields are zero.
-fn Ctx::zero_struct(self : Ctx, v : String, t : Ty) -> IExpr {
-  match t {
-    TStruct(n) => IStructZero(v, self.double_fields(n).0)
-    _ => abort("not a struct")
   }
 }
 
@@ -107,10 +97,10 @@ fn Ctx::source(self : Ctx, f : String) -> LFn raise ParseError {
 }
 
 ///|
-/// Internal forward-mode helper of `f`: every Double / Double-array / struct
-/// parameter is `Dual`, returns (values..., tangents...).
+/// Internal forward-mode helper of `f`: every Double / Double-array parameter
+/// is `Dual`, returns (values..., tangents of the Double values...).
 fn Ctx::fwd_helper(self : Ctx, f : String) -> String raise ParseError {
-  let name = "__ad_fwd_" + f
+  let name = "__ad_fwd_" + helper_base(f)
   if !self.generating.contains(name) {
     self.generating.insert(name)
     let src = self.source(f)
@@ -123,17 +113,29 @@ fn Ctx::fwd_helper(self : Ctx, f : String) -> String raise ParseError {
     })
     let lf = forward(self, src, name, "", "", acts, "Dual")
     self.lfns.set(name, lf)
-    self.helper_out.push(print_fn(lf))
+    self.helper_out.push(lf)
   }
   name
 }
 
 ///|
+/// Name stem of the helpers of `f` (flattened copies keep the source name).
+fn helper_base(f : String) -> String {
+  if f.has_prefix(flat_prefix) {
+    f.unsafe_substring(start=flat_prefix.length(), end=f.length())
+  } else {
+    f
+  }
+}
+
+///|
+let flat_prefix = "__ad_flat_"
+
+///|
 /// Activity of a parameter in reverse helpers.
-fn Ctx::rev_act(self : Ctx, t : Ty) -> String {
+fn Ctx::rev_act(_self : Ctx, t : Ty) -> String {
   match t {
     TDouble => "Active"
-    TStruct(n) if self.double_fields(n).1 => "Duplicated"
     _ if is_double_array(t) => "Duplicated"
     _ => "Const"
   }
@@ -141,17 +143,17 @@ fn Ctx::rev_act(self : Ctx, t : Ty) -> String {
 
 ///|
 /// Internal reverse-mode helper of `f`: Double parameters are `Active`, Double
-/// arrays (and structs with mutable Double fields) `Duplicated`, one seed per
-/// result; returns the Double gradients.
+/// arrays `Duplicated`, one seed per Double result; returns the Double
+/// gradients.
 fn Ctx::rev_helper(self : Ctx, f : String) -> String raise ParseError {
-  let name = "__ad_rev_" + f
+  let name = "__ad_rev_" + helper_base(f)
   if !self.generating.contains(name) {
     self.generating.insert(name)
     let src = self.source(f)
     let acts = src.params.map(fn(p) { self.rev_act(p.1) })
     let lf = reverse(self, src, name, "", "", acts, "ActiveOnly")
     self.lfns.set(name, lf)
-    self.helper_out.push(print_fn(lf))
+    self.helper_out.push(lf)
   }
   name
 }
@@ -202,6 +204,22 @@ fn Ctx::closure_ready(self : Ctx, f : String, seen : Set[String]) -> Bool {
 }
 
 ///|
+/// Every IR function called (directly or nested) from `ss`.
+fn called(ss : Array[IStmt], out : Array[String]) -> Unit {
+  for s in ss {
+    match s {
+      ICallS(_, f, _) => out.push(f)
+      IIf(_, t, e) => {
+        called(t, out)
+        called(e, out)
+      }
+      IWhile(_, b) => called(b, out)
+      _ => ()
+    }
+  }
+}
+
+///|
 /// Transform a MoonBit source file: every function annotated with
 /// `#autodiff.forward(...)` / `#autodiff.reverse(...)` gets a derivative
 /// function. Annotated functions may call the derivatives generated for other
@@ -213,12 +231,16 @@ pub fn generate(
 ) -> String raise ParseError {
   let m = parse_module(src)
   let decls = m.decls
+  let writes = struct_writes(decls)
   let sigs : Map[String, Sig] = Map([])
   let plain : Map[String, Sig] = Map([])
   let out_names : Set[String] = Set([])
+  let flat_of : Map[String, String] = Map([])
   for d in decls {
     if d.attrs.length() > 0 {
-      sigs.set(d.name, sig_of_decl(d))
+      let flat = if uses_structs(d) { flat_prefix + d.name } else { d.name }
+      flat_of.set(d.name, flat)
+      sigs.set(d.name, sig_of_decl(d, flat, writes.get(d.name).unwrap_or([])))
       for a in d.attrs {
         if a.mode != Differentiable {
           out_names.insert(a.out_name)
@@ -228,7 +250,7 @@ pub fn generate(
   }
   for d in decls {
     if d.attrs.length() == 0 && !sigs.contains(d.name) {
-      plain.set(d.name, sig_of_decl(d))
+      plain.set(d.name, sig_of_decl(d, d.name, []))
     }
   }
   let ctx : Ctx = {
@@ -239,7 +261,8 @@ pub fn generate(
     nondiff: Set(plain.keys().collect()),
     structs: m.structs,
   }
-  let outputs : Array[Array[String]] = decls.map(fn(_) { [] })
+  let outputs : Array[Array[LFn]] = decls.map(fn(_) { [] })
+  let ifaces : Map[String, Iface] = Map([])
   let pending = []
   for i, d in decls {
     if d.attrs.length() > 0 {
@@ -270,7 +293,18 @@ pub fn generate(
         .iter()
         .all(fn(c) { sigs.contains(c) && ctx.lfns.contains(c) }) {
         let d = decls[i]
-        ctx.lfns.set(d.name, lower_fn(sigs, plain, m.globals, m.structs, d))
+        let flat = flat_of.get(d.name).unwrap()
+        let (lf, iface) = lower_fn(
+          sigs,
+          plain,
+          m.globals,
+          m.structs,
+          d,
+          flat,
+          writes.get(d.name).unwrap_or([]),
+        )
+        ctx.lfns.set(flat, lf)
+        ifaces.set(d.name, iface)
         lowered.insert(i)
         progress = true
       }
@@ -278,12 +312,16 @@ pub fn generate(
     let done = []
     for k, i in pending {
       let d = decls[i]
-      if !lowered.contains(i) || !ctx.closure_ready(d.name, Set([])) {
+      let flat = flat_of.get(d.name).unwrap()
+      if !lowered.contains(i) || !ctx.closure_ready(flat, Set([])) {
         continue
       }
       done.push(k)
       progress = true
-      let lf = ctx.lfns.get(d.name).unwrap()
+      let iface = ifaces.get(d.name).unwrap()
+      let wrapped = iface.wrapped()
+      // error messages name the source function
+      let lf = { ..ctx.lfns.get(flat).unwrap(), name: d.name }
       for a in d.attrs {
         let mode = match a.mode {
           Forward => "forward"
@@ -292,33 +330,27 @@ pub fn generate(
         }
         let attr_text = "#autodiff.\{mode}(\{[a.out_name, ..a.acts].join(", ")})"
         let (acts, ret) = split_acts(d, a)
-        let gen = if a.mode == Forward {
-          forward(
-            ctx,
-            lf,
-            a.out_name,
-            d.vis,
-            "Forward-mode derivative of `\{d.name}` generated from `\{attr_text}`.",
-            acts,
-            ret,
-          )
+        let doc = if a.mode == Forward {
+          "Forward-mode derivative of `\{d.name}` generated from `\{attr_text}`."
         } else {
-          reverse(
-            ctx,
-            lf,
-            a.out_name,
-            d.vis,
-            "Reverse-mode derivative of `\{d.name}` generated from `\{attr_text}`.",
-            acts,
-            ret,
-          )
+          "Reverse-mode derivative of `\{d.name}` generated from `\{attr_text}`."
+        }
+        let gen = match (a.mode, wrapped) {
+          (Forward, false) => forward(ctx, lf, a.out_name, d.vis, doc, acts, ret)
+          (Forward, true) =>
+            wrap_forward(ctx, iface, lf, a.out_name, d.vis, doc, acts, ret)
+          (_, false) => reverse(ctx, lf, a.out_name, d.vis, doc, acts, ret)
+          (_, true) =>
+            wrap_reverse(ctx, iface, lf, a.out_name, d.vis, doc, acts, ret)
         }
         ctx.lfns.set(a.out_name, gen)
         sigs.set(a.out_name, {
           params: gen.param_types(),
           rets: gen.ret_types(),
+          flat: if wrapped { "" } else { a.out_name },
+          writes: [],
         })
-        outputs[i].push(print_fn(gen))
+        outputs[i].push(gen)
       }
     }
     for k = done.length() - 1; k >= 0; k = k - 1 {
@@ -333,15 +365,35 @@ pub fn generate(
       )
     }
   }
-  let parts = []
+  let printed = []
   for o in outputs {
-    for p in o {
-      parts.push(p)
+    for lf in o {
+      printed.push(lf)
     }
   }
   for h in ctx.helper_out {
-    parts.push(h)
+    printed.push(h)
   }
+  // flattened copies of functions with structs, where generated code calls them
+  let seen : Set[String] = Set([])
+  let mut k = 0
+  while k < printed.length() {
+    let calls = []
+    called(printed[k].body, calls)
+    for f in calls {
+      if f.has_prefix(flat_prefix) && !seen.contains(f) {
+        seen.insert(f)
+        let base = helper_base(f)
+        printed.push({
+          ..ctx.lfns.get(f).unwrap(),
+          vis: "",
+          doc: "`\{base}` with struct parameters and results passed field by field (called by generated code).",
+        })
+      }
+    }
+    k += 1
+  }
+  let parts = printed.map(print_fn)
   let header = "// Code generated by adgen\{if source_name == "" { "" } else { " from " + source_name }}. DO NOT EDIT.\n"
   header + "\n" + parts.join("\n\n") + "\n"
 }

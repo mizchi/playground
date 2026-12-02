@@ -302,3 +302,156 @@ test "control flow: early return and break become guarded flags" {
   assert_true(out.contains("if (!__brk) {"))
   assert_true(out.contains("if (!__done) {"))
 }
+
+///|
+test "errors: closures" {
+  inspect(
+    gen_error(
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(x : Double) -> Double {
+        #|  fn g(t : Double) -> Double {
+        #|    if t < 1.0 { return t }
+        #|    g(t * 0.5)
+        #|  }
+        #|  g(x)
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `f` (line 2): recursive local functions are not supported
+    ),
+  )
+  inspect(
+    gen_error(
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(x : Double) -> Double {
+        #|  let g = fn(t) { t * x }
+        #|  g + 1.0
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `f` (line 2): the closure `g` can only be called
+    ),
+  )
+  inspect(
+    gen_error(
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(xs : Array[Double]) -> Double {
+        #|  xs.fold(init=0.0, 1.0)
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `f` (line 2): the argument of `.fold()` must be a closure (`fn(x) { .. }`, `x => ..` or a local function)
+    ),
+  )
+}
+
+///|
+test "errors: struct values" {
+  let defs =
+    #|struct P {
+    #|  mut a : Double
+    #|  b : Double
+    #|}
+    #|
+  inspect(
+    gen_error(
+      defs +
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(x : Double) -> Double {
+        #|  let p = P::{ a: x, b: x }
+        #|  p.b = 2.0
+        #|  p.a
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `f` (line 6): field `b` of `P` is not `mut`
+    ),
+  )
+  inspect(
+    gen_error(
+      defs +
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(x : Double) -> Double {
+        #|  let p = P::{ a: x }
+        #|  p.a
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `f` (line 6): missing field `b` in a `P` literal
+    ),
+  )
+  inspect(
+    gen_error(
+      defs +
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn mk(x : Double) -> P {
+        #|  { a: x, b: x }
+        #|}
+        #|
+        #|#autodiff.forward(d2, Dual, Dual)
+        #|fn w(x : Double) -> Double {
+        #|  let (p, _) = d(x, 1.0)
+        #|  p.a
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `w` (line 11): `d` has struct parameters or results; calling it from differentiated code is not supported
+    ),
+  )
+  inspect(
+    gen_error(
+      defs +
+      (
+        #|#autodiff.forward(d, Dual, Dual)
+        #|fn f(p : P) -> Double {
+        #|  let q = p
+        #|  let set = fn(s : P) { s.a = 1.0 }
+        #|  set(q)
+        #|  p.a
+        #|}
+      ),
+    ),
+    content=(
+      #|in fn `f` (line 6): a struct parameter is written through an alias that is not tracked; write its fields directly
+    ),
+  )
+}
+
+///|
+test "structs: written fields are returned by the flattened callee" {
+  let out = @adgen.generate(
+    (
+      #|struct V {
+      #|  mut x : Double
+      #|  y : Double
+      #|}
+      #|
+      #|#autodiff.differentiable
+      #|fn bump(v : V, k : Double) -> Unit {
+      #|  v.x = v.x * k
+      #|}
+      #|
+      #|#autodiff.reverse(d, Active, Active)
+      #|fn f(a : Double) -> Double {
+      #|  let v = V::{ x: a, y: 2.0 }
+      #|  bump(v, a)
+      #|  v.x + v.y
+      #|}
+    ),
+  )
+  // the field is passed in and the written value comes back
+  assert_true(out.contains("fn __ad_flat_bump(v_x : Double, _v_y : Double, k : Double) -> Double {"))
+  assert_true(out.contains("fn __ad_rev_bump(v_x : Double, _v_y : Double, k : Double, __seed : Double) -> (Double, Double, Double) {"))
+}

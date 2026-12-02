@@ -233,8 +233,99 @@ fn Printer::stmt(self : Printer, s : IStmt) -> Unit {
 }
 
 ///|
+/// Remove assignments to locals whose value is never used (e.g. adjoints of
+/// constants: `k__b += g` with nothing reading `k__b`). IR expressions are
+/// pure, so dropping such an assignment is always safe.
+fn dead_stores(lf : LFn) -> LFn {
+  let keep = Set([])
+  for p in lf.params {
+    keep.insert(p.0)
+  }
+  for r in lf.rets {
+    keep.insert(r)
+  }
+  let mut body = lf.body
+  while true {
+    let reads = Set([])
+    fn count(ss : Array[IStmt]) -> Unit {
+      for s in ss {
+        match s {
+          // `v = f(v, ..)` does not keep `v` alive by itself
+          IAssign(v, e) => {
+            let r = Set([])
+            expr_reads(e, r)
+            for x in r {
+              if x != v {
+                reads.insert(x)
+              }
+            }
+          }
+          IIf(c, t, e) => {
+            expr_reads(c, reads)
+            count(t)
+            count(e)
+          }
+          IWhile(c, b) => {
+            expr_reads(c, reads)
+            count(b)
+          }
+          _ => stmt_reads(s, reads)
+        }
+      }
+    }
+
+    count(body)
+    let dead = fn(v : String) { !keep.contains(v) && !reads.contains(v) }
+    let mut removed = false
+    fn sweep(ss : Array[IStmt]) -> Array[IStmt] {
+      let out = []
+      for s in ss {
+        match s {
+          IAssign(v, _) | IAlloc(v, _, _) | ICopy(v, _) if dead(v) =>
+            removed = true
+          ICallS(outs, f, args) if outs.iter().any(fn(o) { o is Some(v) && dead(v) }) => {
+            removed = true
+            out.push(
+              ICallS(
+                outs.map(fn(o) {
+                  match o {
+                    Some(v) if dead(v) => None
+                    _ => o
+                  }
+                }),
+                f,
+                args,
+              ),
+            )
+          }
+          IIf(c, t, e) => {
+            let t2 = sweep(t)
+            let e2 = sweep(e)
+            if t2.length() == 0 && e2.length() == 0 {
+              removed = true
+            } else {
+              out.push(IIf(c, t2, e2))
+            }
+          }
+          IWhile(c, b) => out.push(IWhile(c, sweep(b)))
+          _ => out.push(s)
+        }
+      }
+      out
+    }
+
+    body = sweep(body)
+    if !removed {
+      break
+    }
+  }
+  { ..lf, body, }
+}
+
+///|
 /// Print an `LFn` as a MoonBit function with all locals hoisted.
 fn print_fn(lf : LFn) -> String {
+  let lf = dead_stores(lf)
   let (counts, _) = assign_info(lf.body)
   // a local assigned exactly once, at the top level, and not read before that
   // is declared at its assignment
@@ -275,8 +366,13 @@ fn print_fn(lf : LFn) -> String {
   if lf.rets.length() > 0 {
     p.line(tuple_of(lf.rets))
   }
+  // parameters the body does not need (e.g. of a linear function in a
+  // reverse helper) are marked as intentionally unused
   let params = lf.params
-    .map(fn(x) { "\{x.0} : \{x.1.to_moonbit()}" })
+    .map(fn(x) {
+      let n = if used.contains(x.0) { x.0 } else { "_" + x.0 }
+      "\{n} : \{x.1.to_moonbit()}"
+    })
     .join(", ")
   let head = "\{lf.vis}fn \{lf.name}(\{params}) -> \{ret_type(lf.ret_types()).to_moonbit()} {"
   let doc = if lf.doc == "" { "" } else { "/// \{lf.doc}\n" }

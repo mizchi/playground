@@ -45,8 +45,7 @@ pub fn hess_row_x(x : Double, y : Double, __seed : Double) -> (Double, Double) {
   let mut y__b : Double = 0.0
   let mut __ret__b : Double = 0.0
   let mut gx__b : Double = 0.0
-  let (_, gx, _) = grad_g(x, y, 1.0)
-  let __ret = gx
+  let _ = grad_g(x, y, 1.0)
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0
@@ -66,19 +65,16 @@ pub fn dk(x : Double, x__d : Double) -> Double {
   let __d2 = (x__d * __v1)
   let __v3 = @math.sin(x)
   let __d4 = (x__d * @math.cos(x))
-  let __v5 = (__v1 * __v3)
   let __d6 = ((__d2 * __v3) + (__d4 * __v1))
   let __ret__d = __d6
-  let __ret = __v5
   __ret__d
 }
 
 ///|
 /// Forward-mode derivative of `k_prime` generated from `#autodiff.forward(d2k, Dual, DualOnly)`.
 pub fn d2k(x : Double, x__d : Double) -> Double {
-  let (__call, __call__d) = __ad_fwd_dk(x, x__d, 1.0, 0.0)
+  let (_, __call__d) = __ad_fwd_dk(x, x__d, 1.0, 0.0)
   let __ret__d = __call__d
-  let __ret = __call
   __ret__d
 }
 
@@ -125,7 +121,6 @@ pub fn grad_rosen(xs : Array[Double], xs__b : Array[Double], __seed : Double) ->
     __n1 += 1
   }
   __si.push(__n1)
-  let __ret = s
   __ret__b = __seed
   __pd = __sd.length()
   __pi = __si.length()
@@ -227,7 +222,6 @@ pub fn jvp_rosen(xs : Array[Double], xs__d : Array[Double]) -> Double {
     i += 1
   }
   let __ret__d = s__d
-  let __ret = s
   __ret__d
 }
 
@@ -242,8 +236,7 @@ pub fn hvp_rosen(xs : Array[Double], xs__d : Array[Double], g : Array[Double], g
 pub fn hvp_rosen_rev(xs : Array[Double], xs__b : Array[Double], v : Array[Double], __seed : Double) -> Unit {
   let mut __ret__b : Double = 0.0
   let mut __call__b : Double = 0.0
-  let __call = jvp_rosen(xs, v)
-  let __ret = __call
+  let _ = jvp_rosen(xs, v)
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0
@@ -365,7 +358,6 @@ fn __ad_rev_grad_g(x : Double, y : Double, __seed : Double, __seed1 : Double, __
   let mut __g10__b : Double = 0.0
   let __sd : Array[Double] = []
   let mut __pd : Int = 0
-  let __ret = (((x * x) * y) + @math.sin((x * y)))
   __ret__b = __seed
   let __g1 = __ret__b
   __sd.push(__ret__b)
@@ -389,8 +381,6 @@ fn __ad_rev_grad_g(x : Double, y : Double, __seed : Double, __seed1 : Double, __
   let __g10 = (__g8 * x)
   __sd.push(y__b)
   y__b += __g10
-  let __val1 = x__b
-  let __val2 = y__b
   __ret__b1 = __seed1
   x__b__b = __seed2
   y__b__b = __seed3
@@ -529,10 +519,6 @@ fn __ad_fwd_dk(x : Double, x__d1 : Double, x__d : Double, x__d__d : Double) -> (
   let __d11 = ((x__d__d * __v8) + (__d9 * x__d))
   let __d4__d = __d11
   let __d4 = __v10
-  let __v12 = (__v1 * __v3)
-  let __d13 = ((__v1__d * __v3) + (__v3__d * __v1))
-  let __v5__d = __d13
-  let __v5 = __v12
   let __v14 = (__d2 * __v3)
   let __d15 = ((__d2__d * __v3) + (__v3__d * __d2))
   let __v16 = (__d4 * __v1)
@@ -543,8 +529,6 @@ fn __ad_fwd_dk(x : Double, x__d1 : Double, x__d : Double, x__d__d : Double) -> (
   let __d6 = __v18
   let __ret__d__d = __d6__d
   let __ret__d = __d6
-  let __ret__d1 = __v5__d
-  let __ret = __v5
   (__ret__d, __ret__d__d)
 }
 
@@ -693,8 +677,6 @@ fn __ad_fwd_grad_rosen(xs : Array[Double], xs__d : Array[Double], xs__b : Array[
     __n1 += 1
   }
   __si.push(__n1)
-  let __ret__d = s__d
-  let __ret = s
   __ret__b__d = __seed__d
   __ret__b = __seed
   __pd = __sd.length()
@@ -963,8 +945,6 @@ fn __ad_rev_jvp_rosen(xs : Array[Double], xs__b : Array[Double], xs__d : Array[D
     __n1 += 1
   }
   __si.push(__n1)
-  let __ret__d = s__d
-  let __ret = s
   __ret__d__b = __seed
   __pd = __sd.length()
   __pi = __si.length()

@@ -452,13 +452,12 @@ pub fn t_shrink(xs : Array[Double], xs__d : Array[Double]) -> (Double, Double) {
   let mut __hi : Int = 0
   let mut i : Int = 0
   let mut __call__1 : Double = 0.0
-  let mut __call__1__d : Double = 0.0
   let mut __v1 : Double = 0.0
   let mut __d2 : Double = 0.0
   let ys = xs.copy()
   let ys__d = xs__d.copy()
   k = 0
-  let (__call, __call__d) = __ad_fwd_norm2(ys, ys__d)
+  let (__call, _) = __ad_fwd_norm2(ys, ys__d)
   __cond = ((__call > 1.0) && (k < 50))
   while __cond {
     __hi = ys.length()
@@ -471,9 +470,8 @@ pub fn t_shrink(xs : Array[Double], xs__d : Array[Double]) -> (Double, Double) {
       i += 1
     }
     k += 1
-    let (__o1, __o2) = __ad_fwd_norm2(ys, ys__d)
+    let (__o1, _) = __ad_fwd_norm2(ys, ys__d)
     __call__1 = __o1
-    __call__1__d = __o2
     __cond = ((__call__1 > 1.0) && (k < 50))
   }
   let (__call__2, __call__2__d) = __ad_fwd_norm2(ys, ys__d)
@@ -1088,20 +1086,26 @@ pub fn t_odd(x : Double, x__d : Double, n : Int) -> (Double, Double) {
 ///|
 /// Reverse-mode derivative of `model` generated from `#autodiff.reverse(d_model, Duplicated, Active, Active)`.
 pub fn d_model(p : Params, p__b : Params, x : Double, __seed : Double) -> (Double, Double) {
+  let mut p_a__b : Double = 0.0
+  let mut p_b__b : Double = 0.0
   let mut x__b : Double = 0.0
   let mut __ret__b : Double = 0.0
   let mut __t__b : Double = 0.0
   let mut __t__1__b : Double = 0.0
   let mut u__b : Double = 0.0
   let mut v__b : Double = 0.0
-  let __t = (p.a * x)
-  let __t__1 = (p.b + x)
+  let p_a = p.a
+  let p_b = p.b
+  let p_n = p.n
+  let __dy = __seed
+  let __t = (p_a * x)
+  let __t__1 = (p_b + x)
   let u = __t
   let v = __t__1
-  let __call = clip_index(Double::floor(x).to_int(), p.n)
+  let __call = clip_index(Double::floor(x).to_int(), p_n)
   let i = __call
   let __ret = (((if (u <= v) { u } else { v }) + ((if (u >= 0.0) { u } else { 0.0 }) * i.to_double())) + ((if (v < 0.0) { (-1.0) } else { (if (v > 0.0) { 1.0 } else { 0.0 }) }) * v))
-  __ret__b = __seed
+  __ret__b = __dy
   let __g1 = __ret__b
   __ret__b = 0.0
   if (u <= v) {
@@ -1126,33 +1130,40 @@ pub fn d_model(p : Params, p__b : Params, x : Double, __seed : Double) -> (Doubl
   __t__b += __g8
   let __g9 = __t__1__b
   __t__1__b = 0.0
-  p__b.b = (p__b.b + __g9)
+  p_b__b += __g9
   x__b += __g9
   let __g10 = __t__b
   __t__b = 0.0
   let __g11 = (__g10 * x)
-  p__b.a = (p__b.a + __g11)
-  let __g12 = (__g10 * p.a)
+  p_a__b += __g11
+  let __g12 = (__g10 * p_a)
   x__b += __g12
+  p__b.a = (p__b.a + p_a__b)
+  p__b.b = (p__b.b + p_b__b)
   (__ret, x__b)
 }
 
 ///|
 /// Forward-mode derivative of `model` generated from `#autodiff.forward(t_model, Dual, Dual, Dual)`.
 pub fn t_model(p : Params, p__d : Params, x : Double, x__d : Double) -> (Double, Double) {
-  let __v1 = (p.a * x)
-  let __d2 = ((p__d.a * x) + (x__d * p.a))
+  let p_a = p.a
+  let p_a__d = p__d.a
+  let p_b = p.b
+  let p_b__d = p__d.b
+  let p_n = p.n
+  let __v1 = (p_a * x)
+  let __d2 = ((p_a__d * x) + (x__d * p_a))
   let __t__d = __d2
   let __t = __v1
-  let __v3 = (p.b + x)
-  let __d4 = (p__d.b + x__d)
+  let __v3 = (p_b + x)
+  let __d4 = (p_b__d + x__d)
   let __t__1__d = __d4
   let __t__1 = __v3
   let u__d = __t__d
   let u = __t
   let v__d = __t__1__d
   let v = __t__1
-  let __call = clip_index(Double::floor(x).to_int(), p.n)
+  let __call = clip_index(Double::floor(x).to_int(), p_n)
   let i = __call
   let __v5 = (if (u <= v) { u } else { v })
   let __d6 = (if (u <= v) { u__d } else { v__d })
@@ -1204,7 +1215,6 @@ fn __ad_rev_norm2(xs : Array[Double], xs__b : Array[Double], __seed : Double) ->
     __n1 += 1
   }
   __si.push(__n1)
-  let __ret = s
   __ret__b = __seed
   __pd = __sd.length()
   __pi = __si.length()
@@ -1300,7 +1310,6 @@ fn __ad_rev_power(x : Double, n : Int, __seed : Double) -> Double {
   } else {
     __sb.push(false)
   }
-  let __val1 = __ret
   __ret__b = __seed
   __pd = __sd.length()
   __pb = __sb.length()
@@ -1386,7 +1395,6 @@ fn __ad_rev_odd_part(x : Double, n : Int, __seed : Double) -> Double {
     __if = (__call * 1.5)
     __sb.push(false)
   }
-  let __ret = __if
   __ret__b = __seed
   __pd = __sd.length()
   __pb = __sb.length()
@@ -1445,7 +1453,6 @@ fn __ad_rev_even_part(x : Double, n : Int, __seed : Double) -> Double {
     __if = @math.sin(__call)
     __sb.push(false)
   }
-  let __ret = __if
   __ret__b = __seed
   __pd = __sd.length()
   __pb = __sb.length()

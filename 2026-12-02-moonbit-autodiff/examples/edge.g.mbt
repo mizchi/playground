@@ -343,7 +343,6 @@ fn __ad_rev_inner(a : Double, b : Double, __seed : Double) -> (Double, Double) {
   let mut a__b : Double = 0.0
   let mut b__b : Double = 0.0
   let mut __ret__b : Double = 0.0
-  let __ret = (a * @math.exp(b))
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0
@@ -362,9 +361,8 @@ fn __ad_rev_mid(a : Double, __seed : Double) -> Double {
   let mut __ret__b : Double = 0.0
   let mut __call__b : Double = 0.0
   let mut __call__1__b : Double = 0.0
-  let __call = inner(a, a)
-  let __call__1 = inner(1.0, a)
-  let __ret = (__call + __call__1)
+  let _ = inner(a, a)
+  let _ = inner(1.0, a)
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0

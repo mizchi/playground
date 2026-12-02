@@ -43,6 +43,8 @@ examples/   利用側モジュール。moon.pkg の pre-build で funcs.mbt → 
   edge.mbt          エッジケース (FixedArray, ..<=, else if, ブロック式, 多段呼び出し) と edge_wbtest.mbt
   nested.mbt        二階微分 (生成された導関数をもう一度微分する) と nested_wbtest.mbt
   syntax.mbt        構文の網羅 (break/continue/早期 return/guard/for-each/再帰/構造体/グローバル定数…) と syntax_wbtest.mbt
+  structs.mbt       構造体の値 (リテラル・ローカル変数・戻り値・入れ子・フィールドへの書き込み) と structs_wbtest.mbt
+  closures.mbt      クロージャ (lambda・アロー関数・ローカル関数・map / fold / eachi / makei) と closures_wbtest.mbt
 fuzz/       ランダムな関数を生成し、forward / reverse を有限差分と突き合わせる差分テスト
 bench/      reverse モードの速度とメモリの計測
 ```
@@ -61,6 +63,7 @@ cd examples && moon test     # pre-build で funcs.g.mbt を再生成 → 有限
 cd adgen && moon test        # 変換器のスナップショット / エラー系テスト
 fuzz/run.sh <seed> <count>       # ランダムな関数 count 個で差分テスト (fuzz/work/ に生成)
 fuzz/run.sh <seed> <count> ext   # 拡張構文 (break/continue/早期 return/for-each/配列リテラル…) も混ぜる
+fuzz/run.sh <seed> <count> full  # さらにクロージャと構造体の値も混ぜる
 cd bench && moon build --target native --release && python3 measure.py _build/native/release/build/adgen_bench.exe
 ```
 
@@ -87,6 +90,11 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 1. **lowering**: ローカル変数を α 変換して一意な名前にし、関数先頭へ巻き上げる。`for in` / C 形式の `for` / `for x in xs` は `while` に、`if` 式は一時変数への代入に直す。結果として IR は「代入・配列ストア・構造体フィールドへのストア・`if`・`while`・関数呼び出し（複数の戻り値を変数に受ける文）」だけになる。
    - `break` / `continue` / 途中の `return` / `guard` は Bool のフラグ（`__brk` / `__cont` / `__done`）に直す。ジャンプしうる文より後ろは `if (!__done) { ... }` で囲み、ループ条件には `!__brk && ...` を足す。こうすると IR に goto が要らず、forward / reverse の変換はそのまま使える。
    - `&&` / `||` は短絡評価を保ったまま `if` に直す。ループ条件の中の関数呼び出しは、反復の終わりに計算し直すフラグにする。
+   - **構造体はフィールドごとの変数に分解する**（scalar replacement）。`p : Body` は `p_pos_x`, `p_pos_y`, … になり、構造体を返す関数は各フィールドを戻り値として返す。構造体の引数に書き込む関数は、書き込みうるフィールドを追加の戻り値として返し、呼び出し側がそれを受け取る。これで IR にも forward / reverse にも構造体が現れない。
+     - 公開する導関数だけが、入口で構造体（とその接ベクトル・shadow）を分解し、出口で組み立て直すラッパーになる。
+     - 内部で呼ぶ構造体付きの関数は、分解版 `__ad_flat_f` を必要なときだけ出力する。
+   - **クロージャは呼び出し箇所ごとにインライン展開する**。定義時点のスコープを覚えておくので、後から同じ名前を宣言しても、捕捉した変数は変わらない。可変変数の捕捉は同じ変数を指すので、クロージャの中からの書き換えも反映される。クロージャ内の `return` は、そのクロージャ専用のフラグになる。
+     - `xs.map(f)` / `mapi` / `fold(init=.., f)` / `each` / `eachi` / `Array::makei(n, f)` は、`f` をインラインしたループに直す。
    - forward / reverse はどちらも「IR の関数 → IR の関数」の変換で、最後に一度だけ MoonBit のコードへ印字する。生成した導関数も IR のまま覚えておくので、それをもう一度変換できる（下の「二階微分」）。
 2. **forward**: Double の変数と配列すべてに接ベクトル `v__d` を持たせ、各代入の直前で接ベクトルを計算する。制御フローは元の関数の構造をそのまま使う。
 3. **reverse**（Tapenade 風の store-all 方式）
@@ -144,8 +152,12 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 
 - 型
   - `Double`, `Int`, `Bool`, `Array[Double]`, `FixedArray[Double]`（Int の値・配列は微分対象外として扱う）
-  - 構造体の引数: `p.a` で読む。`Duplicated` にするには Double フィールドを `mut` にする（勾配を shadow のフィールドに `+=` するため）。forward では接ベクトル用の構造体 `p__d` を取る。
-- 戻り値: `Double`、Double のタプル、`Unit`
+  - 構造体: 引数・ローカル変数・戻り値・入れ子の構造体。フィールドは Double / Int / Bool / 構造体
+    - リテラル `P::{ a: e, .. }`、`{ a: e, .. }`、`{ ..p, a: e }`、フィールドの読み書き `p.q.a += e`、構造体を値とする `if` / ブロック
+    - 引数の構造体への書き込みも可（呼び出し元に反映される）。reverse の `Duplicated` では、配列と同じく shadow は入口で seed、出口で勾配になる
+    - `Duplicated` にするには、Double のフィールドが書き込み可能（`mut` か、`mut` なフィールドの中）である必要がある。勾配を shadow に蓄積するため
+    - forward では接ベクトル用の構造体 `p__d` を取り、構造体の戻り値は `(値, 接ベクトル)` の構造体の組で返す。reverse では構造体の seed `__seed : P` を取る
+- 戻り値: `Double` / `Int` / `Bool` / 構造体、それらのタプル、`Unit`
 - 文
   - `let` / `let mut`、`let (a, _, b) = f(...)`、`let (u, v) = (e1, e2)`
   - `=`、`+=` などの複合代入、`a[i] = e`
@@ -155,6 +167,9 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 - 式: `&&` / `||`（短絡評価）、ブロック式、配列リテラル `[a, b, c]`、`xs.copy()`、`Array::make(n, v)` / `FixedArray::make(n, v)`（ループの中でも可。初期値が active でもよい）
 - トップレベルの `const` / `let`（Double・Int・Double 配列）。読むだけ（微分対象外）
 - 関数呼び出し: 微分対象同士の呼び出し、再帰・相互再帰、属性の無い Int / Bool の helper
+- クロージャ: `fn(x) { .. }`、`fn(x : Double) -> Double { .. }`、`x => e`、`(a, b) => e`、ローカルな `fn g(..) { .. }`
+  - 外側の変数の捕捉と書き換え、途中の `return`、クロージャを受け取るクロージャ
+  - `xs.map(f)` / `xs.mapi(f)` / `xs.fold(init=e, f)` / `xs.each(f)` / `xs.eachi(f)` / `Array::makei(n, f)`
 - 組み込み関数
   - `@math` の `sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 ln ln_1p log2 log10 cbrt pow atan2 hypot floor ceil round trunc minimum maximum`、`@math.PI`
   - `@cmp.minimum` / `@cmp.maximum`
@@ -165,13 +180,14 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 
 - 対応していないもの
   - ジェネリック関数・メソッド定義（`fn P::f(self ...)`）
-  - クロージャ・高階関数
-  - 入れ子の配列（`Array[Array[Double]]`）、構造体の配列
-  - 構造体のローカル変数・戻り値・構造体リテラル（引数として読む・書くのだけ対応）
+  - 再帰するクロージャ、クロージャを値として保存・返す・普通の関数に渡すこと（呼び出しと上の配列メソッドだけ対応）
+  - 入れ子の配列（`Array[Array[Double]]`）、構造体の配列、配列を持つ構造体
+  - 構造体を引数・戻り値に持つ「生成された導関数」を、微分対象のコードから呼ぶこと（構造体を使う二階微分）
   - タプルの一般的な使い方（戻り値と `let (..) = ...` だけ対応）
   - 値付きの `break`、ラベル付きループ、`match`、`loop`、Option / Result
   - 配列のエイリアス（`let ys = xs` のような共有。`xs.copy()` は可）
   - グローバル変数への代入
+- 構造体の別名は近似している。`let q = p` は同じフィールドを共有するが、`let mut q = p` はコピーになる。追跡できない別名（クロージャの引数など）を通じて引数の構造体に書き込むと、エラーにする。
 - 型推論は簡易的なので、整数リテラルは文脈から Double か Int かを決める。
 - reverse モードでは、配列・構造体の引数に書き込む関数を呼べない。callee の副作用を巻き戻す仕組みが無いため（ただし、その呼び出しを含む関数を forward モードで微分するのはよい。`hvp_rosen` がこの形）。
 - テープは関数ごとに `Array` を使う。checkpointing や activity analysis はしていない。そのため、定数にも随伴変数を割り当てる。
@@ -181,7 +197,7 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 
 ## 結果
 
-`examples` で 18 件のテストがすべて通る。
+`examples` で 25 件のテストがすべて通る。
 
 - `f`: forward と reverse の値・勾配が有限差分と一致する。seed は線形にスケールする。
 - `rosenbrock`: 配列の勾配が有限差分と一致し、最小点では勾配が 0 になる。forward の JVP は ⟨grad, dir⟩ と一致する。
@@ -202,6 +218,15 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
   - `first_big`: 二重ループの中からの `return`
   - `power` / `odd_part`: 再帰と相互再帰
   - `model`: 構造体引数（`Duplicated` / `Dual`）、タプルの `let`、`min` / `@cmp.maximum` / `signum`、`floor().to_int()`、属性の無い Int helper
+- `structs`（構造体の値）: forward・reverse とも有限差分と一致する。
+  - `simulate`: 入れ子の構造体 `Body { pos : Vec2, .. }` の引数、ループ内で再代入される構造体のローカル変数、構造体を返す `vadd` / `vscale`
+  - `polar`: 構造体を返す関数（forward は値と接ベクトルの `Vec2`、reverse は `Vec2` の seed）
+  - `step`: 引数の構造体の入れ子のフィールドと部分構造体への書き込み。primal の副作用と、shadow の「seed → 勾配」の置き換えを確かめる
+  - `mixed`: ローカル構造体に書き込む callee、構造体を値とする `if`、`{ ..w, y: e }`
+- `closures`（クロージャ）: forward・reverse とも有限差分と一致する。
+  - `poly`: lambda とアロー関数、捕捉（後から同名を宣言しても元の変数を見る）、`map` / `fold` / `eachi`、捕捉した変数の書き換え
+  - `softmax_dot`: `fold` による最大値、`map`、`Array::makei` で書いた安定な softmax
+  - `soft_clip`: 途中で `return` するローカル関数、クロージャを受け取るクロージャ
 
 生成コードの例は `examples/funcs.g.mbt`、または `adgen/adgen_test.mbt` のスナップショットを参照。
 
@@ -223,12 +248,15 @@ reverse-over-reverse で内側がテープを使う場合は、エラーにす�
 - reverse を呼んだ後も、`Const` 扱いでない入力配列が元の値のままである
 - forward の JVP が ⟨勾配, 方向⟩ と一致する
 
-`ext` を付けると、さらに次の構文も混ぜる。
+`ext` を付けると、さらに次の構文も混ぜる（`full` はその上にクロージャと構造体も混ぜる）。
 
 - `continue` / `break`、`if .. { return e }`、`guard`
 - `for x in xs` / `for i, x in xs`
 - 配列リテラル、`xs.copy()`、ループの中の `Array::make`
 - `max` / `min` / `@cmp.minimum` / `abs`、グローバルの `const` / `let` 配列、`@math.PI`
+- `full` のみ
+  - クロージャ: `fn(t) { .. }` / `(t : Double) => ..` / `t => ..`、途中で `return` するローカル `fn`、`xs.map` / `xs.fold` / `xs.eachi`（捕捉した変数の書き換えを含む）
+  - 構造体: リテラル、`{ ..s, b: e }`、構造体を返す関数、フィールドの読み書き、引数の構造体に書き込む関数
 
 結果:
 

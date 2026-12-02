@@ -52,6 +52,12 @@ pub(all) enum Expr {
   Tuple(Array[Expr])
   ArrayLit(Array[Expr]) // `[a, b, c]`
   Field(Expr, String) // `p.x`
+  /// `P::{ a: e, .. }` / `{ ..p, a: e }`: type name, fields, spread source
+  StructLit(String?, Array[(String, Expr)], Expr?)
+  /// `fn(x, y : Double) -> T { .. }`, `x => e`, local `fn f(..) { .. }`
+  /// (params, result type, body, own name for local named functions)
+  Lambda(Array[(String, Ty?)], Ty?, Block, String?)
+  Labeled(String, Expr) // `init=e` in an argument list
 }
 
 ///|
@@ -77,6 +83,7 @@ pub(all) enum Stmt {
   Continue
   Guard(Expr, Block) // `guard c else { .. }`
   ForEach(String?, String, Expr, Block) // `for (i,)? x in xs { .. }`
+  FieldAssign(Expr, String, Expr) // `p.a.b = e`, `p.a += e`
 }
 
 ///|

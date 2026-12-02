@@ -8,8 +8,6 @@ import {
 // Values
 pub fn generate(String, source_name? : String) -> String raise ParseError
 
-pub fn lower_fn(Map[String, Sig], Map[String, Sig], Map[String, Ty], Map[String, StructDef], FnDecl) -> LFn raise ParseError
-
 pub fn parse_file(String) -> Array[FnDecl] raise ParseError
 
 pub fn parse_module(String) -> Module raise ParseError
@@ -54,6 +52,9 @@ pub(all) enum Expr {
   Tuple(Array[Expr])
   ArrayLit(Array[Expr])
   Field(Expr, String)
+  StructLit(String?, Array[(String, Expr)], Expr?)
+  Lambda(Array[(String, Ty?)], Ty?, Block, String?)
+  Labeled(String, Expr)
 }
 
 #derive(@debug.Debug)
@@ -78,7 +79,7 @@ pub(all) enum IExpr {
   IIndex(String, IExpr)
   ICond(IExpr, IExpr, IExpr)
   IField(String, String)
-  IStructZero(String, Array[String])
+  IStruct(String, Array[(String, IExpr)])
 }
 
 #derive(@debug.Debug)
@@ -124,6 +125,8 @@ pub(all) struct Module {
 pub(all) struct Sig {
   params : Array[Ty]
   rets : Array[Ty]
+  flat : String
+  writes : Array[Int32]
 }
 
 #derive(@debug.Debug)
@@ -141,6 +144,7 @@ pub(all) enum Stmt {
   Continue
   Guard(Expr, Block)
   ForEach(String?, String, Expr, Block)
+  FieldAssign(Expr, String, Expr)
 }
 
 #derive(@debug.Debug)

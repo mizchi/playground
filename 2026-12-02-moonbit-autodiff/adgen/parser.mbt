@@ -178,7 +178,15 @@ fn Parser::parse_args(self : Parser) -> Array[Expr] raise ParseError {
   self.expect("(")
   let args = []
   while !self.at(")") {
-    args.push(self.parse_expr())
+    let t1 = self.peek_at(1)
+    if self.peek().kind == Ident && t1.kind == Sym && t1.text == "=" {
+      // labeled argument `init=e`
+      let name = self.ident()
+      ignore(self.next())
+      args.push(Labeled(name, self.parse_expr()))
+    } else {
+      args.push(self.parse_expr())
+    }
     if self.at(",") {
       ignore(self.next())
     } else {
@@ -187,6 +195,114 @@ fn Parser::parse_args(self : Parser) -> Array[Expr] raise ParseError {
   }
   self.expect(")")
   args
+}
+
+///|
+/// `(x, y : Double)` of a closure.
+fn Parser::parse_lambda_params(
+  self : Parser,
+) -> Array[(String, Ty?)] raise ParseError {
+  self.expect("(")
+  let ps = []
+  while !self.at(")") {
+    let n = self.ident()
+    let ty = if self.at(":") {
+      ignore(self.next())
+      Some(self.parse_type())
+    } else {
+      None
+    }
+    ps.push((n, ty))
+    if self.at(",") {
+      ignore(self.next())
+    } else {
+      break
+    }
+  }
+  self.expect(")")
+  ps
+}
+
+///|
+/// The rest of `fn (name)? (params) (-> T)? { body }` after `fn` / the name.
+fn Parser::parse_fn_lambda(
+  self : Parser,
+  name : String?,
+) -> Expr raise ParseError {
+  let ps = self.parse_lambda_params()
+  let ret = if self.at("->") {
+    ignore(self.next())
+    Some(self.parse_type())
+  } else {
+    None
+  }
+  if self.at("raise") || self.at("noraise") || self.at("async") {
+    raise self.fail("closures that raise are not supported")
+  }
+  Lambda(ps, ret, self.parse_block(), name)
+}
+
+///|
+/// Body of an arrow function `.. => e`.
+fn Parser::parse_arrow_body(self : Parser) -> Block raise ParseError {
+  self.expect("=>")
+  { stmts: [], tail: Some(self.parse_expr()) }
+}
+
+///|
+/// Whether the `(` at the cursor starts the parameter list of `(..) => e`.
+fn Parser::at_arrow_params(self : Parser) -> Bool {
+  let mut depth = 0
+  let mut k = 0
+  while true {
+    let t = self.peek_at(k)
+    if t.kind == EOF {
+      return false
+    }
+    if t.kind == Sym && t.text == "(" {
+      depth += 1
+    } else if t.kind == Sym && t.text == ")" {
+      depth -= 1
+      if depth == 0 {
+        let n = self.peek_at(k + 1)
+        return n.kind == Sym && n.text == "=>"
+      }
+    }
+    k += 1
+  }
+  false
+}
+
+///|
+/// The fields of a struct literal, after its `{`.
+fn Parser::parse_struct_lit(
+  self : Parser,
+  name : String?,
+) -> Expr raise ParseError {
+  self.expect("{")
+  let fields = []
+  let mut spread = None
+  while !self.at("}") {
+    if self.at("..") {
+      ignore(self.next())
+      spread = Some(self.parse_expr())
+    } else {
+      let f = self.ident()
+      if self.at(":") {
+        ignore(self.next())
+        fields.push((f, self.parse_expr()))
+      } else {
+        fields.push((f, Var(f))) // punning: `{ x, y }`
+      }
+    }
+    if self.at(",") || self.at(";") {
+      ignore(self.next())
+    } else {
+      break
+    }
+  }
+  self.expect("}")
+  StructLit(name, fields, spread)
 }
 
 ///|
@@ -252,10 +368,20 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
           BoolLit(false)
         }
         "if" => self.parse_if()
+        "fn" => {
+          ignore(self.next())
+          self.parse_fn_lambda(None)
+        }
         _ => {
           ignore(self.next())
+          if self.at("=>") {
+            return Lambda([(t.text, None)], None, self.parse_arrow_body(), None)
+          }
           if self.at("::") {
             ignore(self.next())
+            if self.at("{") {
+              return self.parse_struct_lit(Some(t.text))
+            }
             let m = self.ident()
             Call(t.text + "::" + m, self.parse_args())
           } else if self.at("(") && !self.peek().nl_before {
@@ -266,7 +392,10 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
         }
       }
     Sym =>
-      if t.text == "(" {
+      if t.text == "(" && self.at_arrow_params() {
+        let ps = self.parse_lambda_params()
+        Lambda(ps, None, self.parse_arrow_body(), None)
+      } else if t.text == "(" {
         ignore(self.next())
         let e = self.parse_expr()
         if self.at(",") {
@@ -285,7 +414,14 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
           e
         }
       } else if t.text == "{" {
-        BlockE(self.parse_block())
+        let t1 = self.peek_at(1)
+        let t2 = self.peek_at(2)
+        if (t1.kind == Sym && t1.text == "..") ||
+          (t1.kind == Ident && t2.kind == Sym && t2.text == ":") {
+          self.parse_struct_lit(None)
+        } else {
+          BlockE(self.parse_block())
+        }
       } else if t.text == "[" {
         ignore(self.next())
         let es = []
@@ -419,6 +555,12 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise ParseError {
         }
         return if t.text == "break" { Break } else { Continue }
       }
+      "fn" if self.peek_at(1).kind == Ident => {
+        // a local named function
+        ignore(self.next())
+        let name = self.ident()
+        return Let(name, false, None, self.parse_fn_lambda(Some(name)))
+      }
       "guard" => {
         ignore(self.next())
         let cond = self.parse_expr()
@@ -436,6 +578,17 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise ParseError {
       ignore(self.next())
       ignore(self.next())
       return Assign(t.text, t1.text, self.parse_expr())
+    }
+    if t1.kind == Sym && t1.text == "." {
+      // `p.a.b = e`
+      let save = self.pos
+      let lhs = self.parse_postfix()
+      let op = self.peek()
+      if lhs is Field(_, _) && op.kind == Sym && is_assign_op(op.text) {
+        ignore(self.next())
+        return FieldAssign(lhs, op.text, self.parse_expr())
+      }
+      self.pos = save
     }
     if t1.kind == Sym && t1.text == "[" {
       let save = self.pos

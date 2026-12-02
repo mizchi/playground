@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Generate random differentiable MoonBit functions plus finite-difference
-checks for them. Usage: gen.py <out_dir> <seed> <count> [ext]
+checks for them. Usage: gen.py <out_dir> <seed> <count> [ext|full]
 
 With `ext`, the functions also use the syntax added later: break / continue /
 early return / guard, for-each loops, local array literals, allocation inside
 loops, `.copy()`, min / max / abs, global constants and `@math.PI`.
+`full` adds closures (lambdas, arrow functions, local `fn`s with an early
+return, `map` / `fold` / `eachi`, mutation of captured variables) and struct
+values (literals, locals, field reads / writes, calls returning or writing a
+struct).
 
 Every generated function has the signature
     fn fN(x : Double, y : Double, xs : Array[Double]) -> Double
@@ -19,10 +23,11 @@ N_XS = 4
 
 
 class Gen:
-    def __init__(self, rng, ext=False):
+    def __init__(self, rng, ext=False, full=False):
         self.rng = rng
         self.counter = 0
-        self.ext = ext
+        self.ext = ext or full
+        self.full = full
 
     def fresh(self, base):
         self.counter += 1
@@ -46,6 +51,8 @@ class Gen:
             return f"xs[{self.idx(scope)}]"
         if k < 0.8 and scope["tmp"]:
             return f"tmp[{self.idx(scope)}]"
+        if self.full and scope["structs"] and r.random() < 0.4:
+            return f"{r.choice(scope['structs'])}.{r.choice(['a', 'b'])}"
         if self.ext and r.random() < 0.4:
             return r.choice(["G1", f"garr[{self.idx(scope)}]", "@math.PI"])
         return r.choice(["0.5", "1.5", "2.0", "0.25", "3.0"])
@@ -55,6 +62,9 @@ class Gen:
         if depth <= 0 or r.random() < 0.25:
             return self.leaf(scope)
         a = lambda: self.expr(scope, depth - 1)
+        if self.full and scope["fns"] and r.random() < 0.15:
+            f, arity = r.choice(scope["fns"])
+            return f"{f}({', '.join(a() for _ in range(arity))})"
         k = r.randrange(21 if self.ext else 17)
         if k == 17:
             return f"({a()}).max({a()})"
@@ -111,7 +121,14 @@ class Gen:
         return out
 
     def inner(self, scope, **kw):
-        d = dict(scope, dbl=list(scope["dbl"]), muts=list(scope["muts"]), arrs=list(scope["arrs"]))
+        d = dict(
+            scope,
+            dbl=list(scope["dbl"]),
+            muts=list(scope["muts"]),
+            arrs=list(scope["arrs"]),
+            fns=list(scope["fns"]),
+            structs=list(scope["structs"]),
+        )
         d.update(kw)
         return d
 
@@ -174,7 +191,9 @@ class Gen:
         r = self.rng
         p = "  " * ind
         e = lambda d=2: self.expr(scope, d)
-        k = r.randrange(8)
+        k = r.randrange(14 if self.full else 8)
+        if k >= 8:
+            return self.full_stmt(scope, depth, ind, k)
         if k == 0 and scope.get("loop") == "for":
             return [f"{p}if {e(1)} > {e(1)} {{", f"{p}  continue", f"{p}}}"]
         if k == 1 and scope.get("loop"):
@@ -214,10 +233,88 @@ class Gen:
             return [f"{p}{a}[{self.idx(scope)}] = @math.sin({e()})"]
         return None
 
+    def body_scope(self, scope, params):
+        """Scope of a closure body: captures everything, plus its parameters."""
+        inner = self.inner(scope, loop=None)
+        inner["dbl"] += params
+        return inner
+
+    def full_stmt(self, scope, depth, ind, k):
+        r = self.rng
+        p = "  " * ind
+        e = lambda d=2: self.expr(scope, d)
+        if k == 8:
+            f = self.fresh("cl")
+            body = self.expr(self.body_scope(scope, ["t"]), 2)
+            form = r.randrange(3)
+            if form == 0:
+                line = f"{p}let {f} = fn(t) {{ {body} }}"
+            elif form == 1:
+                line = f"{p}let {f} = (t : Double) => {body}"
+            else:
+                line = f"{p}let {f} = t => {body}"
+            scope["fns"].append((f, 1))
+            return [line]
+        if k == 9:
+            f = self.fresh("lf")
+            bs = self.body_scope(scope, ["t", "u"])
+            lines = [
+                f"{p}fn {f}(t : Double, u : Double) -> Double {{",
+                f"{p}  if {self.expr(bs, 1)} > {self.expr(bs, 1)} {{",
+                f"{p}    return {self.expr(bs, 2)}",
+                f"{p}  }}",
+                f"{p}  {self.expr(bs, 2)}",
+                f"{p}}}",
+            ]
+            scope["fns"].append((f, 2))
+            return lines
+        if k == 10:
+            s = self.fresh("st")
+            form = r.randrange(3)
+            if form == 0 or not scope["structs"]:
+                line = f"{p}let {s} = Pt::{{ a: {e(1)}, b: {e(1)} }}"
+            elif form == 1:
+                line = f"{p}let {s} = pt_mix({r.choice(scope['structs'])}, {e(1)})"
+            else:
+                line = f"{p}let {s} = {{ ..{r.choice(scope['structs'])}, b: {e(1)} }}"
+            scope["structs"].append(s)
+            return [line]
+        if k == 11 and scope["structs"]:
+            s = r.choice(scope["structs"])
+            if r.random() < 0.5:
+                return [f"{p}pt_push({s}, {e(1)})"]
+            op = r.choice(["=", "+="])
+            return [f"{p}{s}.{r.choice(['a', 'b'])} {op} @math.tanh({e()})"]
+        if k == 12:
+            if r.random() < 0.5:
+                a = self.fresh("arr")
+                body = self.expr(self.body_scope(scope, ["t"]), 2)
+                scope["arrs"].append(a)
+                return [f"{p}let {a} = xs.map(t => {body})"]
+            v = self.fresh("v")
+            body = self.expr(self.body_scope(scope, ["t"]), 2)
+            line = f"{p}let {v} = xs.fold(init={e(1)}, (acc, t) => acc * 0.5 + {body})"
+            scope["dbl"].append(v)
+            return [line]
+        if k == 13 and scope["muts"]:
+            m = r.choice(scope["muts"])
+            body = self.expr(self.body_scope(scope, ["t"]), 2)
+            return [f"{p}xs.eachi(fn(ii, t) {{ {m} = {m} * 0.5 + 0.1 * ii.to_double() * {body} }})"]
+        return None
+
     def function(self, name):
         r = self.rng
         use_tmp = r.random() < 0.5
-        scope = {"dbl": ["x", "y"], "muts": [], "ints": [], "tmp": use_tmp, "arrs": [], "loop": None}
+        scope = {
+            "dbl": ["x", "y"],
+            "muts": [],
+            "ints": [],
+            "tmp": use_tmp,
+            "arrs": [],
+            "loop": None,
+            "fns": [],
+            "structs": [],
+        }
         body = []
         if use_tmp:
             body.append(f"  let tmp = Array::make({N_XS}, 0.0)")
@@ -243,6 +340,25 @@ const G1 : Double = 0.65
 
 ///|
 let garr : Array[Double] = [0.25, -0.5, 1.5, 0.125]
+"""
+
+STRUCTS = """///|
+pub(all) struct Pt {
+  mut a : Double
+  mut b : Double
+}
+
+///|
+#autodiff.differentiable
+fn pt_mix(s : Pt, k : Double) -> Pt {
+  { a: s.a * k + s.b, b: @math.sin(s.a) }
+}
+
+///|
+#autodiff.differentiable
+fn pt_push(s : Pt, k : Double) -> Unit {
+  s.a = s.a + @math.tanh(k * s.b)
+}
 """
 
 HELPER = """///|
@@ -325,12 +441,16 @@ fn check(
 
 def main():
     out_dir, seed, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    ext = len(sys.argv) > 4 and sys.argv[4] == "ext"
+    mode = sys.argv[4] if len(sys.argv) > 4 else ""
+    ext = mode in ("ext", "full")
+    full = mode == "full"
     rng = random.Random(seed)
     src = ["// Generated by fuzz/gen.py (seed=%d)." % seed, "", HELPER, GLOBALS]
+    if full:
+        src.append(STRUCTS)
     tests = [TEST_HEAD]
     for n in range(count):
-        g = Gen(rng, ext)
+        g = Gen(rng, ext, full)
         name = f"f{n}"
         src += g.function(name) + [""]
         tests.append(

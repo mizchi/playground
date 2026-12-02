@@ -183,8 +183,7 @@ fn Fwd::expr(self : Fwd, e : IExpr) -> (IExpr, IExpr?) {
       let t = opt_add(opt_mul(tx, px), opt_mul(ty, py))
       (v, t.map(fn(t) { b.atom("__d", t) }))
     }
-    IIntr(_, _) | IStructZero(_, _) => (e, None)
-    IField(v, f) => (e, self.tan_of(v).map(fn(t) { IField(t.to_name(), f) }))
+    IIntr(_, _) | IField(_, _) | IStruct(_, _) => (e, None)
     ICond(c, x, y) => {
       let (vx, tx) = self.expr(x)
       let (vy, ty) = self.expr(y)
@@ -255,13 +254,7 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
       }
       b.emit(IAlloc(a, k, iv))
     }
-    IFStore(v, f, e) => {
-      let (val, t) = self.expr(e)
-      if self.tan_of(v) is Some(tv) {
-        b.emit(IFStore(tv.to_name(), f, t.unwrap_or(num("0.0"))))
-      }
-      b.emit(IFStore(v, f, val))
-    }
+    IFStore(_, _, _) => abort("struct stores only appear in wrappers")
     IPush(a, e) => {
       let (val, t) = self.expr(e)
       b.emit(IPush(a, val))
@@ -300,14 +293,6 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
               }
             },
           )
-        } else if pty is TStruct(_) {
-          new_args.push(arg)
-          new_args.push(
-            match self.tan_of(arg.to_name()) {
-              Some(t) => t
-              None => self.ctx.zero_struct(arg.to_name(), pty)
-            },
-          )
         } else if pty == TDouble {
           let (va, ta) = self.expr(arg)
           new_args.push(va)
@@ -316,12 +301,19 @@ fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
           new_args.push(arg)
         }
       }
-      let touts = outs.map(fn(o) {
-        match o {
-          Some(v) => self.tan.get(v)
-          None => None
+      // the helper returns a tangent for each Double result
+      let rtys = callee.ret_types()
+      let touts = []
+      for k, o in outs {
+        if rtys[k] == TDouble {
+          touts.push(
+            match o {
+              Some(v) => self.tan.get(v)
+              None => None
+            },
+          )
         }
-      })
+      }
       b.emit(ICallS([..outs, ..touts], helper, new_args))
     }
   }
@@ -374,7 +366,9 @@ fn forward(
     }
   }
   g.stmts(src.body)
-  let tans = src.rets.map(fn(r) { g.tan.get(r).unwrap() })
+  let tans = src.rets
+    .filter(fn(r) { src.types.get(r) == Some(TDouble) })
+    .map(fn(r) { g.tan.get(r).unwrap() })
   let rets = match ret_act {
     "Const" => src.rets
     "Dual" => [..src.rets, ..tans]

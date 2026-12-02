@@ -7,12 +7,101 @@ priv struct LoopCtx {
 }
 
 ///|
+/// A struct value, scalarized: every scalar field (at any depth) lives in its
+/// own variable.
+priv enum SVal {
+  SLeaf(String)
+  SNode(String, Array[(String, SVal)]) // struct name, fields in order
+}
+
+///|
+/// The scalar variables of a struct value with their field paths (`a`, `q.b`).
+fn SVal::leaves(self : SVal) -> Array[(String, String)] {
+  let out = []
+  fn go(sv : SVal, path : String) -> Unit {
+    match sv {
+      SLeaf(v) => out.push((path, v))
+      SNode(_, fs) =>
+        for f in fs {
+          go(f.1, if path == "" { f.0 } else { path + "." + f.0 })
+        }
+    }
+  }
+
+  go(self, "")
+  out
+}
+
+///|
+fn SVal::child(self : SVal, f : String) -> SVal? {
+  match self {
+    SNode(_, fs) =>
+      for x in fs {
+        if x.0 == f {
+          return Some(x.1)
+        }
+      }
+    SLeaf(_) => ()
+  }
+  None
+}
+
+///|
+/// Scalar leaves of struct `n`: (path, type, writable). A leaf is writable
+/// when a field on its path is `mut`.
+fn struct_leaves(
+  structs : Map[String, StructDef],
+  n : String,
+) -> Array[(String, Ty, Bool)] {
+  let out = []
+  fn go(n : String, path : String, m : Bool) -> Unit {
+    guard structs.get(n) is Some(sd) else { return }
+    for f in sd.fields {
+      let p = if path == "" { f.0 } else { path + "." + f.0 }
+      match f.1 {
+        TStruct(m2) => go(m2, p, m || f.2)
+        t => out.push((p, t, m || f.2))
+      }
+    }
+  }
+
+  go(n, "", false)
+  out
+}
+
+///|
+/// A non-recursive local function, inlined at each call.
+priv struct Closure {
+  params : Array[(String, Ty?)]
+  ret : Ty?
+  body : Block
+  scopes : Array[Map[String, String]] // scopes at the definition
+}
+
+///|
+/// An argument of an inlined closure: source code, or an already lowered value.
+priv enum Arg {
+  ASrc(Expr)
+  AIr(IExpr, Ty)
+}
+
+///|
+/// A lowered struct value; `owner` is the temporary holding it when it was
+/// freshly built (a literal, a call result), so it can be bound without a copy.
+priv struct SRes {
+  n : String
+  sv : SVal
+  owner : String?
+}
+
+///|
 priv struct Lowerer {
   sigs : Map[String, Sig] // callable differentiable functions
   plain : Map[String, Sig] // known but non-differentiable source functions
   globals : Map[String, Ty]
+  structs : Map[String, StructDef]
   decl : FnDecl
-  scopes : Array[Map[String, String]] // source name -> unique name
+  mut scopes : Array[Map[String, String]] // source name -> unique name
   types : Map[String, Ty]
   locals : Array[(String, Ty)]
   used_names : Set[String]
@@ -20,7 +109,11 @@ priv struct Lowerer {
   hint_scopes : Array[Map[String, Ty]]
   mut rets : Array[String]
   mut done : String? // set by an early `return`
-  loops : Array[LoopCtx]
+  mut loops : Array[LoopCtx]
+  svals : Map[String, SVal] // struct variables (unique name -> fields)
+  closures : Map[String, Closure] // local functions (unique name -> closure)
+  inlining : Array[String]
+  hinting : Set[String]
 }
 
 ///|
@@ -91,15 +184,565 @@ fn Lowerer::bind(
   if src.contains("__") {
     raise self.err("identifiers containing `__` are reserved (`\{src}`)")
   }
-  if ty is TStruct(_) {
-    raise self.err(
-      "struct values are only supported as function parameters (`\{src}`)",
-    )
-  }
   let u = self.fresh(src, ty)
   self.scopes[self.scopes.length() - 1].set(src, u)
   u
 }
+
+///|
+/// Make the source name `src` refer to the existing unique name `u`.
+fn Lowerer::bind_as(self : Lowerer, src : String, u : String) -> Unit raise ParseError {
+  if src.contains("__") {
+    raise self.err("identifiers containing `__` are reserved (`\{src}`)")
+  }
+  self.scopes[self.scopes.length() - 1].set(src, u)
+}
+
+///|
+/// A unique name that is not a local variable (struct or closure handles).
+fn Lowerer::fresh_handle(self : Lowerer, base : String, ty : Ty) -> String {
+  let mut name = base
+  let mut k = 1
+  while self.used_names.contains(name) {
+    name = "\{base}__\{k}"
+    k += 1
+  }
+  self.used_names.insert(name)
+  self.types.set(name, ty)
+  name
+}
+
+///|
+fn Lowerer::struct_def(
+  self : Lowerer,
+  n : String,
+) -> StructDef raise ParseError {
+  match self.structs.get(n) {
+    Some(sd) => sd
+    None =>
+      raise self.err(
+        "unknown struct `\{n}` (structs must be defined in the same file)",
+      )
+  }
+}
+
+///|
+/// Fresh scalar variables for a value of struct `n`, named `base_field`.
+/// Parameters are not locals.
+fn Lowerer::make_sval(
+  self : Lowerer,
+  base : String,
+  n : String,
+  param : Bool,
+) -> SVal raise ParseError {
+  let sd = self.struct_def(n)
+  let fs = []
+  for f in sd.fields {
+    if f.0.contains("__") {
+      raise self.err("field names containing `__` are reserved (`\{f.0}`)")
+    }
+    let name = base + "_" + f.0
+    match f.1 {
+      TStruct(m) => fs.push((f.0, self.make_sval(name, m, param)))
+      TDouble | TInt | TBool =>
+        fs.push(
+          (
+            f.0,
+            SLeaf(
+              if param {
+                self.fresh_handle(name, f.1)
+              } else {
+                self.fresh(name, f.1)
+              },
+            ),
+          ),
+        )
+      t =>
+        raise self.err(
+          "field `\{f.0} : \{t.to_moonbit()}` of `\{n}` is not supported (struct fields must be Double, Int, Bool or structs)",
+        )
+    }
+  }
+  SNode(n, fs)
+}
+
+///|
+/// A new struct variable (a handle plus one local per scalar field).
+fn Lowerer::new_struct(
+  self : Lowerer,
+  base : String,
+  n : String,
+) -> String raise ParseError {
+  let h = self.fresh_handle(base, TStruct(n))
+  self.svals.set(h, self.make_sval(h, n, false))
+  h
+}
+
+///|
+/// Copy struct `src` into `dst`, staging through temporaries when the two
+/// overlap (e.g. `q = { a: q.b, b: q.a }`).
+fn Lowerer::copy_struct(
+  self : Lowerer,
+  dst : SVal,
+  src : SVal,
+  out : Array[IStmt],
+) -> Unit {
+  let d = dst.leaves()
+  let s = src.leaves()
+  let dset = Set([])
+  for x in d {
+    dset.insert(x.1)
+  }
+  let mut clash = false
+  for i, x in s {
+    if x.1 != d[i].1 && dset.contains(x.1) {
+      clash = true
+    }
+  }
+  let vals = []
+  for x in s {
+    if clash {
+      let t = self.fresh("__t", self.types.get(x.1).unwrap())
+      out.push(IAssign(t, IVar(x.1)))
+      vals.push(t)
+    } else {
+      vals.push(x.1)
+    }
+  }
+  for i, x in d {
+    if x.1 != vals[i] {
+      out.push(IAssign(x.1, IVar(vals[i])))
+    }
+  }
+}
+
+///|
+/// The struct whose fields are exactly `names` (or include them, with a
+/// spread), for literals without a type name.
+fn Lowerer::infer_struct(self : Lowerer, names : Array[String]) -> String? {
+  let found = []
+  for n, sd in self.structs {
+    if sd.fields.length() == names.length() &&
+      names.iter().all(fn(x) { sd.fields.iter().any(fn(f) { f.0 == x }) }) {
+      found.push(n)
+    }
+  }
+  if found.length() == 1 {
+    Some(found[0])
+  } else {
+    None
+  }
+}
+
+///|
+fn Lowerer::closure_handle(self : Lowerer, name : String) -> String? {
+  match self.scoped(name) {
+    Some(u) if self.closures.contains(u) => Some(u)
+    _ => None
+  }
+}
+
+///|
+/// Register a closure; the scopes visible at its definition are snapshotted
+/// so that later shadowing does not change what it refers to.
+fn Lowerer::def_closure(
+  self : Lowerer,
+  base : String,
+  params : Array[(String, Ty?)],
+  ret : Ty?,
+  body : Block,
+  self_name : String?,
+) -> String {
+  let h = self.fresh_handle(base, TUnit)
+  let snap = self.scopes.map(fn(m) {
+    let c : Map[String, String] = Map([])
+    for k, v in m {
+      c.set(k, v)
+    }
+    c
+  })
+  if self_name is Some(n) {
+    snap[snap.length() - 1].set(n, h)
+  }
+  // a trailing `return e` is the same as a tail expression
+  let body = match body.stmts.last() {
+    Some(Return(r)) if body.tail is None =>
+      { stmts: body.stmts[0:body.stmts.length() - 1].to_owned(), tail: r }
+    _ => body
+  }
+  self.closures.set(h, { params, ret, body, scopes: snap })
+  h
+}
+
+///|
+/// The closure an expression denotes, if any (a lambda or a closure variable).
+fn Lowerer::closure_of(self : Lowerer, e : Expr) -> String? {
+  match e {
+    Var(x) => self.closure_handle(x)
+    Lambda(ps, ret, body, _) => Some(self.def_closure("__fn", ps, ret, body, None))
+    _ => None
+  }
+}
+
+///|
+fn Lowerer::arg_hint(self : Lowerer, a : Arg) -> Ty? {
+  match a {
+    ASrc(e) => self.hint(e)
+    AIr(_, t) => Some(t)
+  }
+}
+
+///|
+/// Result type of calling closure `h` with `args`.
+fn Lowerer::closure_ret(self : Lowerer, h : String, args : Array[Arg]) -> Ty? {
+  let c = self.closures.get(h).unwrap()
+  if c.ret is Some(t) {
+    return Some(t)
+  }
+  if self.hinting.contains(h) {
+    return None
+  }
+  self.hinting.insert(h)
+  let m : Map[String, Ty] = Map([])
+  for i, p in c.params {
+    let t = match p.1 {
+      Some(t) => Some(t)
+      None => if i < args.length() { self.arg_hint(args[i]) } else { None }
+    }
+    if t is Some(t) {
+      m.set(p.0, t)
+    }
+  }
+  self.hint_scopes.push(m)
+  let r = self.hint_block(c.body)
+  self.hint_scopes.pop() |> ignore
+  self.hinting.remove(h)
+  r
+}
+
+///|
+/// Inline a call of closure `h`: arguments are evaluated in the caller's
+/// scope, the body in the closure's own scope; its result goes to `into`.
+fn Lowerer::inline_call(
+  self : Lowerer,
+  h : String,
+  args : Array[Arg],
+  into : Array[String],
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  let c = self.closures.get(h).unwrap()
+  if c.params.length() != args.length() {
+    raise self.err(
+      "closure takes \{c.params.length()} argument(s) but \{args.length()} were given",
+    )
+  }
+  if self.inlining.contains(h) {
+    raise self.err("recursive local functions are not supported")
+  }
+  let pm : Map[String, String] = Map([])
+  for i, p in c.params {
+    let (pn, pt) = p
+    if pn.contains("__") {
+      raise self.err("identifiers containing `__` are reserved (`\{pn}`)")
+    }
+    match args[i] {
+      AIr(ie, t) => {
+        let v = self.fresh(pn, t)
+        out.push(IAssign(v, ie))
+        pm.set(pn, v)
+      }
+      ASrc(a) =>
+        match self.closure_of(a) {
+          Some(ch) => pm.set(pn, ch)
+          None => {
+            let ty = match pt {
+              Some(t) => t
+              None =>
+                match self.hint(a) {
+                  Some(t) => t
+                  None => TDouble
+                }
+            }
+            match ty {
+              TStruct(n) => {
+                let r = self.lower_struct(a, Some(n), out)
+                pm.set(pn, self.struct_handle(pn, r))
+              }
+              _ if ty.is_array() => pm.set(pn, self.array_var(a))
+              _ => {
+                let v = self.fresh(pn, ty)
+                out.push(IAssign(v, self.lower_expr(a, ty, out)))
+                pm.set(pn, v)
+              }
+            }
+          }
+        }
+    }
+  }
+  let saved_scopes = self.scopes
+  let saved_rets = self.rets
+  let saved_done = self.done
+  let saved_loops = self.loops
+  self.scopes = [..c.scopes, pm]
+  self.rets = into
+  self.done = None
+  self.loops = []
+  self.inlining.push(h)
+  let body = self.lower_block(c.body, into)
+  self.inlining.pop() |> ignore
+  if self.done is Some(d) {
+    out.push(IAssign(d, IBool(false)))
+  }
+  for s in body {
+    out.push(s)
+  }
+  self.scopes = saved_scopes
+  self.rets = saved_rets
+  self.done = saved_done
+  self.loops = saved_loops
+}
+
+///|
+/// A handle for a lowered struct value: its owner when fresh, otherwise a new
+/// handle sharing the fields (an alias, like MoonBit's reference semantics).
+fn Lowerer::struct_handle(self : Lowerer, base : String, r : SRes) -> String {
+  match r.owner {
+    Some(o) => o
+    None => {
+      let h = self.fresh_handle(base, TStruct(r.n))
+      self.svals.set(h, r.sv)
+      h
+    }
+  }
+}
+
+///|
+/// The array variable an expression denotes.
+fn Lowerer::array_var(self : Lowerer, e : Expr) -> String raise ParseError {
+  match e {
+    Var(x) => {
+      let u = self.lookup(x)
+      if self.types.get(u) is Some(t) && t.is_array() {
+        u
+      } else {
+        raise self.err("`\{x}` is not an array")
+      }
+    }
+    _ => raise self.err("array arguments must be variables")
+  }
+}
+
+///|
+/// Evaluate a struct-valued expression.
+fn Lowerer::lower_struct(
+  self : Lowerer,
+  e : Expr,
+  expected : String?,
+  out : Array[IStmt],
+) -> SRes raise ParseError {
+  match e {
+    Var(x) => {
+      let u = self.lookup(x)
+      match (self.types.get(u), self.svals.get(u)) {
+        (Some(TStruct(n)), Some(sv)) => { n, sv, owner: None }
+        _ => raise self.err("`\{x}` is not a struct")
+      }
+    }
+    Field(r, f) => {
+      let pr = self.lower_struct(r, None, out)
+      let ft = match self.struct_def(pr.n).fields.search_by(fn(x) { x.0 == f }) {
+        Some(i) => self.struct_def(pr.n).fields[i].1
+        None => raise self.err("`\{pr.n}` has no field `\{f}`")
+      }
+      match (ft, pr.sv.child(f)) {
+        (TStruct(m), Some(c)) => { n: m, sv: c, owner: None }
+        _ => raise self.err("field `\{f}` of `\{pr.n}` is not a struct")
+      }
+    }
+    StructLit(nm, fields, spread) => {
+      let sp = match spread {
+        Some(x) => {
+          let want = match nm {
+            Some(n) => Some(n)
+            None => expected
+          }
+          Some(self.lower_struct(x, want, out))
+        }
+        None => None
+      }
+      let n = match (nm, sp, expected) {
+        (Some(n), _, _) => n
+        (None, Some(r), _) => r.n
+        (None, None, Some(n)) => n
+        (None, None, None) =>
+          match self.infer_struct(fields.map(fn(f) { f.0 })) {
+            Some(n) => n
+            None =>
+              raise self.err("cannot infer the type of a struct literal; write `Name::{ .. }`")
+          }
+      }
+      let sd = self.struct_def(n)
+      for f in fields {
+        if !sd.fields.iter().any(fn(x) { x.0 == f.0 }) {
+          raise self.err("`\{n}` has no field `\{f.0}`")
+        }
+      }
+      let tmp = self.new_struct("__s", n)
+      let tsv = self.svals.get(tmp).unwrap()
+      for fd in sd.fields {
+        let target = tsv.child(fd.0).unwrap()
+        let given = match fields.search_by(fn(x) { x.0 == fd.0 }) {
+          Some(i) => Some(fields[i].1)
+          None => None
+        }
+        match (given, target) {
+          (Some(v), SLeaf(t)) => out.push(IAssign(t, self.lower_expr(v, fd.1, out)))
+          (Some(v), SNode(m, _)) => {
+            let r = self.lower_struct(v, Some(m), out)
+            self.copy_struct(target, r.sv, out)
+          }
+          (None, _) =>
+            match sp {
+              Some(r) => self.copy_struct(target, r.sv.child(fd.0).unwrap(), out)
+              None => raise self.err("missing field `\{fd.0}` in a `\{n}` literal")
+            }
+        }
+      }
+      { n, sv: tsv, owner: Some(tmp) }
+    }
+    Call(f, args) =>
+      match self.closure_handle(f) {
+        Some(h) => {
+          let n = match self.closure_ret(h, srcs(args)) {
+            Some(TStruct(n)) => n
+            _ =>
+              match expected {
+                Some(n) => n
+                None => raise self.err("`\{f}` does not return a struct")
+              }
+          }
+          let tmp = self.new_struct("__s", n)
+          self.inline_call(h, srcs(args), [tmp], out)
+          { n, sv: self.svals.get(tmp).unwrap(), owner: Some(tmp) }
+        }
+        None => {
+          let (iargs, sig, extra) = self.lower_call_args(f, args, out)
+          guard sig.rets is [TStruct(n)] else {
+            raise self.err("`\{f}` does not return a struct")
+          }
+          let tmp = self.new_struct("__s", n)
+          let sv = self.svals.get(tmp).unwrap()
+          let outs : Array[String?] = sv.leaves().map(fn(l) { Some(l.1) })
+          out.push(ICallS([..outs, ..extra], sig.flat, iargs))
+          { n, sv, owner: Some(tmp) }
+        }
+      }
+    If(_, _, _) | BlockE(_) => {
+      let n = match self.hint(e) {
+        Some(TStruct(n)) => n
+        _ =>
+          match expected {
+            Some(n) => n
+            None => raise self.err("cannot infer the struct type of this expression")
+          }
+      }
+      let tmp = self.new_struct("__s", n)
+      match e {
+        If(c, t, el) => {
+          let cond = self.lower_expr(c, TBool, out)
+          let then_ = self.lower_block(t, [tmp])
+          let else_ = match el {
+            Some(b) => self.lower_block(b, [tmp])
+            None => raise self.err("`if` used as a value needs an `else`")
+          }
+          out.push(IIf(cond, then_, else_))
+        }
+        BlockE(b) =>
+          for s in self.lower_block(b, [tmp]) {
+            out.push(s)
+          }
+        _ => ()
+      }
+      { n, sv: self.svals.get(tmp).unwrap(), owner: Some(tmp) }
+    }
+    _ => raise self.err("expected a struct value")
+  }
+}
+
+///|
+/// `for i in 0..<n` over an index, in IR.
+fn Lowerer::index_loop(
+  self : Lowerer,
+  n : IExpr,
+  body : (IExpr, Array[IStmt]) -> Unit raise ParseError,
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  let hi = self.fresh("__hi", TInt)
+  out.push(IAssign(hi, n))
+  let i = self.fresh("__it", TInt)
+  out.push(IAssign(i, INum("0")))
+  let b = []
+  body(IVar(i), b)
+  b.push(IAssign(i, IBin("+", IVar(i), INum("1"))))
+  out.push(IWhile(IBin("<", IVar(i), IVar(hi)), b))
+}
+
+///|
+/// The closure argument of an array method such as `xs.map(f)`.
+fn Lowerer::closure_arg(
+  self : Lowerer,
+  m : String,
+  e : Expr,
+) -> String raise ParseError {
+  match self.closure_of(e) {
+    Some(h) => h
+    None =>
+      raise self.err(
+        "the argument of `.\{m}()` must be a closure (`fn(x) { .. }`, `x => ..` or a local function)",
+      )
+  }
+}
+
+///|
+/// `let ys = xs.map(f)` / `xs.mapi(f)` / `Array::makei(n, f)`.
+fn Lowerer::lower_map(
+  self : Lowerer,
+  name : String,
+  ann : Ty?,
+  fixed : Bool,
+  len : IExpr,
+  h : String,
+  args : (IExpr) -> Array[Arg],
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  let probe = args(INum("0"))
+  let elem = match ann {
+    Some(TArray(t)) | Some(TFixedArray(t)) => t
+    _ =>
+      match self.closure_ret(h, probe) {
+        Some(t) => t
+        None => TDouble
+      }
+  }
+  if !(elem is (TDouble | TInt | TBool)) {
+    raise self.err("`\{name}`: only arrays of Double, Int or Bool can be built")
+  }
+  let ty = if fixed { TFixedArray(elem) } else { TArray(elem) }
+  let u = self.fresh(name, ty)
+  let n = self.atomize(len, TInt, out)
+  out.push(IAlloc(u, n, zero_of(elem)))
+  self.index_loop(
+    n,
+    fn(i, b) raise ParseError {
+      let t = self.fresh("__m", elem)
+      self.inline_call(h, args(i), [t], b)
+      b.push(IStore(u, i, IVar(t)))
+    },
+    out,
+  )
+  self.bind_as(name, u)
+}
+
 
 ///|
 fn Lowerer::ty_of_var(self : Lowerer, name : String) -> Ty? {
@@ -166,12 +809,16 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
         } else {
           Some(TDouble)
         }
+      } else if self.closure_handle(f) is Some(h) {
+        self.closure_ret(h, srcs(args))
       } else {
         match self.call_sig(f) {
           Some({ rets: [t], .. }) => Some(t)
           _ => None
         }
       }
+    Method(_, "fold", [Labeled(_, init), _]) | Method(_, "fold", [init, _]) =>
+      self.hint(init)
     Method(_, "length" | "to_int", _) => Some(TInt)
     Method(r, "copy" | "min" | "max", _) => self.hint(r)
     Method(_, _, _) => Some(TDouble)
@@ -181,6 +828,14 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
         _ => None
       }
     Field(r, f) => self.field_type(self.hint(r), f)
+    StructLit(Some(n), _, _) => Some(TStruct(n))
+    StructLit(None, fields, spread) =>
+      match spread {
+        Some(x) => self.hint(x)
+        None => self.infer_struct(fields.map(fn(f) { f.0 })).map(fn(n) { TStruct(n) })
+      }
+    Lambda(_, _, _, _) => None
+    Labeled(_, x) => self.hint(x)
     If(_, t, el) =>
       match self.hint_block(t) {
         Some(TUnit) | None =>
@@ -322,6 +977,27 @@ fn Lowerer::lower_method(
         Var(a) => IIntr("length", [IVar(self.lookup(a))])
         _ => raise self.err("`.length()` is only supported on variables")
       }
+    ("fold", [Labeled("init", init), f]) | ("fold", [init, f]) => {
+      let a = self.array_var(recv)
+      let elem = elem_type(self.types.get(a).unwrap())
+      let h = self.closure_arg("fold", f)
+      let t = match self.hint(init) {
+        Some(t) => t
+        None => expected
+      }
+      let acc = self.fresh("__acc", t)
+      out.push(IAssign(acc, self.lower_expr(init, t, out)))
+      self.index_loop(
+        IIntr("length", [IVar(a)]),
+        fn(i, b) raise ParseError {
+          self.inline_call(h, [AIr(IVar(acc), t), AIr(IIndex(a, i), elem)], [
+            acc,
+          ], b)
+        },
+        out,
+      )
+      IVar(acc)
+    }
     _ => raise self.err("unsupported method `.\{m}()`")
   }
 }
@@ -346,7 +1022,14 @@ fn Lowerer::lower_expr(
       if x.has_prefix("@") {
         raise self.err("unsupported constant `\{x}`")
       } else {
-        IVar(self.lookup(x))
+        let u = self.lookup(x)
+        if self.closures.contains(u) {
+          raise self.err("the closure `\{x}` can only be called")
+        }
+        if self.types.get(u) is Some(TStruct(_)) {
+          raise self.err("the struct `\{x}` is used where a number is expected")
+        }
+        IVar(u)
       }
     Bin("&&" | "||" as op, a, b) => {
       let ia = self.lower_expr(a, TBool, out)
@@ -392,15 +1075,20 @@ fn Lowerer::lower_expr(
         }
         _ => raise self.err("indexing is only supported on variables")
       }
-    Field(Var(x), f) => {
-      let u = self.lookup(x)
-      if self.field_type(self.types.get(u), f) is None {
-        raise self.err("`\{x}` has no supported field `\{f}`")
+    Field(r, f) => {
+      let pr = self.lower_struct(r, None, out)
+      match pr.sv.child(f) {
+        Some(SLeaf(v)) => IVar(v)
+        Some(SNode(_, _)) =>
+          raise self.err("the struct field `.\{f}` is used where a number is expected")
+        None => raise self.err("`\{pr.n}` has no field `\{f}`")
       }
-      IField(u, f)
     }
-    Field(_, f) =>
-      raise self.err("field access `.\{f}` is only supported on variables")
+    StructLit(_, _, _) =>
+      raise self.err("a struct literal is used where a number is expected")
+    Lambda(_, _, _, _) =>
+      raise self.err("closures can only be bound with `let` or passed to array methods")
+    Labeled(l, _) => raise self.err("labeled argument `\{l}=` is not supported here")
     If(c, t, el) => {
       let ty = match self.hint(e) {
         Some(TUnit) | None => expected
@@ -479,10 +1167,25 @@ fn Lowerer::lower_call(
       out,
     )
   }
-  let (iargs, sig) = self.lower_call_args(f, args, out)
+  if self.closure_handle(f) is Some(h) {
+    let t = match self.closure_ret(h, srcs(args)) {
+      Some(TUnit) | None => expected
+      Some(t) => t
+    }
+    if t is (TStruct(_) | TTuple(_)) {
+      raise self.err("`\{f}` does not return a number")
+    }
+    let tmp = self.fresh("__call", t)
+    self.inline_call(h, srcs(args), [tmp], out)
+    return IVar(tmp)
+  }
+  let (iargs, sig, extra) = self.lower_call_args(f, args, out)
+  if sig.rets is [TStruct(_)] {
+    raise self.err("the struct result of `\{f}` is used where a number is expected")
+  }
   if sig.rets is [t] && t != TUnit {
     let tmp = self.fresh("__call", t)
-    out.push(ICallS([Some(tmp)], f, iargs))
+    out.push(ICallS([Some(tmp), ..extra], sig.flat, iargs))
     IVar(tmp)
   } else {
     raise self.err(
@@ -497,8 +1200,12 @@ fn Lowerer::lower_call_args(
   f : String,
   args : Array[Expr],
   out : Array[IStmt],
-) -> (Array[IExpr], Sig) raise ParseError {
+) -> (Array[IExpr], Sig, Array[String?]) raise ParseError {
   let sig = match self.sigs.get(f) {
+    Some(sig) if sig.flat == "" =>
+      raise self.err(
+        "`\{f}` has struct parameters or results; calling it from differentiated code is not supported",
+      )
     Some(sig) => sig
     None =>
       match self.plain.get(f) {
@@ -524,18 +1231,36 @@ fn Lowerer::lower_call_args(
     raise self.err("arity mismatch calling `\{f}`")
   }
   let iargs = []
+  let extra = []
   for i, a in args {
     let pty = sig.params[i]
-    if pty.is_array() || pty is TStruct(_) {
-      match a {
-        Var(x) => iargs.push(IVar(self.lookup(x)))
-        _ => raise self.err("array and struct arguments must be variables")
+    if a is Labeled(l, _) {
+      raise self.err("labeled argument `\{l}=` is not supported")
+    }
+    match pty {
+      TStruct(n) => {
+        let r = self.lower_struct(a, Some(n), out)
+        if r.n != n {
+          raise self.err("expected a `\{n}` but got a `\{r.n}`")
+        }
+        for l in r.sv.leaves() {
+          iargs.push(IVar(l.1))
+        }
+        // a callee that writes the struct returns its writable fields
+        if sig.writes.contains(i) {
+          let leaves = r.sv.leaves()
+          for k, info in struct_leaves(self.structs, n) {
+            if info.2 {
+              extra.push(if r.owner is None { Some(leaves[k].1) } else { None })
+            }
+          }
+        }
       }
-    } else {
-      iargs.push(self.lower_expr(a, pty, out))
+      _ if pty.is_array() => iargs.push(IVar(self.array_var(a)))
+      _ => iargs.push(self.lower_expr(a, pty, out))
     }
   }
-  (iargs, sig)
+  (iargs, sig, extra)
 }
 
 ///|
@@ -555,7 +1280,7 @@ fn stmt_jumps(s : Stmt, in_nested_loop : Bool) -> Bool {
     Break | Continue => !in_nested_loop
     Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) =>
       expr_jumps(e, in_nested_loop)
-    IndexAssign(_, i, _, e) =>
+    IndexAssign(_, i, _, e) | FieldAssign(i, _, e) =>
       expr_jumps(i, in_nested_loop) || expr_jumps(e, in_nested_loop)
     Guard(c, b) =>
       expr_jumps(c, in_nested_loop) || block_jumps(b, in_nested_loop)
@@ -587,9 +1312,16 @@ fn expr_jumps(e : Expr, nested : Bool) -> Bool {
       })
     BlockE(b) => block_jumps(b, nested)
     Bin(_, a, b) | Index(a, b) => expr_jumps(a, nested) || expr_jumps(b, nested)
-    Un(_, a) | Field(a, _) => expr_jumps(a, nested)
+    Un(_, a) | Field(a, _) | Labeled(_, a) => expr_jumps(a, nested)
     Call(_, args) | Tuple(args) | ArrayLit(args) =>
       args.iter().any(fn(a) { expr_jumps(a, nested) })
+    StructLit(_, fs, sp) =>
+      fs.iter().any(fn(f) { expr_jumps(f.1, nested) }) ||
+      (match sp {
+        Some(x) => expr_jumps(x, nested)
+        None => false
+      })
+    Lambda(_, _, _, _) => false // a `return` inside leaves the closure only
     Method(r, _, args) =>
       expr_jumps(r, nested) || args.iter().any(fn(a) { expr_jumps(a, nested) })
     Num(_, _) | BoolLit(_) | Var(_) => false
@@ -708,6 +1440,23 @@ fn Lowerer::lower_loop(
 }
 
 ///|
+/// Call outputs for result targets: a struct target receives one output per
+/// scalar field.
+fn Lowerer::call_outs(self : Lowerer, vs : Array[String]) -> Array[String?] {
+  let outs = []
+  for v in vs {
+    match self.svals.get(v) {
+      Some(sv) =>
+        for l in sv.leaves() {
+          outs.push(Some(l.1))
+        }
+      None => outs.push(Some(v))
+    }
+  }
+  outs
+}
+
+///|
 /// Evaluate `e` (a tuple when there are several targets) into `vs`.
 fn Lowerer::assign_into(
   self : Lowerer,
@@ -723,28 +1472,57 @@ fn Lowerer::assign_into(
         raise self.err("expected a tuple of \{vs.length()} values")
       }
       // evaluate all components before assigning any result
-      let tmps = []
+      let tmps : Array[(IExpr?, SVal?)] = []
       for i, x in es {
-        let ty = self.types.get(vs[i]).unwrap()
-        tmps.push(self.atomize(self.lower_expr(x, ty, out), ty, out))
+        match self.types.get(vs[i]).unwrap() {
+          TStruct(n) => {
+            let r = self.lower_struct(x, Some(n), out)
+            let sv = if r.owner is Some(_) {
+              r.sv
+            } else {
+              let t = self.new_struct("__s", n)
+              let tsv = self.svals.get(t).unwrap()
+              self.copy_struct(tsv, r.sv, out)
+              tsv
+            }
+            tmps.push((None, Some(sv)))
+          }
+          ty =>
+            tmps.push(
+              (Some(self.atomize(self.lower_expr(x, ty, out), ty, out)), None),
+            )
+        }
       }
       for i, v in vs {
-        stmts.push(IAssign(v, tmps[i]))
+        match tmps[i] {
+          (Some(x), _) => stmts.push(IAssign(v, x))
+          (_, Some(sv)) => self.copy_struct(self.svals.get(v).unwrap(), sv, stmts)
+          _ => ()
+        }
       }
     }
+    Call(f, args) if vs.length() > 1 && self.closure_handle(f) is Some(h) =>
+      self.inline_call(h, srcs(args), vs, out)
     Call(f, args) if vs.length() > 1 => {
-      let (iargs, sig) = self.lower_call_args(f, args, out)
+      let (iargs, sig, extra) = self.lower_call_args(f, args, out)
       if sig.rets.length() != vs.length() {
         raise self.err("`\{f}` returns \{sig.rets.length()} values")
       }
-      stmts.push(ICallS(vs.map(fn(v) { Some(v) }), f, iargs))
+      stmts.push(ICallS([..self.call_outs(vs), ..extra], sig.flat, iargs))
     }
     _ if vs.length() > 1 =>
       raise self.err("expected a tuple of \{vs.length()} values")
-    _ => {
-      let iv = self.lower_expr(e, self.types.get(vs[0]).unwrap(), out)
-      stmts.push(IAssign(vs[0], iv))
-    }
+    _ =>
+      match self.types.get(vs[0]).unwrap() {
+        TStruct(n) => {
+          let r = self.lower_struct(e, Some(n), out)
+          self.copy_struct(self.svals.get(vs[0]).unwrap(), r.sv, stmts)
+        }
+        ty => {
+          let iv = self.lower_expr(e, ty, out)
+          stmts.push(IAssign(vs[0], iv))
+        }
+      }
   }
   // a value whose computation may have returned early is only stored when
   // it was actually produced
@@ -758,12 +1536,80 @@ fn Lowerer::assign_into(
 }
 
 ///|
+/// A fresh target for a value of type `t` (a struct handle for structs).
+fn Lowerer::target(self : Lowerer, base : String, t : Ty) -> String raise ParseError {
+  match t {
+    TStruct(n) => self.new_struct(base, n)
+    TTuple(_) | TUnit => raise self.err("unsupported value type `\{t.to_moonbit()}`")
+    _ => self.fresh(base, t)
+  }
+}
+
+///|
 fn Lowerer::lower_stmt(
   self : Lowerer,
   s : Stmt,
   out : Array[IStmt],
 ) -> Unit raise ParseError {
   match s {
+    Let(name, _, _, Lambda(ps, ret, body, self_name)) => {
+      if name.contains("__") {
+        raise self.err("identifiers containing `__` are reserved (`\{name}`)")
+      }
+      let h = self.def_closure(name, ps, ret, body, self_name)
+      self.bind_as(name, h)
+    }
+    Let(name, _, ann, Method(recv, "map" | "mapi" as m, [f])) => {
+      let a = self.array_var(recv)
+      let aty = self.types.get(a).unwrap()
+      let elem = elem_type(aty)
+      let h = self.closure_arg(m, f)
+      self.lower_map(
+        name,
+        ann,
+        aty is TFixedArray(_),
+        IIntr("length", [IVar(a)]),
+        h,
+        fn(i) {
+          if m == "map" {
+            [AIr(IIndex(a, i), elem)]
+          } else {
+            [AIr(i, TInt), AIr(IIndex(a, i), elem)]
+          }
+        },
+        out,
+      )
+    }
+    Let(name, _, ann, Call("Array::makei" | "FixedArray::makei" as ctor, [n, f])) => {
+      let len = self.lower_expr(n, TInt, out)
+      let h = self.closure_arg("makei", f)
+      self.lower_map(
+        name,
+        ann,
+        ctor == "FixedArray::makei",
+        len,
+        h,
+        fn(i) { [AIr(i, TInt)] },
+        out,
+      )
+    }
+    ExprS(Method(recv, "each" | "eachi" as m, [f])) => {
+      let a = self.array_var(recv)
+      let elem = elem_type(self.types.get(a).unwrap())
+      let h = self.closure_arg(m, f)
+      self.index_loop(
+        IIntr("length", [IVar(a)]),
+        fn(i, b) raise ParseError {
+          let args = if m == "each" {
+            [AIr(IIndex(a, i), elem)]
+          } else {
+            [AIr(i, TInt), AIr(IIndex(a, i), elem)]
+          }
+          self.inline_call(h, args, [], b)
+        },
+        out,
+      )
+    }
     Let(
       name,
       _,
@@ -820,21 +1666,52 @@ fn Lowerer::lower_stmt(
       let u = self.bind(name, ty)
       out.push(ICopy(u, a))
     }
+    LetTuple(pats, Call(f, args)) if self.closure_handle(f) is Some(h) => {
+      let ts = match self.closure_ret(h, srcs(args)) {
+        Some(TTuple(ts)) if ts.length() == pats.length() => ts
+        _ =>
+          raise self.err("`\{f}` does not return a tuple of \{pats.length()} values")
+      }
+      let vs = []
+      for i, p in pats {
+        vs.push(self.target(p.unwrap_or("__ign"), ts[i]))
+      }
+      self.inline_call(h, srcs(args), vs, out)
+      for i, p in pats {
+        if p is Some(name) {
+          self.bind_as(name, vs[i])
+        }
+      }
+    }
     LetTuple(pats, Call(f, args)) => {
-      let (iargs, sig) = self.lower_call_args(f, args, out)
+      let (iargs, sig, extra) = self.lower_call_args(f, args, out)
       if sig.rets.length() != pats.length() {
         raise self.err(
           "`\{f}` returns \{sig.rets.length()} values but the pattern has \{pats.length()}",
         )
       }
       let outs = []
+      let binds = []
       for i, p in pats {
-        match p {
-          None => outs.push(None)
-          Some(name) => outs.push(Some(self.bind(name, sig.rets[i])))
+        match (p, sig.rets[i]) {
+          (None, TStruct(n)) =>
+            for _ in struct_leaves(self.structs, n) {
+              outs.push(None)
+            }
+          (None, _) => outs.push(None)
+          (Some(name), t) => {
+            let v = self.target(name, t)
+            for o in self.call_outs([v]) {
+              outs.push(o)
+            }
+            binds.push((name, v))
+          }
         }
       }
-      out.push(ICallS(outs, f, iargs))
+      out.push(ICallS([..outs, ..extra], sig.flat, iargs))
+      for b in binds {
+        self.bind_as(b.0, b.1)
+      }
     }
     LetTuple(pats, Tuple(es)) => {
       if es.length() != pats.length() {
@@ -850,6 +1727,9 @@ fn Lowerer::lower_stmt(
       }
       for i, p in pats {
         if p is Some(name) {
+          if vals[i].1 is (TStruct(_) | TTuple(_)) {
+            raise self.err("tuple components must be numbers or booleans")
+          }
           let u = self.bind(name, vals[i].1)
           out.push(IAssign(u, vals[i].0))
         }
@@ -857,11 +1737,30 @@ fn Lowerer::lower_stmt(
     }
     LetTuple(_, _) =>
       raise self.err("tuple patterns must bind a function call or a tuple")
-    Let("_", _, _, Call(f, args)) if self.call_sig(f) is Some(_) => {
-      let (iargs, sig) = self.lower_call_args(f, args, out)
-      out.push(ICallS(sig.rets.map(fn(_) { None }), f, iargs))
+    Let("_", _, _, Call(f, args)) | ExprS(Call(f, args)) if self.closure_handle(f)
+      is Some(h) => {
+      let into = match self.closure_ret(h, srcs(args)) {
+        Some(TUnit) | None => []
+        Some(TTuple(ts)) => ts.map(fn(t) raise ParseError { self.target("__ign", t) })
+        Some(t) => [self.target("__ign", t)]
+      }
+      self.inline_call(h, srcs(args), into, out)
     }
-    Let(name, _, ann, value) => {
+    Let("_", _, _, Call(f, args)) if self.call_sig(f) is Some(_) => {
+      let (iargs, sig, extra) = self.lower_call_args(f, args, out)
+      let outs = []
+      for t in sig.rets {
+        match t {
+          TStruct(n) =>
+            for _ in struct_leaves(self.structs, n) {
+              outs.push(None)
+            }
+          _ => outs.push(None)
+        }
+      }
+      out.push(ICallS([..outs, ..extra], sig.flat, iargs))
+    }
+    Let(name, is_mut, ann, value) => {
       let ty = match ann {
         Some(t) => t
         None =>
@@ -869,6 +1768,18 @@ fn Lowerer::lower_stmt(
             Some(t) => t
             None => TInt
           }
+      }
+      if ty is TStruct(n) {
+        let r = self.lower_struct(value, Some(n), out)
+        if r.owner is None && is_mut {
+          // a `let mut` struct is a copy (it may be reassigned as a whole)
+          let h = self.new_struct(name, r.n)
+          self.copy_struct(self.svals.get(h).unwrap(), r.sv, out)
+          self.bind_as(name, h)
+        } else {
+          self.bind_as(name, self.struct_handle(name, r))
+        }
+        return
       }
       if ty.is_array() {
         raise self.err(
@@ -881,7 +1792,18 @@ fn Lowerer::lower_stmt(
     }
     Assign(name, op, value) => {
       let u = self.lookup_mut(name)
+      if self.closures.contains(u) {
+        raise self.err("cannot assign to the closure `\{name}`")
+      }
       let ty = self.types.get(u).unwrap()
+      if ty is TStruct(n) {
+        if op != "=" {
+          raise self.err("`\{op}` is not supported on structs")
+        }
+        let r = self.lower_struct(value, Some(n), out)
+        self.copy_struct(self.svals.get(u).unwrap(), r.sv, out)
+        return
+      }
       if ty.is_array() {
         raise self.err("array assignment (`\{name} = ..`) is not supported")
       }
@@ -902,6 +1824,35 @@ fn Lowerer::lower_stmt(
       )
       out.push(IStore(u, ii, iv))
     }
+    FieldAssign(Field(base, f) as lhs, op, value) => {
+      let pr = self.lower_struct(base, None, out)
+      if pr.owner is Some(_) {
+        raise self.err("cannot assign to a field of a temporary struct")
+      }
+      let sd = self.struct_def(pr.n)
+      let fd = match sd.fields.search_by(fn(x) { x.0 == f }) {
+        Some(i) => sd.fields[i]
+        None => raise self.err("`\{pr.n}` has no field `\{f}`")
+      }
+      if !fd.2 {
+        raise self.err("field `\{f}` of `\{pr.n}` is not `mut`")
+      }
+      match (pr.sv.child(f).unwrap(), fd.1) {
+        (SLeaf(v), ty) =>
+          out.push(
+            IAssign(v, self.lower_expr(desugar_op(op, lhs, value), ty, out)),
+          )
+        (target, TStruct(m)) => {
+          if op != "=" {
+            raise self.err("`\{op}` is not supported on structs")
+          }
+          let r = self.lower_struct(value, Some(m), out)
+          self.copy_struct(target, r.sv, out)
+        }
+        _ => ()
+      }
+    }
+    FieldAssign(_, _, _) => raise self.err("unsupported assignment target")
     ExprS(If(c, t, el)) => {
       let cond = self.lower_expr(c, TBool, out)
       let then_ = self.lower_block(t, [])
@@ -916,8 +1867,8 @@ fn Lowerer::lower_stmt(
         out.push(st)
       }
     ExprS(Call(f, args)) if self.call_sig(f) is Some({ rets: [], .. }) => {
-      let (iargs, _) = self.lower_call_args(f, args, out)
-      out.push(ICallS([], f, iargs))
+      let (iargs, sig, extra) = self.lower_call_args(f, args, out)
+      out.push(ICallS(extra, sig.flat, iargs))
     }
     ExprS(_) => raise self.err("unsupported expression statement")
     Guard(c, b) => self.lower_stmt(ExprS(If(Un("!", c), b, None)), out)
@@ -1058,6 +2009,7 @@ fn Lowerer::lower_seq(
     (Some(If(_, _, _) as e), []) => self.lower_stmt(ExprS(e), out)
     (Some(BlockE(_) as e), []) => self.lower_stmt(ExprS(e), out)
     (Some(Call(_, _) as e), []) => self.lower_stmt(ExprS(e), out)
+    (Some(Method(_, _, _) as e), []) => self.lower_stmt(ExprS(e), out)
     (Some(_), []) => raise self.err("a value expression is not allowed here")
     (None, []) => ()
     (None, _) =>
@@ -1086,16 +2038,198 @@ fn Lowerer::lower_block(
 pub(all) struct Sig {
   params : Array[Ty]
   rets : Array[Ty]
+  /// the name to call in the IR (struct parameters and results are passed
+  /// as scalars, so functions with structs get a flattened copy); `""` for a
+  /// function that cannot be called from differentiated code
+  flat : String
+  /// struct parameters the function may write: their writable fields are
+  /// returned as extra results
+  writes : Array[Int]
 }
 
 ///|
-fn sig_of_decl(d : FnDecl) -> Sig {
-  let rets = match d.ret {
+fn ret_components(t : Ty) -> Array[Ty] {
+  match t {
     TUnit => []
     TTuple(ts) => ts
     t => [t]
   }
-  { params: d.params.map(fn(p) { p.1 }), rets, }
+}
+
+///|
+fn sig_of_decl(d : FnDecl, flat : String, writes : Array[Int]) -> Sig {
+  { params: d.params.map(fn(p) { p.1 }), rets: ret_components(d.ret), flat, writes }
+}
+
+///|
+/// Whether a function passes structs across its boundary.
+fn uses_structs(d : FnDecl) -> Bool {
+  d.params.iter().any(fn(p) { p.1 is TStruct(_) }) ||
+  ret_components(d.ret).iter().any(fn(t) { t is TStruct(_) })
+}
+
+///|
+/// The variable an lvalue-ish expression is rooted at (`p` in `p.a.b`).
+fn root_var(e : Expr) -> String? {
+  match e {
+    Var(x) => Some(x)
+    Field(r, _) => root_var(r)
+    _ => None
+  }
+}
+
+///|
+/// Visit every statement and expression of a block, including closure bodies.
+fn walk_block(b : Block, fs : (Stmt) -> Unit, fe : (Expr) -> Unit) -> Unit {
+  fn expr(e : Expr) -> Unit {
+    fe(e)
+    match e {
+      Call(_, args) | Tuple(args) | ArrayLit(args) =>
+        for a in args {
+          expr(a)
+        }
+      Bin(_, a, b) | Index(a, b) => {
+        expr(a)
+        expr(b)
+      }
+      Un(_, a) | Field(a, _) | Labeled(_, a) => expr(a)
+      Method(r, _, args) => {
+        expr(r)
+        for a in args {
+          expr(a)
+        }
+      }
+      If(c, t, el) => {
+        expr(c)
+        walk_block(t, fs, fe)
+        if el is Some(x) {
+          walk_block(x, fs, fe)
+        }
+      }
+      BlockE(x) | Lambda(_, _, x, _) => walk_block(x, fs, fe)
+      StructLit(_, fields, sp) => {
+        for f in fields {
+          expr(f.1)
+        }
+        if sp is Some(x) {
+          expr(x)
+        }
+      }
+      Num(_, _) | BoolLit(_) | Var(_) => ()
+    }
+  }
+
+  fn stmt(s : Stmt) -> Unit {
+    fs(s)
+    match s {
+      Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) => expr(e)
+      IndexAssign(_, i, _, e) | FieldAssign(i, _, e) => {
+        expr(i)
+        expr(e)
+      }
+      While(c, b) | Guard(c, b) | ForEach(_, _, c, b) => {
+        expr(c)
+        walk_block(b, fs, fe)
+      }
+      ForRange(_, lo, hi, _, b) => {
+        expr(lo)
+        expr(hi)
+        walk_block(b, fs, fe)
+      }
+      ForC(_, init, cond, upd, b) => {
+        expr(init)
+        expr(cond)
+        if upd is Some(u) {
+          stmt(u)
+        }
+        walk_block(b, fs, fe)
+      }
+      Return(r) => if r is Some(e) { expr(e) }
+      Break | Continue => ()
+    }
+  }
+
+  for s in b.stmts {
+    stmt(s)
+  }
+  if b.tail is Some(e) {
+    expr(e)
+  }
+}
+
+///|
+/// Struct parameters each function may write, directly (`p.a = ..`, also
+/// through `let q = p`) or by passing them to a function that writes them.
+fn struct_writes(decls : Array[FnDecl]) -> Map[String, Array[Int]] {
+  let res : Map[String, Set[Int]] = Map([])
+  for d in decls {
+    res.set(d.name, Set([]))
+  }
+  let mut changed = true
+  while changed {
+    changed = false
+    for d in decls {
+      guard d.body is Some(body) else { continue }
+      // source names that refer to (parts of) each struct parameter
+      let roots : Map[String, Int] = Map([])
+      for i, p in d.params {
+        if p.1 is TStruct(_) {
+          roots.set(p.0, i)
+        }
+      }
+      if roots.length() == 0 {
+        continue
+      }
+      let mut grew = true
+      while grew {
+        grew = false
+        walk_block(
+          body,
+          fn(s) {
+            if s is Let(q, _, _, e) &&
+              root_var(e) is Some(r) &&
+              roots.get(r) is Some(i) &&
+              !roots.contains(q) {
+              roots.set(q, i)
+              grew = true
+            }
+          },
+          fn(_) {  },
+        )
+      }
+      let w = res.get(d.name).unwrap()
+      let before = w.length()
+      walk_block(
+        body,
+        fn(s) {
+          if s is FieldAssign(lhs, _, _) &&
+            root_var(lhs) is Some(r) &&
+            roots.get(r) is Some(i) {
+            w.insert(i)
+          }
+        },
+        fn(e) {
+          if e is Call(g, args) && res.get(g) is Some(gw) {
+            for k, a in args {
+              if gw.contains(k) && root_var(a) is Some(r) && roots.get(r) is Some(i) {
+                w.insert(i)
+              }
+            }
+          }
+        },
+      )
+      if w.length() != before {
+        changed = true
+      }
+    }
+  }
+  let out = Map([])
+  for k, v in res {
+    let xs : Array[Int] = v.iter().collect()
+    xs.sort()
+    out.set(k, xs)
+  }
+  out
 }
 
 ///|
@@ -1115,7 +2249,7 @@ fn collect_calls(b : Block, out : Set[String]) -> Unit {
         expr(a)
         expr(b)
       }
-      Un(_, a) | Field(a, _) => expr(a)
+      Un(_, a) | Field(a, _) | Labeled(_, a) => expr(a)
       Method(r, _, args) => {
         expr(r)
         for a in args {
@@ -1129,7 +2263,15 @@ fn collect_calls(b : Block, out : Set[String]) -> Unit {
           collect_calls(e, out)
         }
       }
-      BlockE(b) => collect_calls(b, out)
+      BlockE(b) | Lambda(_, _, b, _) => collect_calls(b, out)
+      StructLit(_, fs, sp) => {
+        for f in fs {
+          expr(f.1)
+        }
+        if sp is Some(x) {
+          expr(x)
+        }
+      }
       Tuple(es) | ArrayLit(es) =>
         for x in es {
           expr(x)
@@ -1141,7 +2283,7 @@ fn collect_calls(b : Block, out : Set[String]) -> Unit {
   fn stmt(s : Stmt) -> Unit {
     match s {
       Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) => expr(e)
-      IndexAssign(_, i, _, e) => {
+      IndexAssign(_, i, _, e) | FieldAssign(i, _, e) => {
         expr(i)
         expr(e)
       }
@@ -1184,21 +2326,41 @@ fn add_struct_fields(
 ) -> Unit {
   for n, sd in structs {
     for f in sd.fields {
-      if f.1 is (TDouble | TInt | TBool) {
-        types.set("\{n}.\{f.0}", f.1)
-      }
+      types.set("\{n}.\{f.0}", f.1)
     }
   }
 }
 
 ///|
-pub fn lower_fn(
+/// How the scalar parameters and results of a lowered function relate to its
+/// source signature (structs are passed field by field).
+priv struct Iface {
+  /// source parameters: name, type, (field path, scalar parameter) leaves;
+  /// a scalar parameter has the single leaf `("", name)`
+  params : Array[(String, Ty, Array[(String, String)])]
+  /// source results: type, (field path, scalar result index) leaves
+  rets : Array[(Ty, Array[(String, Int)])]
+  /// written struct fields returned as extra results:
+  /// (source parameter, field path, scalar result index)
+  inout : Array[(Int, String, Int)]
+}
+
+///|
+fn Iface::wrapped(self : Iface) -> Bool {
+  self.params.iter().any(fn(p) { p.1 is TStruct(_) }) ||
+  self.rets.iter().any(fn(r) { r.0 is TStruct(_) })
+}
+
+///|
+fn lower_fn(
   sigs : Map[String, Sig],
   plain : Map[String, Sig],
   globals : Map[String, Ty],
   structs : Map[String, StructDef],
   d : FnDecl,
-) -> LFn raise ParseError {
+  flat : String,
+  writes : Array[Int],
+) -> (LFn, Iface) raise ParseError {
   let types : Map[String, Ty] = Map([])
   let used = Set([])
   let top : Map[String, String] = Map([])
@@ -1207,25 +2369,11 @@ pub fn lower_fn(
     types.set(g, t)
     used.insert(g)
   }
-  for p in d.params {
-    if p.0.contains("__") {
-      raise ParseError(
-        "in fn `\{d.name}`: identifiers containing `__` are reserved",
-      )
-    }
-    if p.1 is TStruct(n) && !structs.contains(n) {
-      raise ParseError(
-        "in fn `\{d.name}`: unsupported parameter type `\{n}` (structs must be defined in the same file)",
-      )
-    }
-    types.set(p.0, p.1)
-    used.insert(p.0)
-    top.set(p.0, p.0)
-  }
   let l : Lowerer = {
     sigs,
     plain,
     globals,
+    structs,
     decl: d,
     scopes: [top],
     types,
@@ -1235,6 +2383,59 @@ pub fn lower_fn(
     rets: [],
     done: None,
     loops: [],
+    svals: Map([]),
+    closures: Map([]),
+    inlining: [],
+    hinting: Set([]),
+  }
+  for p in d.params {
+    used.insert(p.0)
+  }
+  let params = []
+  let iparams = []
+  let prologue = []
+  let param_leaves : Set[String] = Set([])
+  for i, p in d.params {
+    let (pn, pty) = p
+    if pn.contains("__") {
+      raise ParseError(
+        "in fn `\{d.name}`: identifiers containing `__` are reserved",
+      )
+    }
+    match pty {
+      TStruct(n) => {
+        if !structs.contains(n) {
+          raise ParseError(
+            "in fn `\{d.name}`: unsupported parameter type `\{n}` (structs must be defined in the same file)",
+          )
+        }
+        types.set(pn, pty)
+        top.set(pn, pn)
+        let psv = l.make_sval(pn, n, true)
+        let leaves = psv.leaves()
+        for x in leaves {
+          params.push((x.1, types.get(x.1).unwrap()))
+          param_leaves.insert(x.1)
+        }
+        iparams.push((pn, pty, leaves))
+        if writes.contains(i) {
+          // parameters are immutable: written fields live in locals
+          let lsv = l.make_sval(pn, n, false)
+          for k, x in lsv.leaves() {
+            prologue.push(IAssign(x.1, IVar(leaves[k].1)))
+          }
+          l.svals.set(pn, lsv)
+        } else {
+          l.svals.set(pn, psv)
+        }
+      }
+      _ => {
+        types.set(pn, pty)
+        top.set(pn, pn)
+        params.push(p)
+        iparams.push((pn, pty, [("", pn)]))
+      }
+    }
   }
   let body = match d.body {
     Some(b) => b
@@ -1246,29 +2447,101 @@ pub fn lower_fn(
       { stmts: body.stmts[0:body.stmts.length() - 1].to_owned(), tail: r, }
     _ => body
   }
-  let rets = match d.ret {
-    TDouble => [l.fresh("__ret", TDouble)]
-    TUnit => []
-    TTuple(ts) if ts.iter().all(fn(t) { t == TDouble }) =>
-      ts.mapi(fn(i, t) { l.fresh("__ret\{i + 1}", t) })
-    t =>
-      raise l.err(
-        "return type `\{t.to_moonbit()}` is not supported (use Double, a tuple of Doubles, or Unit)",
-      )
+  let comps = ret_components(d.ret)
+  let targets = []
+  for i, t in comps {
+    let base = if comps.length() == 1 { "__ret" } else { "__ret\{i + 1}" }
+    match t {
+      TDouble | TInt | TBool => targets.push(l.fresh(base, t))
+      TStruct(n) => targets.push(l.new_struct(base, n))
+      t =>
+        raise l.err(
+          "return type `\{t.to_moonbit()}` is not supported (use Double, Int, Bool, a struct, a tuple of those, or Unit)",
+        )
+    }
   }
-  l.rets = rets
-  let stmts = l.lower_block(body, rets)
+  l.rets = targets
+  let stmts = [..prologue, ..l.lower_block(body, targets)]
   if l.done is Some(d) {
     stmts.insert(0, IAssign(d, IBool(false)))
   }
-  {
-    name: d.name,
+  let rets = []
+  let irets = []
+  for k, t in targets {
+    match l.svals.get(t) {
+      Some(sv) => {
+        let leaves = []
+        for x in sv.leaves() {
+          leaves.push((x.0, rets.length()))
+          rets.push(x.1)
+        }
+        irets.push((comps[k], leaves))
+      }
+      None => {
+        irets.push((comps[k], [("", rets.length())]))
+        rets.push(t)
+      }
+    }
+  }
+  // written struct parameters return their writable fields
+  let inout = []
+  for j in writes {
+    guard d.params[j].1 is TStruct(n) else { continue }
+    let leaves = l.svals.get(d.params[j].0).unwrap().leaves()
+    for k, info in struct_leaves(structs, n) {
+      if info.2 {
+        let io = l.fresh("__io", info.1)
+        stmts.push(IAssign(io, IVar(leaves[k].1)))
+        inout.push((j, info.0, rets.length()))
+        rets.push(io)
+      }
+    }
+  }
+  // parameters are immutable; a write through an untracked alias would
+  // otherwise be lost
+  let written = Set([])
+  fn defs(ss : Array[IStmt]) -> Unit {
+    for s in ss {
+      match s {
+        IAssign(v, _) => written.insert(v)
+        ICallS(outs, _, _) =>
+          for o in outs {
+            if o is Some(v) {
+              written.insert(v)
+            }
+          }
+        IIf(_, t, e) => {
+          defs(t)
+          defs(e)
+        }
+        IWhile(_, b) => defs(b)
+        _ => ()
+      }
+    }
+  }
+
+  defs(stmts)
+  for v in param_leaves {
+    if written.contains(v) {
+      raise l.err(
+        "a struct parameter is written through an alias that is not tracked; write its fields directly",
+      )
+    }
+  }
+  let lf : LFn = {
+    name: flat,
     vis: d.vis,
     doc: "",
-    params: d.params,
+    params,
     rets,
     locals: l.locals,
     types: l.types,
     body: stmts,
   }
+  (lf, { params: iparams, rets: irets, inout })
+}
+
+///|
+fn srcs(args : Array[Expr]) -> Array[Arg] {
+  args.map(fn(a) { ASrc(a) })
 }

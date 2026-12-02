@@ -93,8 +93,7 @@ fn Rev::active(self : Rev, e : IExpr) -> Bool {
     IBin(_, a, b) => self.active(a) || self.active(b)
     IUn(_, a) => self.active(a)
     IIntr("to_double" | "length" | "to_int", _) => false
-    IField(v, _) => self.ty(e) == TDouble && self.adj.contains(v)
-    IStructZero(_, _) => false
+    IField(_, _) | IStruct(_, _) => false
     IIntr(_, args) => args.iter().any(fn(a) { self.active(a) })
     ICond(_, a, b) => self.active(a) || self.active(b)
     INum(_) | IBool(_) => false
@@ -110,7 +109,7 @@ fn Rev::val(self : Rev, e : IExpr) -> IExpr {
     | IVar(_)
     | IIndex(_, _)
     | IField(_, _)
-    | IStructZero(_, _) => e
+    | IStruct(_, _) => e
     _ if self.ty(e) != TDouble => e
     _ => {
       let key = render(e)
@@ -152,10 +151,7 @@ fn Rev::bp(self : Rev, e : IExpr, g : IExpr) -> Unit {
       let a = self.adj.get(arr).unwrap()
       b.emit(IStore(a, i, add(IIndex(a, i), g)))
     }
-    IField(v, f) => {
-      let a = self.adj.get(v).unwrap()
-      b.emit(IFStore(a, f, add(IField(a, f), g)))
-    }
+    IField(_, _) | IStruct(_, _) => ()
     IUn(_, x) => self.bp(x, self.seed(neg(g)))
     IBin(op, x, y) =>
       match op {
@@ -221,7 +217,7 @@ fn Rev::bp(self : Rev, e : IExpr, g : IExpr) -> Unit {
       self.cache = saved_cache
       b.emit(IIf(c, t, f))
     }
-    INum(_) | IBool(_) | IStructZero(_, _) => ()
+    INum(_) | IBool(_) => ()
   }
 }
 
@@ -367,7 +363,7 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
       ICallS(outs, f, _) => {
         if self.ctx.writes_ref_params(f) {
           raise ParseError(
-            "fn `\{self.src.name}`: reverse mode cannot call `\{f}` because it writes to its array or struct arguments",
+            "fn `\{self.src.name}`: reverse mode cannot call `\{f}` because it writes to its array arguments",
           )
         }
         for o in outs {
@@ -460,8 +456,12 @@ fn Rev::rev_call(
     }
   }
   let callee = self.ctx.lfns.get(f).unwrap()
+  let rtys = callee.ret_types()
   let seeds = []
-  for o in outs {
+  for k, o in outs {
+    if rtys[k] != TDouble {
+      continue // the helper takes a seed per Double result
+    }
     match o {
       Some(v) if self.adj.contains(v) => {
         let a = self.adj.get(v).unwrap()
@@ -490,20 +490,6 @@ fn Rev::rev_call(
         }
       }
       call_args.push(shadow)
-    } else if pty is TStruct(_) {
-      let name = arg.to_name()
-      if self.ctx.rev_act(pty) == "Duplicated" {
-        call_args.push(
-          match self.adj.get(name) {
-            Some(aa) => IVar(aa)
-            None => self.ctx.zero_struct(name, pty)
-          },
-        )
-      } else if self.adj.contains(name) {
-        raise ParseError(
-          "fn `\{self.src.name}`: gradients cannot flow through `\{name}` into `\{f}`; make the Double fields of `\{pty.to_moonbit()}` `mut`",
-        )
-      }
     } else if pty == TDouble {
       if self.active(arg) {
         let gi = b.fresh("__g", TDouble)
@@ -655,6 +641,7 @@ fn reverse(
   doc : String,
   acts : Array[String],
   ret_act : String,
+  seed_base~ : String = "__seed",
 ) -> LFn raise ParseError {
   let b = Builder::new(src.types)
   for l in src.locals {
@@ -686,17 +673,6 @@ fn reverse(
         }
       }
       ("Const", _) => ()
-      ("Duplicated", TStruct(n) as t) => {
-        if !ctx.double_fields(n).1 {
-          raise ParseError(
-            "fn `\{src.name}`: `Duplicated` struct `\{n}` needs all of its Double fields to be `mut` (gradients are accumulated into the shadow)",
-          )
-        }
-        let a = b.derived(pn + "__b", t)
-        b.locals.pop() |> ignore // a parameter, not a local
-        g.adj.set(pn, a)
-        params.push((a, t))
-      }
       ("Duplicated", t) if is_double_array(t) => {
         let a = b.derived(pn + "__b", t)
         b.locals.pop() |> ignore // a parameter, not a local
@@ -715,14 +691,16 @@ fn reverse(
     }
   }
   // seed parameters are reserved before any temporary is created
+  // one seed per Double result
+  let drets = src.rets.filter(fn(r) { src.types.get(r) == Some(TDouble) })
   let seeds = []
   match ret_act {
     "Active" | "ActiveOnly" =>
-      for i, _ in src.rets {
-        let base = if src.rets.length() == 1 {
-          "__seed"
+      for i, _ in drets {
+        let base = if drets.length() == 1 {
+          seed_base
         } else {
-          "__seed\{i + 1}"
+          "\{seed_base}\{i + 1}"
         }
         let sd = b.derived(base, TDouble)
         b.locals.pop() |> ignore
@@ -741,14 +719,14 @@ fn reverse(
   // `return`), so keep the primal results
   let values = src.rets.map(fn(r) {
     if saved.contains(r) {
-      let v = b.fresh("__val", TDouble)
+      let v = b.fresh("__val", src.types.get(r).unwrap())
       b.emit(IAssign(v, IVar(r)))
       v
     } else {
       r
     }
   })
-  for i, r in src.rets {
+  for i, r in drets {
     if i < seeds.length() {
       b.emit(IAssign(g.adj.get(r).unwrap(), IVar(seeds[i])))
     }
@@ -756,7 +734,7 @@ fn reverse(
   // the reverse sweep rewinds array writes; keep the primal results of written
   // array parameters so callers observe the same side effects as `src`
   let finals = []
-  let written = ctx.written(src.name)
+  let written = ctx.written_lf(src)
   for p in src.params {
     if p.1.is_array() && written.contains(p.0) {
       let fin = b.fresh("__final", p.1)

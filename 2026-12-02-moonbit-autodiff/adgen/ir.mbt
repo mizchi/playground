@@ -13,9 +13,11 @@ pub(all) enum IExpr {
   IIntr(String, Array[IExpr]) // math intrinsics, `to_double`, `length`
   IIndex(String, IExpr)
   ICond(IExpr, IExpr, IExpr) // `if c { a } else { b }` (pure)
-  IField(String, String) // `p.x` on a struct parameter
-  /// `{ ..p, x: 0.0, .. }`: a copy of struct `p` with zeroed Double fields
-  IStructZero(String, Array[String])
+  /// `p.x.y`: a field path of a struct parameter (only in the wrappers that
+  /// unpack struct parameters of public derivatives)
+  IField(String, String)
+  /// `P::{ a: e, .. }` (only in the wrappers that pack struct results)
+  IStruct(String, Array[(String, IExpr)])
 }
 
 ///|
@@ -30,7 +32,7 @@ pub(all) enum IStmt {
   ICallS(Array[String?], String, Array[IExpr])
   IPush(String, IExpr) // `a.push(e)` (tapes of generated code)
   ICopy(String, String) // `dst = src.copy()`
-  IFStore(String, String, IExpr) // `p.x = e` (shadows of struct parameters)
+  IFStore(String, String, IExpr) // `p.x.y = e` (wrappers of struct parameters)
 }
 
 ///|
@@ -88,8 +90,8 @@ pub fn render(e : IExpr) -> String {
     IIndex(a, i) => "\{a}[\{render(i)}]"
     ICond(c, a, b) => "(if \{render(c)} { \{render(a)} } else { \{render(b)} })"
     IField(v, f) => "\{v}.\{f}"
-    IStructZero(v, fs) =>
-      "{ ..\{v}" + fs.map(fn(f) { ", \{f}: 0.0" }).join("") + " }"
+    IStruct(n, fs) =>
+      "\{n}::{ " + fs.map(fn(f) { "\{f.0}: \{render(f.1)}" }).join(", ") + " }"
   }
 }
 
@@ -121,12 +123,8 @@ fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
         _ => TInt
       }
     ICond(_, a, _) => ity(types, a)
-    IStructZero(v, _) => types.get(v).unwrap_or(TInt)
-    IField(v, f) =>
-      match types.get(v) {
-        Some(TStruct(n)) => types.get("\{n}.\{f}").unwrap_or(TInt)
-        _ => TInt
-      }
+    IStruct(n, _) => TStruct(n)
+    IField(_, _) => TInt // never analysed
   }
 }
 
@@ -137,7 +135,7 @@ fn is_double_array(t : Ty) -> Bool {
 
 ///|
 fn has_deriv(t : Ty) -> Bool {
-  t == TDouble || is_double_array(t) || t is TStruct(_)
+  t == TDouble || is_double_array(t)
 }
 
 ///|
@@ -154,7 +152,11 @@ fn elem_type(t : Ty) -> Ty {
 ///|
 fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
   match e {
-    IVar(v) | IField(v, _) | IStructZero(v, _) => out.insert(v)
+    IVar(v) | IField(v, _) => out.insert(v)
+    IStruct(_, fs) =>
+      for f in fs {
+        expr_reads(f.1, out)
+      }
     IIndex(a, i) => {
       out.insert(a)
       expr_reads(i, out)

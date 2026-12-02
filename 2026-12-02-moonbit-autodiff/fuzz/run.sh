@@ -1,12 +1,12 @@
 #!/bin/sh
 # Differential fuzzing of adgen: random programs vs finite differences.
-# Usage: fuzz/run.sh [seed] [count] [ext]
+# Usage: fuzz/run.sh [seed] [count] [ext|full]
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 seed="${1:-1}"
 count="${2:-50}"
 mode="${3:-}"
-work="$here/work"
+work="${FUZZ_WORK:-$here/work}"
 mkdir -p "$work"
 cat > "$work/moon.mod" <<'MOD'
 name = "mizchi/adgen_fuzz"

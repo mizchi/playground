@@ -233,7 +233,6 @@ pub fn d_my_sqrt(a : Double, __seed : Double) -> Double {
     __n1 += 1
   }
   __si.push(__n1)
-  let __ret = x
   __ret__b = __seed
   __pd = __sd.length()
   __pi = __si.length()
@@ -291,7 +290,6 @@ pub fn t_my_sqrt(a : Double, a__d : Double) -> Double {
     k += 1
   }
   let __ret__d = x__d
-  let __ret = x
   __ret__d
 }
 
@@ -609,10 +607,8 @@ pub fn t_logreg_loss_db(w : Array[Double], b : Double, b__d : Double, xs : Array
     i += 1
   }
   let __v18 = n.to_double()
-  let __v19 = (loss / __v18)
   let __d20 = (loss__d / __v18)
   let __ret__d = __d20
-  let __ret = __v19
   __ret__d
 }
 
@@ -834,7 +830,6 @@ pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> D
 fn __ad_rev_sigmoid(x : Double, __seed : Double) -> Double {
   let mut x__b : Double = 0.0
   let mut __ret__b : Double = 0.0
-  let __ret = (1.0 / (1.0 + @math.exp((-x))))
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0
