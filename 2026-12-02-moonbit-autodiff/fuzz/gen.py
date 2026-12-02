@@ -248,11 +248,13 @@ class Gen:
             body = self.expr(self.body_scope(scope, ["t"]), 2)
             form = r.randrange(3)
             if form == 0:
-                line = f"{p}let {f} = fn(t) {{ {body} }}"
+                line = f"{p}let {f} = fn(t : Double) {{ {body} }}"
             elif form == 1:
                 line = f"{p}let {f} = (t : Double) => {body}"
             else:
-                line = f"{p}let {f} = t => {body}"
+                # MoonBit cannot always infer an unannotated parameter, so
+                # the untyped forms are only exercised through `map` / `fold`
+                line = f"{p}let {f} = fn(t : Double) -> Double {{ {body} }}"
             scope["fns"].append((f, 1))
             return [line]
         if k == 9:
@@ -408,7 +410,9 @@ fn check(
   fn near_fd(what : String, got : Double, wants : Array[Double]) -> Unit raise {
     for w in wants {
       let s = if w.abs() > 1.0 { w.abs() } else { 1.0 }
-      if (got - w).abs() <= 1.0e-4 * s {
+      // plus the rounding error of the difference quotient itself
+      // (eps * |f| / h), which dominates when |f| is huge
+      if (got - w).abs() <= 1.0e-4 * s + 1.0e-9 * v0.abs() {
         return
       }
     }
