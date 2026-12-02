@@ -1,6 +1,7 @@
 ///|
 priv struct Lowerer {
-  fns : Map[String, FnDecl]
+  sigs : Map[String, Sig] // callable differentiable functions
+  plain : Set[String] // known but non-differentiable source functions
   decl : FnDecl
   scopes : Array[Map[String, String]] // source name -> unique name
   types : Map[String, Ty]
@@ -9,7 +10,6 @@ priv struct Lowerer {
   mut loop_depth : Int32
   assign_count : Map[String, Int32]
   assigned_in_loop : Set[String]
-  written_params : Set[String]
   /// types of block-local `let`s seen while computing type hints
   hint_scopes : Array[Map[String, Ty]]
 }
@@ -81,11 +81,6 @@ fn Lowerer::ty_of_var(self : Lowerer, name : String) -> Ty? {
 }
 
 ///|
-fn is_arith(op : String) -> Bool {
-  op is ("+" | "-" | "*" | "/" | "%")
-}
-
-///|
 /// Best-effort type of a source expression; `None` for flexible integer literals.
 fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
   match e {
@@ -108,9 +103,9 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
       if f.has_prefix("@math.") || f == "Double::from_int" {
         Some(TDouble)
       } else {
-        match self.fns.get(f) {
-          Some(d) => Some(d.ret)
-          None => None
+        match self.sigs.get(f) {
+          Some({ rets: [t], .. }) => Some(t)
+          _ => None
         }
       }
     Method(_, "length", _) => Some(TInt)
@@ -130,6 +125,16 @@ fn Lowerer::hint(self : Lowerer, e : Expr) -> Ty? {
         ty => ty
       }
     BlockE(b) => self.hint_block(b)
+    Tuple(es) => {
+      let ts = []
+      for x in es {
+        match self.hint(x) {
+          Some(t) => ts.push(t)
+          None => return None
+        }
+      }
+      Some(TTuple(ts))
+    }
   }
 }
 
@@ -234,9 +239,9 @@ fn Lowerer::lower_expr(
       }
       let tmp = self.fresh("__if", ty)
       let cond = self.lower_expr(c, TBool, out)
-      let then_ = self.lower_block(t, Some(tmp))
+      let then_ = self.lower_block(t, [tmp])
       let else_ = match el {
-        Some(b) => self.lower_block(b, Some(tmp))
+        Some(b) => self.lower_block(b, [tmp])
         None => raise self.err("`if` used as a value needs an `else`")
       }
       out.push(IIf(cond, then_, else_))
@@ -248,12 +253,16 @@ fn Lowerer::lower_expr(
         None => expected
       }
       let tmp = self.fresh("__blk", ty)
-      let stmts = self.lower_block(b, Some(tmp))
+      let stmts = self.lower_block(b, [tmp])
       for s in stmts {
         out.push(s)
       }
       IVar(tmp)
     }
+    Tuple(_) =>
+      raise self.err(
+        "tuples are only supported as the result of a function or in `let (a, b) = f(..)`",
+      )
   }
 }
 
@@ -286,32 +295,53 @@ fn Lowerer::lower_call(
       ])
     _ => ()
   }
-  match self.fns.get(f) {
-    None => raise self.err("call to unknown function `\{f}`")
-    Some(d) => {
-      if d.attrs.length() == 0 {
+  let (iargs, sig) = self.lower_call_args(f, args, out)
+  if sig.rets is [t] && t != TUnit {
+    let tmp = self.fresh("__call", t)
+    self.note_assign(tmp)
+    out.push(ICallS([Some(tmp)], f, iargs))
+    IVar(tmp)
+  } else {
+    raise self.err(
+      "`\{f}` returns \{sig.rets.length()} values; use `let (..) = \{f}(..)`",
+    )
+  }
+}
+
+///|
+fn Lowerer::lower_call_args(
+  self : Lowerer,
+  f : String,
+  args : Array[Expr],
+  out : Array[IStmt],
+) -> (Array[IExpr], Sig) raise ParseError {
+  let sig = match self.sigs.get(f) {
+    Some(sig) => sig
+    None =>
+      if self.plain.contains(f) {
         raise self.err(
           "`\{f}` is not differentiable; annotate it with `#autodiff.differentiable`",
         )
+      } else {
+        raise self.err("call to unknown function `\{f}`")
       }
-      if d.params.length() != args.length() {
-        raise self.err("arity mismatch calling `\{f}`")
+  }
+  if sig.params.length() != args.length() {
+    raise self.err("arity mismatch calling `\{f}`")
+  }
+  let iargs = []
+  for i, a in args {
+    let pty = sig.params[i]
+    if pty.is_array() {
+      match a {
+        Var(x) => iargs.push(IVar(self.lookup(x)))
+        _ => raise self.err("array arguments must be variables")
       }
-      let iargs = []
-      for i, a in args {
-        let pty = d.params[i].1
-        if pty.is_array() {
-          match a {
-            Var(x) => iargs.push(IVar(self.lookup(x)))
-            _ => raise self.err("array arguments must be variables")
-          }
-        } else {
-          iargs.push(self.lower_expr(a, pty, out))
-        }
-      }
-      ICall(f, iargs)
+    } else {
+      iargs.push(self.lower_expr(a, pty, out))
     }
   }
+  (iargs, sig)
 }
 
 ///|
@@ -357,6 +387,31 @@ fn Lowerer::lower_stmt(
       self.note_assign(u)
       out.push(IAlloc(u, len, iv))
     }
+    LetTuple(pats, Call(f, args)) => {
+      let (iargs, sig) = self.lower_call_args(f, args, out)
+      if sig.rets.length() != pats.length() {
+        raise self.err(
+          "`\{f}` returns \{sig.rets.length()} values but the pattern has \{pats.length()}",
+        )
+      }
+      let outs = []
+      for i, p in pats {
+        match p {
+          None => outs.push(None)
+          Some(name) => {
+            let u = self.bind(name, sig.rets[i])
+            self.note_assign(u)
+            outs.push(Some(u))
+          }
+        }
+      }
+      out.push(ICallS(outs, f, iargs))
+    }
+    LetTuple(_, _) => raise self.err("tuple patterns must bind a function call")
+    Let("_", _, _, Call(f, args)) if self.sigs.contains(f) => {
+      let (iargs, sig) = self.lower_call_args(f, args, out)
+      out.push(ICallS(sig.rets.map(fn(_) { None }), f, iargs))
+    }
     Let(name, _, ann, value) => {
       let ty = match ann {
         Some(t) => t
@@ -389,9 +444,6 @@ fn Lowerer::lower_stmt(
         Some(TArray(t)) | Some(TFixedArray(t)) => t
         _ => raise self.err("`\{name}` is not an array")
       }
-      if self.decl.params.iter().any(fn(p) { p.0 == u }) {
-        self.written_params.insert(u)
-      }
       let ii = self.lower_expr(idx, TInt, out)
       let iv = self.lower_expr(
         desugar_op(op, Index(Var(name), idx), value),
@@ -402,17 +454,21 @@ fn Lowerer::lower_stmt(
     }
     ExprS(If(c, t, el)) => {
       let cond = self.lower_expr(c, TBool, out)
-      let then_ = self.lower_block(t, None)
+      let then_ = self.lower_block(t, [])
       let else_ = match el {
-        Some(b) => self.lower_block(b, None)
+        Some(b) => self.lower_block(b, [])
         None => []
       }
       out.push(IIf(cond, then_, else_))
     }
     ExprS(BlockE(b)) =>
-      for st in self.lower_block(b, None) {
+      for st in self.lower_block(b, []) {
         out.push(st)
       }
+    ExprS(Call(f, args)) if self.sigs.get(f) is Some({ rets: [], .. }) => {
+      let (iargs, _) = self.lower_call_args(f, args, out)
+      out.push(ICallS([], f, iargs))
+    }
     ExprS(_) => raise self.err("unsupported expression statement")
     While(c, body) => {
       let pre = []
@@ -421,7 +477,7 @@ fn Lowerer::lower_stmt(
         raise self.err("loop conditions must be simple expressions")
       }
       self.loop_depth += 1
-      let b = self.lower_block(body, None)
+      let b = self.lower_block(body, [])
       self.loop_depth -= 1
       out.push(IWhile(cond, b))
     }
@@ -436,7 +492,7 @@ fn Lowerer::lower_stmt(
       self.note_assign(u)
       out.push(IAssign(u, ilo))
       self.loop_depth += 1
-      let b = self.lower_block(body, None)
+      let b = self.lower_block(body, [])
       self.note_assign(u)
       b.push(IAssign(u, IBin("+", IVar(u), INum("1"))))
       self.loop_depth -= 1
@@ -460,7 +516,7 @@ fn Lowerer::lower_stmt(
         raise self.err("loop conditions must be simple expressions")
       }
       self.loop_depth += 1
-      let b = self.lower_block(body, None)
+      let b = self.lower_block(body, [])
       if upd is Some(us) {
         self.lower_stmt(us, b)
       }
@@ -477,7 +533,7 @@ fn Lowerer::lower_stmt(
 fn Lowerer::lower_block(
   self : Lowerer,
   b : Block,
-  into : String?,
+  into : Array[String],
 ) -> Array[IStmt] raise ParseError {
   self.scopes.push(Map([]))
   let out = []
@@ -485,23 +541,141 @@ fn Lowerer::lower_block(
     self.lower_stmt(s, out)
   }
   match (b.tail, into) {
-    (Some(e), Some(v)) => {
+    (Some(Tuple(es)), vs) if vs.length() > 1 => {
+      if es.length() != vs.length() {
+        raise self.err("expected a tuple of \{vs.length()} values")
+      }
+      // evaluate all components before assigning any result
+      let tmps = []
+      for i, e in es {
+        tmps.push(self.lower_expr(e, self.types.get(vs[i]).unwrap(), out))
+      }
+      for i, v in vs {
+        self.note_assign(v)
+        out.push(IAssign(v, tmps[i]))
+      }
+    }
+    (Some(_), vs) if vs.length() > 1 =>
+      raise self.err("expected a tuple of \{vs.length()} values")
+    (Some(e), [v]) => {
       let iv = self.lower_expr(e, self.types.get(v).unwrap(), out)
       self.note_assign(v)
       out.push(IAssign(v, iv))
     }
-    (Some(If(_, _, _) as e), None) => self.lower_stmt(ExprS(e), out)
-    (Some(BlockE(_) as e), None) => self.lower_stmt(ExprS(e), out)
-    (Some(_), None) => raise self.err("a value expression is not allowed here")
-    (None, Some(_)) => raise self.err("block is missing a result value")
-    (None, None) => ()
+    (Some(If(_, _, _) as e), []) => self.lower_stmt(ExprS(e), out)
+    (Some(BlockE(_) as e), []) => self.lower_stmt(ExprS(e), out)
+    (Some(Call(_, _) as e), []) => self.lower_stmt(ExprS(e), out)
+    (Some(_), _) => raise self.err("a value expression is not allowed here")
+    (None, []) => ()
+    (None, _) => raise self.err("block is missing a result value")
   }
   self.scopes.pop() |> ignore
   out
 }
 
 ///|
-pub fn lower_fn(fns : Map[String, FnDecl], d : FnDecl) -> LFn raise ParseError {
+/// Parameter and result types of a callable function.
+pub(all) struct Sig {
+  params : Array[Ty]
+  rets : Array[Ty]
+}
+
+///|
+fn sig_of_decl(d : FnDecl) -> Sig {
+  let rets = match d.ret {
+    TUnit => []
+    TTuple(ts) => ts
+    t => [t]
+  }
+  { params: d.params.map(fn(p) { p.1 }), rets, }
+}
+
+///|
+/// Names of all non-intrinsic functions a source block calls.
+fn collect_calls(b : Block, out : Set[String]) -> Unit {
+  fn expr(e : Expr) {
+    match e {
+      Call(f, args) => {
+        if !f.has_prefix("@") && !f.contains("::") {
+          out.insert(f)
+        }
+        for a in args {
+          expr(a)
+        }
+      }
+      Bin(_, a, b) => {
+        expr(a)
+        expr(b)
+      }
+      Un(_, a) => expr(a)
+      Method(r, _, args) => {
+        expr(r)
+        for a in args {
+          expr(a)
+        }
+      }
+      Index(a, i) => {
+        expr(a)
+        expr(i)
+      }
+      If(c, t, e) => {
+        expr(c)
+        collect_calls(t, out)
+        if e is Some(e) {
+          collect_calls(e, out)
+        }
+      }
+      BlockE(b) => collect_calls(b, out)
+      Tuple(es) =>
+        for x in es {
+          expr(x)
+        }
+      Num(_, _) | BoolLit(_) | Var(_) => ()
+    }
+  }
+
+  fn stmt(s : Stmt) -> Unit {
+    match s {
+      Let(_, _, _, e) | LetTuple(_, e) | Assign(_, _, e) | ExprS(e) => expr(e)
+      IndexAssign(_, i, _, e) => {
+        expr(i)
+        expr(e)
+      }
+      While(c, b) => {
+        expr(c)
+        collect_calls(b, out)
+      }
+      ForRange(_, lo, hi, _, b) => {
+        expr(lo)
+        expr(hi)
+        collect_calls(b, out)
+      }
+      ForC(_, init, cond, upd, b) => {
+        expr(init)
+        expr(cond)
+        if upd is Some(u) {
+          stmt(u)
+        }
+        collect_calls(b, out)
+      }
+      Return(r) => if r is Some(e) { expr(e) }
+    }
+  }
+
+  for s in b.stmts {
+    stmt(s)
+  }
+  if b.tail is Some(e) {
+    expr(e)
+  }
+}
+
+///|
+pub fn lower_fn(
+  sigs : Map[String, Sig],
+  plain : Set[String],
+  d : FnDecl,
+) -> LFn raise ParseError {
   let types : Map[String, Ty] = Map([])
   let used = Set([])
   let top : Map[String, String] = Map([])
@@ -516,7 +690,8 @@ pub fn lower_fn(fns : Map[String, FnDecl], d : FnDecl) -> LFn raise ParseError {
     top.set(p.0, p.0)
   }
   let l : Lowerer = {
-    fns,
+    sigs,
+    plain,
     decl: d,
     scopes: [top],
     types,
@@ -525,7 +700,6 @@ pub fn lower_fn(fns : Map[String, FnDecl], d : FnDecl) -> LFn raise ParseError {
     loop_depth: 0,
     assign_count: Map([]),
     assigned_in_loop: Set([]),
-    written_params: Set([]),
     hint_scopes: [],
   }
   let body = match d.body {
@@ -538,29 +712,25 @@ pub fn lower_fn(fns : Map[String, FnDecl], d : FnDecl) -> LFn raise ParseError {
       { stmts: body.stmts[0:body.stmts.length() - 1].to_owned(), tail: r, }
     _ => body
   }
-  let ret_var = match d.ret {
-    TDouble => Some(l.fresh("__ret", TDouble))
-    TUnit => None
+  let rets = match d.ret {
+    TDouble => [l.fresh("__ret", TDouble)]
+    TUnit => []
+    TTuple(ts) if ts.iter().all(fn(t) { t == TDouble }) =>
+      ts.mapi(fn(i, t) { l.fresh("__ret\{i + 1}", t) })
     t =>
       raise l.err(
-        "return type `\{t.to_moonbit()}` is not supported (use Double or Unit)",
+        "return type `\{t.to_moonbit()}` is not supported (use Double, a tuple of Doubles, or Unit)",
       )
   }
-  let stmts = l.lower_block(body, ret_var)
-  let saved = Set([])
-  for v, n in l.assign_count {
-    if n > 1 || l.assigned_in_loop.contains(v) {
-      saved.insert(v)
-    }
-  }
+  let stmts = l.lower_block(body, rets)
   {
-    decl: d,
+    name: d.name,
+    vis: d.vis,
+    doc: "",
+    params: d.params,
+    rets,
     locals: l.locals,
     types: l.types,
     body: stmts,
-    ret_var,
-    saved,
-    written_params: l.written_params,
-    assign_count: l.assign_count,
   }
 }

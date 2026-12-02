@@ -13,6 +13,7 @@ pub(all) enum Ty {
   TUnit
   TArray(Ty)
   TFixedArray(Ty)
+  TTuple(Array[Ty])
 }
 
 ///|
@@ -24,6 +25,7 @@ pub fn Ty::to_moonbit(self : Ty) -> String {
     TUnit => "Unit"
     TArray(t) => "Array[\{t.to_moonbit()}]"
     TFixedArray(t) => "FixedArray[\{t.to_moonbit()}]"
+    TTuple(ts) => "(" + ts.map(fn(t) { t.to_moonbit() }).join(", ") + ")"
   }
 }
 
@@ -45,6 +47,7 @@ pub(all) enum Expr {
   Index(Expr, Expr)
   If(Expr, Block, Block?)
   BlockE(Block)
+  Tuple(Array[Expr])
 }
 
 ///|
@@ -58,6 +61,7 @@ pub(all) struct Block {
 #derive(Debug)
 pub(all) enum Stmt {
   Let(String, Bool, Ty?, Expr) // name, mut, annotation, value
+  LetTuple(Array[String?], Expr) // `let (a, _, b) = f(..)`
   Assign(String, String, Expr) // name, op ("=", "+=", ...), value
   IndexAssign(String, Expr, String, Expr) // array, index, op, value
   ExprS(Expr)

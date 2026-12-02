@@ -1,318 +1,379 @@
+// IR construction helpers -----------------------------------------------------
+
 ///|
-priv struct FwdGen {
-  lf : LFn
-  fns : Map[String, FnDecl]
-  em : Emitter
-  has_tan : Set[String]
-  callees : Set[String]
+fn num(s : String) -> IExpr {
+  INum(s)
 }
 
 ///|
-fn opt_add(a : String?, b : String?) -> String? {
-  match (a, b) {
-    (None, x) | (x, None) => x
-    (Some(x), Some(y)) => Some("(\{x} + \{y})")
-  }
+fn add(a : IExpr, b : IExpr) -> IExpr {
+  IBin("+", a, b)
 }
 
 ///|
-fn opt_sub(a : String?, b : String?) -> String? {
-  match (a, b) {
-    (x, None) => x
-    (None, Some(y)) => Some("(-\{y})")
-    (Some(x), Some(y)) => Some("(\{x} - \{y})")
-  }
+fn sub(a : IExpr, b : IExpr) -> IExpr {
+  IBin("-", a, b)
 }
 
 ///|
-fn opt_mul(a : String?, k : String) -> String? {
-  a.map(fn(x) { "(\{x} * \{k})" })
+fn mul(a : IExpr, b : IExpr) -> IExpr {
+  IBin("*", a, b)
 }
 
 ///|
-fn intr_call(name : String, args : Array[String]) -> String {
+fn div(a : IExpr, b : IExpr) -> IExpr {
+  IBin("/", a, b)
+}
+
+///|
+fn neg(a : IExpr) -> IExpr {
+  IUn("-", a)
+}
+
+///|
+fn math(name : String, args : Array[IExpr]) -> IExpr {
+  IIntr(name, args)
+}
+
+///|
+/// d/dx f(x) for a unary intrinsic, given the argument `x` and result `r`.
+/// `None` means the derivative is identically zero.
+fn unary_partial(name : String, x : IExpr, r : IExpr) -> IExpr? {
+  let one = num("1.0")
+  let sq = mul(x, x)
   match name {
-    "sqrt" | "abs" => "Double::\{name}(\{args[0]})"
-    "to_double" => "\{args[0]}.to_double()"
-    _ => "@math.\{name}(\{args.join(", ")})"
-  }
-}
-
-///|
-/// d/dx f(x) for a unary intrinsic, given the argument atom `x` and the result
-/// atom `r`. `None` means the derivative is identically zero.
-fn unary_partial(name : String, x : String, r : String) -> String? {
-  match name {
-    "sin" => Some("@math.cos(\{x})")
-    "cos" => Some("(-@math.sin(\{x}))")
-    "tan" => Some("(1.0 + \{r} * \{r})")
-    "asin" => Some("(1.0 / Double::sqrt(1.0 - \{x} * \{x}))")
-    "acos" => Some("(-1.0 / Double::sqrt(1.0 - \{x} * \{x}))")
-    "atan" => Some("(1.0 / (1.0 + \{x} * \{x}))")
-    "sinh" => Some("@math.cosh(\{x})")
-    "cosh" => Some("@math.sinh(\{x})")
-    "tanh" => Some("(1.0 - \{r} * \{r})")
-    "asinh" => Some("(1.0 / Double::sqrt(\{x} * \{x} + 1.0))")
-    "acosh" => Some("(1.0 / Double::sqrt(\{x} * \{x} - 1.0))")
-    "atanh" => Some("(1.0 / (1.0 - \{x} * \{x}))")
+    "sin" => Some(math("cos", [x]))
+    "cos" => Some(neg(math("sin", [x])))
+    "tan" => Some(add(one, mul(r, r)))
+    "asin" => Some(div(one, math("sqrt", [sub(one, sq)])))
+    "acos" => Some(div(num("-1.0"), math("sqrt", [sub(one, sq)])))
+    "atan" => Some(div(one, add(one, sq)))
+    "sinh" => Some(math("cosh", [x]))
+    "cosh" => Some(math("sinh", [x]))
+    "tanh" => Some(sub(one, mul(r, r)))
+    "asinh" => Some(div(one, math("sqrt", [add(sq, one)])))
+    "acosh" => Some(div(one, math("sqrt", [sub(sq, one)])))
+    "atanh" => Some(div(one, sub(one, sq)))
     "exp" => Some(r)
-    "expm1" => Some("(\{r} + 1.0)")
-    "ln" => Some("(1.0 / \{x})")
-    "ln_1p" => Some("(1.0 / (1.0 + \{x}))")
-    "log2" => Some("(1.0 / (\{x} * 0.6931471805599453))")
-    "log10" => Some("(1.0 / (\{x} * 2.302585092994046))")
-    "sqrt" => Some("(0.5 / \{r})")
-    "cbrt" => Some("(1.0 / (3.0 * \{r} * \{r}))")
-    "abs" => Some("(if \{x} >= 0.0 { 1.0 } else { -1.0 })")
+    "expm1" => Some(add(r, one))
+    "ln" => Some(div(one, x))
+    "ln_1p" => Some(div(one, add(one, x)))
+    "log2" => Some(div(one, mul(x, num("0.6931471805599453"))))
+    "log10" => Some(div(one, mul(x, num("2.302585092994046"))))
+    "sqrt" => Some(div(num("0.5"), r))
+    "cbrt" => Some(div(one, mul(mul(num("3.0"), r), r)))
+    "abs" => Some(ICond(IBin(">=", x, num("0.0")), one, num("-1.0")))
     _ => None // floor, ceil, round, trunc, to_double
   }
 }
 
 ///|
-/// Partials of binary intrinsics w.r.t. (a, b).
+let needs_result : Array[String] = [
+  "tan", "tanh", "exp", "expm1", "sqrt", "cbrt",
+]
+
+///|
+/// Partials of binary intrinsics w.r.t. (a, b), given the result `r`.
 fn binary_partials(
   name : String,
-  a : String,
-  b : String,
-  r : String,
-) -> (String, String) {
+  a : IExpr,
+  b : IExpr,
+  r : IExpr,
+) -> (IExpr, IExpr) {
   match name {
-    "pow" => ("(\{b} * @math.pow(\{a}, \{b} - 1.0))", "(\{r} * @math.ln(\{a}))")
-    "atan2" =>
+    "pow" =>
+      (mul(b, math("pow", [a, sub(b, num("1.0"))])), mul(r, math("ln", [a])))
+    "atan2" => {
       // atan2(y = a, x = b)
-      (
-        "(\{b} / (\{a} * \{a} + \{b} * \{b}))",
-        "(-\{a} / (\{a} * \{a} + \{b} * \{b}))",
-      )
-    _ => ("(\{a} / \{r})", "(\{b} / \{r})") // hypot
-  }
-}
-
-///|
-fn FwdGen::ty(self : FwdGen, e : IExpr) -> Ty {
-  ity(self.lf.types, self.fns, e)
-}
-
-///|
-fn FwdGen::tan_var(self : FwdGen, v : String) -> String? {
-  if self.has_tan.contains(v) {
-    Some(v + "__d")
-  } else {
-    None
-  }
-}
-
-///|
-fn FwdGen::bind(self : FwdGen, prefix : String, rhs : String) -> String {
-  let n = self.em.fresh(prefix)
-  self.em.line("let \{n} = \{rhs}")
-  n
-}
-
-///|
-/// Emit code computing `e` and its tangent; returns (value atom, tangent atom).
-fn FwdGen::expr(self : FwdGen, e : IExpr) -> (String, String?) {
-  if self.ty(e) != TDouble {
-    return (render(e), None)
-  }
-  match e {
-    INum(_) => (render(e), None)
-    IVar(v) => (v, self.tan_var(v))
-    IIndex(a, i) => {
-      let ri = render(i)
-      ("\{a}[\{ri}]", self.tan_var(a).map(fn(t) { "\{t}[\{ri}]" }))
+      let d = add(mul(a, a), mul(b, b))
+      (div(b, d), div(neg(a), d))
     }
+    _ => (div(a, r), div(b, r)) // hypot
+  }
+}
+
+///|
+fn binary_needs_result(name : String, b_active : Bool) -> Bool {
+  name == "hypot" || (name == "pow" && b_active)
+}
+
+// Forward mode ---------------------------------------------------------------
+
+///|
+priv struct Fwd {
+  ctx : Ctx
+  b : Builder
+  tan : Map[String, String]
+}
+
+///|
+fn Fwd::ty(self : Fwd, e : IExpr) -> Ty {
+  ity(self.b.types, e)
+}
+
+///|
+fn Fwd::tan_of(self : Fwd, v : String) -> IExpr? {
+  self.tan.get(v).map(fn(x) { IVar(x) })
+}
+
+///|
+fn opt_add(a : IExpr?, b : IExpr?) -> IExpr? {
+  match (a, b) {
+    (None, x) | (x, None) => x
+    (Some(x), Some(y)) => Some(add(x, y))
+  }
+}
+
+///|
+fn opt_sub(a : IExpr?, b : IExpr?) -> IExpr? {
+  match (a, b) {
+    (x, None) => x
+    (None, Some(y)) => Some(neg(y))
+    (Some(x), Some(y)) => Some(sub(x, y))
+  }
+}
+
+///|
+fn opt_mul(a : IExpr?, k : IExpr) -> IExpr? {
+  a.map(fn(x) { mul(x, k) })
+}
+
+///|
+/// Emit code computing `e` and its tangent; returns (value, tangent) atoms.
+fn Fwd::expr(self : Fwd, e : IExpr) -> (IExpr, IExpr?) {
+  if self.ty(e) != TDouble {
+    return (e, None)
+  }
+  let b = self.b
+  match e {
+    INum(_) | IBool(_) => (e, None)
+    IVar(v) => (e, self.tan_of(v))
+    IIndex(a, i) => (e, self.tan_of(a).map(fn(ta) { IIndex(ta.to_name(), i) }))
     IUn(op, a) => {
       let (va, ta) = self.expr(a)
-      let v = self.bind("__v", "(\{op}\{va})")
-      (v, ta.map(fn(t) { self.bind("__d", "(-\{t})") }))
+      (b.atom("__v", IUn(op, va)), ta.map(fn(t) { b.atom("__d", neg(t)) }))
     }
-    IBin(op, a, b) => {
-      let (va, ta) = self.expr(a)
-      let (vb, tb) = self.expr(b)
-      let v = self.bind("__v", "(\{va} \{op} \{vb})")
+    IBin(op, x, y) => {
+      let (vx, tx) = self.expr(x)
+      let (vy, ty) = self.expr(y)
+      let v = b.atom("__v", IBin(op, vx, vy))
       let t = match op {
-        "+" => opt_add(ta, tb)
-        "-" => opt_sub(ta, tb)
-        "*" => opt_add(opt_mul(ta, vb), opt_mul(tb, va))
-        "/" => opt_sub(ta, opt_mul(tb, v)).map(fn(n) { "(\{n} / \{vb})" })
-        _ => ta // `%`: derivative w.r.t. the dividend only
+        "+" => opt_add(tx, ty)
+        "-" => opt_sub(tx, ty)
+        "*" => opt_add(opt_mul(tx, vy), opt_mul(ty, vx))
+        "/" => opt_sub(tx, opt_mul(ty, v)).map(fn(n) { div(n, vy) })
+        _ => tx // `%`: derivative w.r.t. the dividend only
       }
-      (v, t.map(fn(t) { self.bind("__d", t) }))
+      (v, t.map(fn(t) { b.atom("__d", t) }))
     }
-    IIntr(name, [a]) => {
-      let (va, ta) = self.expr(a)
-      let v = self.bind("__v", intr_call(name, [va]))
-      let t = match (ta, unary_partial(name, va, v)) {
-        (Some(t), Some(p)) => Some(self.bind("__d", "(\{t} * \{p})"))
+    IIntr(name, [x]) => {
+      let (vx, tx) = self.expr(x)
+      let v = b.atom("__v", IIntr(name, [vx]))
+      let t = match (tx, unary_partial(name, vx, v)) {
+        (Some(t), Some(p)) => Some(b.atom("__d", mul(t, p)))
         _ => None
       }
       (v, t)
     }
-    IIntr(name, [a, b]) => {
-      let (va, ta) = self.expr(a)
-      let (vb, tb) = self.expr(b)
-      let v = self.bind("__v", intr_call(name, [va, vb]))
-      let (pa, pb) = binary_partials(name, va, vb, v)
-      let t = opt_add(opt_mul(ta, pa), opt_mul(tb, pb))
-      (v, t.map(fn(t) { self.bind("__d", t) }))
+    IIntr(name, [x, y]) => {
+      let (vx, tx) = self.expr(x)
+      let (vy, ty) = self.expr(y)
+      let v = b.atom("__v", IIntr(name, [vx, vy]))
+      let (px, py) = binary_partials(name, vx, vy, v)
+      let t = opt_add(opt_mul(tx, px), opt_mul(ty, py))
+      (v, t.map(fn(t) { b.atom("__d", t) }))
     }
-    IIntr(_, _) => (render(e), None)
-    ICall(f, args) => {
-      self.callees.insert(f)
-      let d = self.fns.get(f).unwrap()
-      let parts = []
-      for i, arg in args {
-        let pty = d.params[i].1
-        if pty.is_array() {
-          let a = render(arg)
-          parts.push(a)
-          let ta = match arg {
-            IVar(x) => self.tan_var(x)
-            _ => None
-          }
-          parts.push(ta.unwrap_or(zeros_like(pty, a)))
-        } else {
-          let (va, ta) = self.expr(arg)
-          parts.push(va)
-          parts.push(ta.unwrap_or("0.0"))
-        }
+    IIntr(_, _) => (e, None)
+    ICond(c, x, y) => {
+      let (vx, tx) = self.expr(x)
+      let (vy, ty) = self.expr(y)
+      let v = b.atom("__v", ICond(c, vx, vy))
+      let t = if tx is None && ty is None {
+        None
+      } else {
+        Some(
+          b.atom(
+            "__d",
+            ICond(c, tx.unwrap_or(num("0.0")), ty.unwrap_or(num("0.0"))),
+          ),
+        )
       }
-      let v = self.em.fresh("__v")
-      let t = self.em.fresh("__d")
-      self.em.line(
-        "let (\{v}, \{t}) = \{fwd_helper_name(f)}(\{parts.join(", ")})",
-      )
-      (v, Some(t))
+      (v, t)
     }
-    IBool(_) => (render(e), None)
   }
 }
 
 ///|
-fn FwdGen::stmts(self : FwdGen, ss : Array[IStmt]) -> Unit {
+fn IExpr::to_name(self : IExpr) -> String {
+  match self {
+    IVar(v) => v
+    _ => abort("not a variable")
+  }
+}
+
+///|
+fn Fwd::stmts(self : Fwd, ss : Array[IStmt]) -> Unit raise ParseError {
   for s in ss {
     self.stmt(s)
   }
 }
 
 ///|
-fn FwdGen::stmt(self : FwdGen, s : IStmt) -> Unit {
+fn Fwd::stmt(self : Fwd, s : IStmt) -> Unit raise ParseError {
+  let b = self.b
   match s {
     IAssign(v, e) =>
-      if self.lf.types.get(v) == Some(TDouble) {
-        let (val, tan) = self.expr(e)
-        self.em.line("\{v}__d = \{tan.unwrap_or("0.0")}")
-        self.em.line("\{v} = \{val}")
-      } else {
-        self.em.line("\{v} = \{render(e)}")
+      match self.tan_of(v) {
+        Some(tv) => {
+          let (val, t) = self.expr(e)
+          b.emit(IAssign(tv.to_name(), t.unwrap_or(num("0.0"))))
+          b.emit(IAssign(v, val))
+        }
+        None => b.emit(IAssign(v, e))
       }
     IStore(a, i, e) => {
-      let k = self.bind("__k", render(i))
-      let (val, tan) = self.expr(e)
-      if self.tan_var(a) is Some(ta) {
-        self.em.line("\{ta}[\{k}] = \{tan.unwrap_or("0.0")}")
+      let k = b.atom("__k", i)
+      let (val, t) = self.expr(e)
+      if self.tan_of(a) is Some(ta) {
+        b.emit(IStore(ta.to_name(), k, t.unwrap_or(num("0.0"))))
       }
-      self.em.line("\{a}[\{k}] = \{val}")
+      b.emit(IStore(a, k, val))
     }
     IIf(c, t, e) => {
-      self.em.open("if \{render(c)} {")
-      self.stmts(t)
-      if e.length() > 0 {
-        self.em.close("} else {")
-        self.em.indent += 1
-        self.stmts(e)
-      }
-      self.em.close("}")
+      let t2 = b.block_r(fn() raise ParseError { self.stmts(t) })
+      let e2 = b.block_r(fn() raise ParseError { self.stmts(e) })
+      b.emit(IIf(c, t2, e2))
     }
-    IWhile(c, b) => {
-      self.em.open("while \{render(c)} {")
-      self.stmts(b)
-      self.em.close("}")
-    }
+    IWhile(c, body) =>
+      b.emit(IWhile(c, b.block_r(fn() raise ParseError { self.stmts(body) })))
     IAlloc(a, n, init) => {
-      let ty = self.lf.types.get(a).unwrap()
-      let k = self.bind("__k", render(n))
-      self.em.line("\{a} = \{alloc_expr(ty, k, render(init))}")
-      if self.tan_var(a) is Some(ta) {
-        self.em.line("\{ta} = \{alloc_expr(ty, k, "0.0")}")
+      let k = b.atom("__k", n)
+      b.emit(IAlloc(a, k, init))
+      if self.tan_of(a) is Some(ta) {
+        b.emit(IAlloc(ta.to_name(), k, num("0.0")))
       }
+    }
+    IPush(a, e) => {
+      let (val, t) = self.expr(e)
+      b.emit(IPush(a, val))
+      if self.tan_of(a) is Some(ta) {
+        b.emit(IPush(ta.to_name(), t.unwrap_or(num("0.0"))))
+      }
+    }
+    ICopy(dst, src) => {
+      b.emit(ICopy(dst, src))
+      if self.tan_of(dst) is Some(td) {
+        match self.tan_of(src) {
+          Some(ts) => b.emit(ICopy(td.to_name(), ts.to_name()))
+          None =>
+            b.emit(
+              IAlloc(td.to_name(), IIntr("length", [IVar(src)]), num("0.0")),
+            )
+        }
+      }
+    }
+    ICallS(outs, f, args) => {
+      let helper = self.ctx.fwd_helper(f)
+      let callee = self.ctx.lfns.get(f).unwrap()
+      let new_args = []
+      for i, arg in args {
+        let pty = callee.params[i].1
+        if is_double_array(pty) {
+          new_args.push(arg)
+          new_args.push(
+            match self.tan_of(arg.to_name()) {
+              Some(t) => t
+              None => {
+                let z = b.fresh("__z", pty)
+                b.emit(IAlloc(z, IIntr("length", [arg]), num("0.0")))
+                IVar(z)
+              }
+            },
+          )
+        } else if pty == TDouble {
+          let (va, ta) = self.expr(arg)
+          new_args.push(va)
+          new_args.push(ta.unwrap_or(num("0.0")))
+        } else {
+          new_args.push(arg)
+        }
+      }
+      let touts = outs.map(fn(o) {
+        match o {
+          Some(v) => self.tan.get(v)
+          None => None
+        }
+      })
+      b.emit(ICallS([..outs, ..touts], helper, new_args))
     }
   }
 }
 
 ///|
-fn fwd_helper_name(f : String) -> String {
-  "__ad_fwd_" + f
-}
-
-///|
-/// Generate a forward-mode derivative of `lf`.
-/// `acts` holds one activity per parameter (`Const` / `Dual`) and `ret_act` the
-/// return activity (`Const` / `Dual` / `DualOnly`, ignored for Unit).
-fn gen_forward(
-  lf : LFn,
-  fns : Map[String, FnDecl],
+/// Forward-mode derivative of `src`. `acts` has one activity per parameter
+/// (`Const` / `Dual`), `ret_act` applies to every result (`Const` / `Dual` /
+/// `DualOnly`). Results are returned as (values..., tangents...).
+fn forward(
+  ctx : Ctx,
+  src : LFn,
   name : String,
   vis : String,
+  doc : String,
   acts : Array[String],
   ret_act : String,
-  callees : Set[String],
-) -> String raise ParseError {
-  let d = lf.decl
-  let g : FwdGen = { lf, fns, em: Emitter::new(), has_tan: Set([]), callees, }
+) -> LFn raise ParseError {
+  let b = Builder::new(src.types)
+  for l in src.locals {
+    b.locals.push(l)
+  }
+  let g : Fwd = { ctx, b, tan: Map([]), }
   let params = []
-  for i, p in d.params {
+  for i, p in src.params {
     let (pn, pty) = p
-    params.push("\{pn} : \{pty.to_moonbit()}")
+    params.push(p)
     match acts[i] {
       "Const" => ()
       "Dual" =>
-        if pty == TDouble || is_double_array(pty) {
-          g.has_tan.insert(pn)
-          params.push("\{pn}__d : \{pty.to_moonbit()}")
+        if has_deriv(pty) {
+          let t = b.derived(pn + "__d", pty)
+          b.locals.pop() |> ignore // a parameter, not a local
+          g.tan.set(pn, t)
+          params.push((t, pty))
         } else {
           raise ParseError(
-            "fn `\{d.name}`: `Dual` is not valid for parameter `\{pn} : \{pty.to_moonbit()}`",
+            "fn `\{src.name}`: `Dual` is not valid for parameter `\{pn} : \{pty.to_moonbit()}`",
           )
         }
       a =>
         raise ParseError(
-          "fn `\{d.name}`: activity `\{a}` is not valid in forward mode (use Const or Dual)",
+          "fn `\{src.name}`: activity `\{a}` is not valid in forward mode (use Const or Dual)",
         )
     }
   }
-  for l in lf.locals {
-    if l.1 == TDouble || is_double_array(l.1) {
-      g.has_tan.insert(l.0)
+  for l in src.locals {
+    if has_deriv(l.1) {
+      g.tan.set(l.0, b.derived(l.0 + "__d", l.1))
     }
   }
-  // body
-  for l in lf.locals {
-    g.em.line("let mut \{l.0} : \{l.1.to_moonbit()} = \{default_value(l.1)}")
-    if g.has_tan.contains(l.0) {
-      g.em.line(
-        "let mut \{l.0}__d : \{l.1.to_moonbit()} = \{default_value(l.1)}",
+  g.stmts(src.body)
+  let tans = src.rets.map(fn(r) { g.tan.get(r).unwrap() })
+  let rets = match ret_act {
+    "Const" => src.rets
+    "Dual" => [..src.rets, ..tans]
+    "DualOnly" => tans
+    a =>
+      raise ParseError(
+        "fn `\{src.name}`: return activity `\{a}` is not valid in forward mode (use Const, Dual or DualOnly)",
       )
-    }
   }
-  g.stmts(lf.body)
-  let (ret_ty, ret_expr) = match lf.ret_var {
-    None => ("Unit", None)
-    Some(r) =>
-      match ret_act {
-        "Const" => ("Double", Some(r))
-        "Dual" => ("(Double, Double)", Some("(\{r}, \{r}__d)"))
-        "DualOnly" => ("Double", Some("\{r}__d"))
-        a =>
-          raise ParseError(
-            "fn `\{d.name}`: return activity `\{a}` is not valid in forward mode (use Const, Dual or DualOnly)",
-          )
-      }
+  {
+    name,
+    vis,
+    doc,
+    params,
+    rets,
+    locals: b.locals,
+    types: b.types,
+    body: b.body(),
   }
-  if ret_expr is Some(r) {
-    g.em.line(r)
-  }
-  let head = "\{vis}fn \{name}(\{params.join(", ")}) -> \{ret_ty} {"
-  head + "\n" + g.em.to_string() + "\n}"
 }

@@ -1,6 +1,8 @@
 ///|
-/// Normalized IR. All locals are alpha-renamed to unique names and hoisted, so
-/// every statement is a plain assignment, store, `if` or `while`.
+/// Normalized IR. All locals are hoisted and uniquely named, so every
+/// statement is a plain assignment, store, call, `if` or `while`. Both the
+/// source functions and every generated derivative are represented as `LFn`,
+/// which is what makes derivatives of derivatives possible.
 #derive(Debug)
 pub(all) enum IExpr {
   INum(String) // literal already spelled with its final type
@@ -9,8 +11,8 @@ pub(all) enum IExpr {
   IBin(String, IExpr, IExpr)
   IUn(String, IExpr)
   IIntr(String, Array[IExpr]) // math intrinsics, `to_double`, `length`
-  ICall(String, Array[IExpr]) // call to another differentiable fn
   IIndex(String, IExpr)
+  ICond(IExpr, IExpr, IExpr) // `if c { a } else { b }` (pure)
 }
 
 ///|
@@ -20,22 +22,33 @@ pub(all) enum IStmt {
   IStore(String, IExpr, IExpr)
   IIf(IExpr, Array[IStmt], Array[IStmt])
   IWhile(IExpr, Array[IStmt])
-  IAlloc(String, IExpr, IExpr) // `let a = Array::make(n, init)`
+  IAlloc(String, IExpr, IExpr) // `a = Array::make(n, init)`
+  /// `(o1, _, o3) = f(args)`; array arguments are `IVar`s
+  ICallS(Array[String?], String, Array[IExpr])
+  IPush(String, IExpr) // `a.push(e)` (tapes of generated code)
+  ICopy(String, String) // `dst = src.copy()`
 }
 
 ///|
 pub(all) struct LFn {
-  decl : FnDecl
-  locals : Array[(String, Ty)] // hoisted locals in declaration order
+  name : String
+  vis : String
+  doc : String
+  params : Array[(String, Ty)]
+  rets : Array[String] // returned variables (a tuple when more than one)
+  locals : Array[(String, Ty)]
   types : Map[String, Ty] // params + locals
   body : Array[IStmt]
-  ret_var : String? // `__ret` for Double-returning functions
-  /// variables that must be saved on the tape before being overwritten
-  saved : Set[String]
-  /// array params written by the function body
-  written_params : Set[String]
-  /// number of static assignments per local
-  assign_count : Map[String, Int32]
+}
+
+///|
+pub fn LFn::ret_types(self : LFn) -> Array[Ty] {
+  self.rets.map(fn(r) { self.types.get(r).unwrap() })
+}
+
+///|
+pub fn LFn::param_types(self : LFn) -> Array[Ty] {
+  self.params.map(fn(p) { p.1 })
 }
 
 ///|
@@ -49,6 +62,16 @@ let math_unary : Array[String] = [
 let math_binary : Array[String] = ["pow", "atan2", "hypot"]
 
 ///|
+fn intr_call(name : String, args : Array[String]) -> String {
+  match name {
+    "sqrt" | "abs" => "Double::\{name}(\{args[0]})"
+    "to_double" => "\{args[0]}.to_double()"
+    "length" => "\{args[0]}.length()"
+    _ => "@math.\{name}(\{args.join(", ")})"
+  }
+}
+
+///|
 pub fn render(e : IExpr) -> String {
   match e {
     INum(s) => if s.has_prefix("-") { "(\{s})" } else { s }
@@ -56,20 +79,209 @@ pub fn render(e : IExpr) -> String {
     IVar(v) => v
     IBin(op, a, b) => "(\{render(a)} \{op} \{render(b)})"
     IUn(op, a) => "(\{op}\{render(a)})"
-    IIntr(name, args) =>
-      match (name, args) {
-        ("sqrt", [a]) => "Double::sqrt(\{render(a)})"
-        ("abs", [a]) => "Double::abs(\{render(a)})"
-        ("to_double", [a]) => "\{render(a)}.to_double()"
-        ("length", [a]) => "\{render(a)}.length()"
-        _ => "@math.\{name}(\{render_args(args)})"
-      }
-    ICall(f, args) => "\{f}(\{render_args(args)})"
+    IIntr(name, args) => intr_call(name, args.map(render))
     IIndex(a, i) => "\{a}[\{render(i)}]"
+    ICond(c, a, b) => "(if \{render(c)} { \{render(a)} } else { \{render(b)} })"
   }
 }
 
 ///|
-fn render_args(args : Array[IExpr]) -> String {
-  args.map(render).join(", ")
+fn is_arith(op : String) -> Bool {
+  op is ("+" | "-" | "*" | "/" | "%")
+}
+
+///|
+fn is_float_lit(s : String) -> Bool {
+  s.contains(".") || s.contains("e") || s.contains("E")
+}
+
+///|
+/// Static type of an IR expression.
+fn ity(types : Map[String, Ty], e : IExpr) -> Ty {
+  match e {
+    INum(s) => if is_float_lit(s) { TDouble } else { TInt }
+    IBool(_) => TBool
+    IVar(v) => types.get(v).unwrap_or(TInt)
+    IBin(op, a, _) => if is_arith(op) { ity(types, a) } else { TBool }
+    IUn("!", _) => TBool
+    IUn(_, a) => ity(types, a)
+    IIntr("length", _) => TInt
+    IIntr(_, _) => TDouble
+    IIndex(a, _) =>
+      match types.get(a) {
+        Some(TArray(t)) | Some(TFixedArray(t)) => t
+        _ => TInt
+      }
+    ICond(_, a, _) => ity(types, a)
+  }
+}
+
+///|
+fn is_double_array(t : Ty) -> Bool {
+  t is (TArray(TDouble) | TFixedArray(TDouble))
+}
+
+///|
+fn has_deriv(t : Ty) -> Bool {
+  t == TDouble || is_double_array(t)
+}
+
+///|
+fn elem_type(t : Ty) -> Ty {
+  match t {
+    TArray(e) | TFixedArray(e) => e
+    _ => TInt
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Analyses
+
+///|
+fn expr_reads(e : IExpr, out : Set[String]) -> Unit {
+  match e {
+    IVar(v) => out.insert(v)
+    IIndex(a, i) => {
+      out.insert(a)
+      expr_reads(i, out)
+    }
+    IBin(_, a, b) => {
+      expr_reads(a, out)
+      expr_reads(b, out)
+    }
+    IUn(_, a) => expr_reads(a, out)
+    IIntr(_, args) =>
+      for a in args {
+        expr_reads(a, out)
+      }
+    ICond(c, a, b) => {
+      expr_reads(c, out)
+      expr_reads(a, out)
+      expr_reads(b, out)
+    }
+    INum(_) | IBool(_) => ()
+  }
+}
+
+///|
+fn stmt_reads(s : IStmt, out : Set[String]) -> Unit {
+  match s {
+    IAssign(_, e) | IPush(_, e) => expr_reads(e, out)
+    IStore(a, i, e) => {
+      out.insert(a)
+      expr_reads(i, out)
+      expr_reads(e, out)
+    }
+    IIf(c, t, e) => {
+      expr_reads(c, out)
+      for x in t {
+        stmt_reads(x, out)
+      }
+      for x in e {
+        stmt_reads(x, out)
+      }
+    }
+    IWhile(c, b) => {
+      expr_reads(c, out)
+      for x in b {
+        stmt_reads(x, out)
+      }
+    }
+    IAlloc(_, n, init) => {
+      expr_reads(n, out)
+      expr_reads(init, out)
+    }
+    ICallS(_, _, args) =>
+      for a in args {
+        expr_reads(a, out)
+      }
+    ICopy(_, src) => out.insert(src)
+  }
+}
+
+///|
+/// Variables and arrays a statement may write. Array arguments of calls are
+/// conservatively treated as written.
+fn stmt_writes(s : IStmt, out : Set[String]) -> Unit {
+  match s {
+    IAssign(v, _)
+    | IStore(v, _, _)
+    | IAlloc(v, _, _)
+    | IPush(v, _)
+    | ICopy(v, _) => out.insert(v)
+    IIf(_, t, e) => {
+      for x in t {
+        stmt_writes(x, out)
+      }
+      for x in e {
+        stmt_writes(x, out)
+      }
+    }
+    IWhile(_, b) =>
+      for x in b {
+        stmt_writes(x, out)
+      }
+    ICallS(outs, _, args) => {
+      for o in outs {
+        if o is Some(v) {
+          out.insert(v)
+        }
+      }
+      for a in args {
+        if a is IVar(v) {
+          out.insert(v)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Scalar (re)definitions: how often each variable is assigned, and whether
+/// any assignment happens inside a loop.
+fn assign_info(body : Array[IStmt]) -> (Map[String, Int32], Set[String]) {
+  let counts : Map[String, Int32] = Map([])
+  let in_loop : Set[String] = Set([])
+  fn note(v : String, depth : Int32) {
+    counts.set(v, counts.get(v).unwrap_or(0) + 1)
+    if depth > 0 {
+      in_loop.insert(v)
+    }
+  }
+
+  fn go(ss : Array[IStmt], depth : Int32) -> Unit {
+    for s in ss {
+      match s {
+        IAssign(v, _) | IAlloc(v, _, _) | ICopy(v, _) => note(v, depth)
+        ICallS(outs, _, _) =>
+          for o in outs {
+            if o is Some(v) {
+              note(v, depth)
+            }
+          }
+        IIf(_, t, e) => {
+          go(t, depth)
+          go(e, depth)
+        }
+        IWhile(_, b) => go(b, depth + 1)
+        IStore(_, _, _) | IPush(_, _) => ()
+      }
+    }
+  }
+
+  go(body, 0)
+  (counts, in_loop)
+}
+
+///|
+/// Variables whose old value must be put on the tape before being overwritten.
+fn saved_vars(lf : LFn) -> (Set[String], Map[String, Int32]) {
+  let (counts, in_loop) = assign_info(lf.body)
+  let saved = Set([])
+  for v, n in counts {
+    if n > 1 || in_loop.contains(v) {
+      saved.insert(v)
+    }
+  }
+  (saved, counts)
 }

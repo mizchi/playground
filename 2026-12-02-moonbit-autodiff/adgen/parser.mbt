@@ -72,6 +72,24 @@ fn Parser::skip_semis(self : Parser) -> Unit {
 
 ///|
 fn Parser::parse_type(self : Parser) -> Ty raise ParseError {
+  if self.at("(") {
+    ignore(self.next())
+    let ts = []
+    while !self.at(")") {
+      ts.push(self.parse_type())
+      if self.at(",") {
+        ignore(self.next())
+      } else {
+        break
+      }
+    }
+    self.expect(")")
+    return match ts.length() {
+      0 => TUnit
+      1 => ts[0]
+      _ => TTuple(ts)
+    }
+  }
   let name = self.ident()
   match name {
     "Double" => TDouble
@@ -243,8 +261,21 @@ fn Parser::parse_primary(self : Parser) -> Expr raise ParseError {
       if t.text == "(" {
         ignore(self.next())
         let e = self.parse_expr()
-        self.expect(")")
-        e
+        if self.at(",") {
+          let es = [e]
+          while self.at(",") {
+            ignore(self.next())
+            if self.at(")") {
+              break
+            }
+            es.push(self.parse_expr())
+          }
+          self.expect(")")
+          Tuple(es)
+        } else {
+          self.expect(")")
+          e
+        }
       } else if t.text == "{" {
         BlockE(self.parse_block())
       } else {
@@ -314,6 +345,22 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise ParseError {
     match t.text {
       "let" => {
         ignore(self.next())
+        if self.at("(") {
+          ignore(self.next())
+          let pats : Array[String?] = []
+          while !self.at(")") {
+            let n = self.ident()
+            pats.push(if n == "_" { None } else { Some(n) })
+            if self.at(",") {
+              ignore(self.next())
+            } else {
+              break
+            }
+          }
+          self.expect(")")
+          self.expect("=")
+          return LetTuple(pats, self.parse_expr())
+        }
         let is_mut = if self.at("mut") {
           ignore(self.next())
           true

@@ -3,39 +3,32 @@
 ///|
 /// Forward-mode derivative of `f` generated from `#autodiff.forward(d_f_dx, Dual, Const, Dual)`.
 pub fn d_f_dx(x : Double, x__d : Double, y : Double) -> (Double, Double) {
-  let mut __ret : Double = 0.0
-  let mut __ret__d : Double = 0.0
-  let mut z : Double = 0.0
-  let mut z__d : Double = 0.0
   let __v1 = (x * x)
   let __d2 = ((x__d * x) + (x__d * x))
   let __v3 = @math.sin(y)
   let __v4 = (__v1 + __v3)
-  let __d5 = __d2
-  z__d = __d5
-  z = __v4
-  let __v6 = @math.exp(x)
-  let __d7 = (x__d * __v6)
-  let __v8 = (z * __v6)
-  let __d9 = ((z__d * __v6) + (__d7 * z))
-  let __v10 = (__v8 / y)
-  let __d11 = (__d9 / y)
-  __ret__d = __d11
-  __ret = __v10
+  let z__d = __d2
+  let z = __v4
+  let __v5 = @math.exp(x)
+  let __d6 = (x__d * __v5)
+  let __v7 = (z * __v5)
+  let __d8 = ((z__d * __v5) + (__d6 * z))
+  let __v9 = (__v7 / y)
+  let __d10 = (__d8 / y)
+  let __ret__d = __d10
+  let __ret = __v9
   (__ret, __ret__d)
 }
 
 ///|
 /// Reverse-mode derivative of `f` generated from `#autodiff.reverse(d_f, Active, Active, Active)`.
 pub fn d_f(x : Double, y : Double, __seed : Double) -> (Double, Double, Double) {
-  let mut x__b = 0.0
-  let mut y__b = 0.0
-  let mut __ret : Double = 0.0
+  let mut x__b : Double = 0.0
+  let mut y__b : Double = 0.0
   let mut __ret__b : Double = 0.0
-  let mut z : Double = 0.0
   let mut z__b : Double = 0.0
-  z = ((x * x) + @math.sin(y))
-  __ret = ((z * @math.exp(x)) / y)
+  let z = ((x * x) + @math.sin(y))
+  let __ret = ((z * @math.exp(x)) / y)
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0
@@ -48,7 +41,7 @@ pub fn d_f(x : Double, y : Double, __seed : Double) -> (Double, Double, Double) 
   x__b += __g6
   let __v7 = (z * __v3)
   let __v8 = (__v7 / y)
-  let __g9 = (-(__g1 * __v8) / y)
+  let __g9 = ((-(__g1 * __v8)) / y)
   y__b += __g9
   let __g10 = z__b
   z__b = 0.0
@@ -64,224 +57,262 @@ pub fn d_f(x : Double, y : Double, __seed : Double) -> (Double, Double, Double) 
 ///|
 /// Reverse-mode derivative of `rosenbrock` generated from `#autodiff.reverse(d_rosenbrock, Duplicated, Active)`.
 pub fn d_rosenbrock(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> Double {
-  let mut __ret : Double = 0.0
-  let mut __ret__b : Double = 0.0
   let mut s : Double = 0.0
-  let mut s__b : Double = 0.0
-  let mut __hi : Int = 0
   let mut i : Int = 0
   let mut a : Double = 0.0
-  let mut a__b : Double = 0.0
   let mut b : Double = 0.0
+  let mut __ret__b : Double = 0.0
+  let mut s__b : Double = 0.0
+  let mut a__b : Double = 0.0
   let mut b__b : Double = 0.0
+  let mut __n1 : Int = 0
   let __sd : Array[Double] = []
+  let mut __pd : Int = 0
   let __si : Array[Int] = []
-  __sd.push(s)
+  let mut __pi : Int = 0
+  let mut __j4 : Int = 0
+  let mut __g5 : Double = 0.0
+  let mut __g6 : Double = 0.0
+  let mut __g7 : Double = 0.0
+  let mut __g8 : Double = 0.0
+  let mut __g9 : Double = 0.0
+  let mut __v10 : Double = 0.0
+  let mut __g11 : Double = 0.0
+  let mut __g12 : Double = 0.0
+  let mut __g13 : Double = 0.0
+  let mut __g14 : Double = 0.0
+  let mut __g15 : Double = 0.0
+  let mut __g16 : Double = 0.0
+  let mut __g17 : Double = 0.0
   s = 0.0
-  __hi = (xs.length() - 1)
-  __si.push(i)
+  let __hi = (xs.length() - 1)
   i = 0
-  let mut __n1 = 0
+  __n1 = 0
   while (i < __hi) {
     a = (1.0 - xs[i])
     b = (xs[(i + 1)] - (xs[i] * xs[i]))
     __sd.push(s)
     s = ((s + (a * a)) + ((100.0 * b) * b))
-    i = (i + 1)
-    __n1 = __n1 + 1
+    i += 1
+    __n1 += 1
   }
   __si.push(__n1)
-  __ret = s
+  let __ret = s
   __ret__b = __seed
-  let mut __pd = __sd.length()
-  let mut __pi = __si.length()
+  __pd = __sd.length()
+  __pi = __si.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   s__b += __g2
   __pi -= 1
   let __n3 = __si[__pi]
-  for _ in 0..<__n3 {
-    i = i - 1
+  __j4 = 0
+  while (__j4 < __n3) {
+    i -= 1
     a = (1.0 - xs[i])
     b = (xs[(i + 1)] - (xs[i] * xs[i]))
-    let __g4 = s__b
+    __g5 = s__b
     s__b = 0.0
     __pd -= 1
     s = __sd[__pd]
-    s__b += __g4
-    let __g5 = (__g4 * a)
-    a__b += __g5
-    let __g6 = (__g4 * a)
+    s__b += __g5
+    __g6 = (__g5 * a)
     a__b += __g6
-    let __g7 = (__g4 * b)
-    let __g8 = (__g7 * 100.0)
-    b__b += __g8
-    let __v9 = (100.0 * b)
-    let __g10 = (__g4 * __v9)
-    b__b += __g10
-    let __g11 = b__b
+    __g7 = (__g5 * a)
+    a__b += __g7
+    __g8 = (__g5 * b)
+    __g9 = (__g8 * 100.0)
+    b__b += __g9
+    __v10 = (100.0 * b)
+    __g11 = (__g5 * __v10)
+    b__b += __g11
+    __g12 = b__b
     b__b = 0.0
-    xs__b[(i + 1)] += __g11
-    let __g12 = (-__g11)
-    let __g13 = (__g12 * xs[i])
-    xs__b[i] += __g13
-    let __g14 = (__g12 * xs[i])
-    xs__b[i] += __g14
-    let __g15 = a__b
+    xs__b[(i + 1)] = (xs__b[(i + 1)] + __g12)
+    __g13 = (-__g12)
+    __g14 = (__g13 * xs[i])
+    xs__b[i] = (xs__b[i] + __g14)
+    __g15 = (__g13 * xs[i])
+    xs__b[i] = (xs__b[i] + __g15)
+    __g16 = a__b
     a__b = 0.0
-    let __g16 = (-__g15)
-    xs__b[i] += __g16
+    __g17 = (-__g16)
+    xs__b[i] = (xs__b[i] + __g17)
+    __j4 += 1
   }
-  __pi -= 1
-  i = __si[__pi]
   s__b = 0.0
-  __pd -= 1
-  s = __sd[__pd]
   __ret
 }
 
 ///|
 /// Forward-mode derivative of `rosenbrock` generated from `#autodiff.forward(jvp_rosenbrock, Dual, Dual)`.
 pub fn jvp_rosenbrock(xs : Array[Double], xs__d : Array[Double]) -> (Double, Double) {
-  let mut __ret : Double = 0.0
-  let mut __ret__d : Double = 0.0
   let mut s : Double = 0.0
-  let mut s__d : Double = 0.0
-  let mut __hi : Int = 0
   let mut i : Int = 0
   let mut a : Double = 0.0
-  let mut a__d : Double = 0.0
   let mut b : Double = 0.0
+  let mut s__d : Double = 0.0
+  let mut a__d : Double = 0.0
   let mut b__d : Double = 0.0
+  let mut __v1 : Double = 0.0
+  let mut __d2 : Double = 0.0
+  let mut __v3 : Double = 0.0
+  let mut __d4 : Double = 0.0
+  let mut __v5 : Double = 0.0
+  let mut __d6 : Double = 0.0
+  let mut __v7 : Double = 0.0
+  let mut __d8 : Double = 0.0
+  let mut __v9 : Double = 0.0
+  let mut __d10 : Double = 0.0
+  let mut __v11 : Double = 0.0
+  let mut __d12 : Double = 0.0
+  let mut __v13 : Double = 0.0
+  let mut __d14 : Double = 0.0
+  let mut __v15 : Double = 0.0
+  let mut __d16 : Double = 0.0
   s__d = 0.0
   s = 0.0
-  __hi = (xs.length() - 1)
+  let __hi = (xs.length() - 1)
   i = 0
   while (i < __hi) {
-    let __v1 = (1.0 - xs[i])
-    let __d2 = (-xs__d[i])
+    __v1 = (1.0 - xs[i])
+    __d2 = (-xs__d[i])
     a__d = __d2
     a = __v1
-    let __v3 = (xs[i] * xs[i])
-    let __d4 = ((xs__d[i] * xs[i]) + (xs__d[i] * xs[i]))
-    let __v5 = (xs[(i + 1)] - __v3)
-    let __d6 = (xs__d[(i + 1)] - __d4)
+    __v3 = (xs[i] * xs[i])
+    __d4 = ((xs__d[i] * xs[i]) + (xs__d[i] * xs[i]))
+    __v5 = (xs[(i + 1)] - __v3)
+    __d6 = (xs__d[(i + 1)] - __d4)
     b__d = __d6
     b = __v5
-    let __v7 = (a * a)
-    let __d8 = ((a__d * a) + (a__d * a))
-    let __v9 = (s + __v7)
-    let __d10 = (s__d + __d8)
-    let __v11 = (100.0 * b)
-    let __d12 = (b__d * 100.0)
-    let __v13 = (__v11 * b)
-    let __d14 = ((__d12 * b) + (b__d * __v11))
-    let __v15 = (__v9 + __v13)
-    let __d16 = (__d10 + __d14)
+    __v7 = (a * a)
+    __d8 = ((a__d * a) + (a__d * a))
+    __v9 = (s + __v7)
+    __d10 = (s__d + __d8)
+    __v11 = (100.0 * b)
+    __d12 = (b__d * 100.0)
+    __v13 = (__v11 * b)
+    __d14 = ((__d12 * b) + (b__d * __v11))
+    __v15 = (__v9 + __v13)
+    __d16 = (__d10 + __d14)
     s__d = __d16
     s = __v15
-    i = (i + 1)
+    i += 1
   }
-  __ret__d = s__d
-  __ret = s
+  let __ret__d = s__d
+  let __ret = s
   (__ret, __ret__d)
 }
 
 ///|
 /// Reverse-mode derivative of `my_sqrt` generated from `#autodiff.reverse(d_my_sqrt, Active, ActiveOnly)`.
 pub fn d_my_sqrt(a : Double, __seed : Double) -> Double {
-  let mut a__b = 0.0
-  let mut __ret : Double = 0.0
-  let mut __ret__b : Double = 0.0
   let mut x : Double = 0.0
-  let mut x__b : Double = 0.0
   let mut k : Int = 0
+  let mut a__b : Double = 0.0
+  let mut __ret__b : Double = 0.0
+  let mut x__b : Double = 0.0
+  let mut __n1 : Int = 0
   let __sd : Array[Double] = []
+  let mut __pd : Int = 0
   let __si : Array[Int] = []
-  __sd.push(x)
+  let mut __pi : Int = 0
+  let mut __j4 : Int = 0
+  let mut __g5 : Double = 0.0
+  let mut __g6 : Double = 0.0
+  let mut __g7 : Double = 0.0
+  let mut __v8 : Double = 0.0
+  let mut __g9 : Double = 0.0
   x = a
-  __si.push(k)
   k = 0
-  let mut __n1 = 0
+  __n1 = 0
   while (k < 30) {
     __sd.push(x)
     x = (0.5 * (x + (a / x)))
-    k = (k + 1)
-    __n1 = __n1 + 1
+    k += 1
+    __n1 += 1
   }
   __si.push(__n1)
-  __ret = x
+  let __ret = x
   __ret__b = __seed
-  let mut __pd = __sd.length()
-  let mut __pi = __si.length()
+  __pd = __sd.length()
+  __pi = __si.length()
   let __g2 = __ret__b
   __ret__b = 0.0
   x__b += __g2
   __pi -= 1
   let __n3 = __si[__pi]
-  for _ in 0..<__n3 {
-    k = k - 1
-    let __g4 = x__b
+  __j4 = 0
+  while (__j4 < __n3) {
+    k -= 1
+    __g5 = x__b
     x__b = 0.0
     __pd -= 1
     x = __sd[__pd]
-    let __g5 = (__g4 * 0.5)
-    x__b += __g5
-    let __g6 = (__g5 / x)
-    a__b += __g6
-    let __v7 = (a / x)
-    let __g8 = (-(__g5 * __v7) / x)
-    x__b += __g8
+    __g6 = (__g5 * 0.5)
+    x__b += __g6
+    __g7 = (__g6 / x)
+    a__b += __g7
+    __v8 = (a / x)
+    __g9 = ((-(__g6 * __v8)) / x)
+    x__b += __g9
+    __j4 += 1
   }
-  __pi -= 1
-  k = __si[__pi]
-  let __g9 = x__b
+  let __g10 = x__b
   x__b = 0.0
-  __pd -= 1
-  x = __sd[__pd]
-  a__b += __g9
+  a__b += __g10
   a__b
 }
 
 ///|
 /// Forward-mode derivative of `my_sqrt` generated from `#autodiff.forward(t_my_sqrt, Dual, DualOnly)`.
 pub fn t_my_sqrt(a : Double, a__d : Double) -> Double {
-  let mut __ret : Double = 0.0
-  let mut __ret__d : Double = 0.0
   let mut x : Double = 0.0
-  let mut x__d : Double = 0.0
   let mut k : Int = 0
+  let mut x__d : Double = 0.0
+  let mut __v1 : Double = 0.0
+  let mut __d2 : Double = 0.0
+  let mut __v3 : Double = 0.0
+  let mut __d4 : Double = 0.0
+  let mut __v5 : Double = 0.0
+  let mut __d6 : Double = 0.0
   x__d = a__d
   x = a
   k = 0
   while (k < 30) {
-    let __v1 = (a / x)
-    let __d2 = ((a__d - (x__d * __v1)) / x)
-    let __v3 = (x + __v1)
-    let __d4 = (x__d + __d2)
-    let __v5 = (0.5 * __v3)
-    let __d6 = (__d4 * 0.5)
+    __v1 = (a / x)
+    __d2 = ((a__d - (x__d * __v1)) / x)
+    __v3 = (x + __v1)
+    __d4 = (x__d + __d2)
+    __v5 = (0.5 * __v3)
+    __d6 = (__d4 * 0.5)
     x__d = __d6
     x = __v5
-    k = (k + 1)
+    k += 1
   }
-  __ret__d = x__d
-  __ret = x
+  let __ret__d = x__d
+  let __ret = x
   __ret__d
 }
 
 ///|
 /// Reverse-mode derivative of `piecewise` generated from `#autodiff.reverse(d_piecewise, Active, Active)`.
 pub fn d_piecewise(x : Double, __seed : Double) -> (Double, Double) {
-  let mut x__b = 0.0
-  let mut __ret : Double = 0.0
-  let mut __ret__b : Double = 0.0
   let mut __if : Double = 0.0
+  let mut x__b : Double = 0.0
+  let mut __ret__b : Double = 0.0
   let mut __if__b : Double = 0.0
-  let mut y : Double = 0.0
   let mut y__b : Double = 0.0
   let __sd : Array[Double] = []
+  let mut __pd : Int = 0
   let __sb : Array[Bool] = []
+  let mut __pb : Int = 0
+  let mut __g7 : Double = 0.0
+  let mut __g8 : Double = 0.0
+  let mut __g9 : Double = 0.0
+  let mut __g10 : Double = 0.0
+  let mut __g11 : Double = 0.0
+  let mut __g12 : Double = 0.0
   if (x > 1.0) {
     __sd.push(__if)
     __if = (@math.ln(x) + 1.0)
@@ -291,39 +322,39 @@ pub fn d_piecewise(x : Double, __seed : Double) -> (Double, Double) {
     __if = (((x * x) * 0.5) + 0.5)
     __sb.push(false)
   }
-  y = __if
-  __ret = (y * @math.tanh(x))
+  let y = __if
+  let __ret = (y * @math.tanh(x))
   __ret__b = __seed
-  let mut __pd = __sd.length()
-  let mut __pb = __sb.length()
+  __pd = __sd.length()
+  __pb = __sb.length()
   let __g1 = __ret__b
   __ret__b = 0.0
   let __v2 = @math.tanh(x)
   let __g3 = (__g1 * __v2)
   y__b += __g3
   let __g4 = (__g1 * y)
-  let __g5 = (__g4 * (1.0 - __v2 * __v2))
+  let __g5 = (__g4 * (1.0 - (__v2 * __v2)))
   x__b += __g5
   let __g6 = y__b
   y__b = 0.0
   __if__b += __g6
   __pb -= 1
   if __sb[__pb] {
-    let __g7 = __if__b
+    __g7 = __if__b
     __if__b = 0.0
     __pd -= 1
     __if = __sd[__pd]
-    let __g8 = (__g7 * (1.0 / x))
+    __g8 = (__g7 * (1.0 / x))
     x__b += __g8
   } else {
-    let __g9 = __if__b
+    __g9 = __if__b
     __if__b = 0.0
     __pd -= 1
     __if = __sd[__pd]
-    let __g10 = (__g9 * 0.5)
-    let __g11 = (__g10 * x)
+    __g10 = (__g9 * 0.5)
+    __g11 = (__g10 * x)
     x__b += __g11
-    let __g12 = (__g10 * x)
+    __g12 = (__g10 * x)
     x__b += __g12
   }
   (__ret, x__b)
@@ -332,94 +363,115 @@ pub fn d_piecewise(x : Double, __seed : Double) -> (Double, Double) {
 ///|
 /// Forward-mode derivative of `piecewise` generated from `#autodiff.forward(t_piecewise, Dual, Dual)`.
 pub fn t_piecewise(x : Double, x__d : Double) -> (Double, Double) {
-  let mut __ret : Double = 0.0
-  let mut __ret__d : Double = 0.0
   let mut __if : Double = 0.0
   let mut __if__d : Double = 0.0
-  let mut y : Double = 0.0
-  let mut y__d : Double = 0.0
+  let mut __v1 : Double = 0.0
+  let mut __d2 : Double = 0.0
+  let mut __v3 : Double = 0.0
+  let mut __v4 : Double = 0.0
+  let mut __d5 : Double = 0.0
+  let mut __v6 : Double = 0.0
+  let mut __d7 : Double = 0.0
+  let mut __v8 : Double = 0.0
   if (x > 1.0) {
-    let __v1 = @math.ln(x)
-    let __d2 = (x__d * (1.0 / x))
-    let __v3 = (__v1 + 1.0)
-    let __d4 = __d2
-    __if__d = __d4
+    __v1 = @math.ln(x)
+    __d2 = (x__d * (1.0 / x))
+    __v3 = (__v1 + 1.0)
+    __if__d = __d2
     __if = __v3
   } else {
-    let __v5 = (x * x)
-    let __d6 = ((x__d * x) + (x__d * x))
-    let __v7 = (__v5 * 0.5)
-    let __d8 = (__d6 * 0.5)
-    let __v9 = (__v7 + 0.5)
-    let __d10 = __d8
-    __if__d = __d10
-    __if = __v9
+    __v4 = (x * x)
+    __d5 = ((x__d * x) + (x__d * x))
+    __v6 = (__v4 * 0.5)
+    __d7 = (__d5 * 0.5)
+    __v8 = (__v6 + 0.5)
+    __if__d = __d7
+    __if = __v8
   }
-  y__d = __if__d
-  y = __if
-  let __v11 = @math.tanh(x)
-  let __d12 = (x__d * (1.0 - __v11 * __v11))
-  let __v13 = (y * __v11)
-  let __d14 = ((y__d * __v11) + (__d12 * y))
-  __ret__d = __d14
-  __ret = __v13
+  let y__d = __if__d
+  let y = __if
+  let __v9 = @math.tanh(x)
+  let __d10 = (x__d * (1.0 - (__v9 * __v9)))
+  let __v11 = (y * __v9)
+  let __d12 = ((y__d * __v9) + (__d10 * y))
+  let __ret__d = __d12
+  let __ret = __v11
   (__ret, __ret__d)
 }
 
 ///|
 /// Reverse-mode derivative of `logreg_loss` generated from `#autodiff.reverse(d_logreg_loss, Duplicated, Active, Const, Const, Active)`.
 pub fn d_logreg_loss(w : Array[Double], w__b : Array[Double], b : Double, xs : Array[Double], ys : Array[Double], __seed : Double) -> (Double, Double) {
-  let mut b__b = 0.0
-  let mut __ret : Double = 0.0
-  let mut __ret__b : Double = 0.0
-  let mut d : Int = 0
-  let mut n : Int = 0
   let mut loss : Double = 0.0
-  let mut loss__b : Double = 0.0
-  let mut __hi : Int = 0
   let mut i : Int = 0
   let mut z : Double = 0.0
-  let mut z__b : Double = 0.0
   let mut __hi__1 : Int = 0
   let mut j : Int = 0
+  let mut __call : Double = 0.0
   let mut p : Double = 0.0
+  let mut b__b : Double = 0.0
+  let mut __ret__b : Double = 0.0
+  let mut loss__b : Double = 0.0
+  let mut z__b : Double = 0.0
+  let mut __call__b : Double = 0.0
   let mut p__b : Double = 0.0
+  let mut __n1 : Int = 0
   let __sd : Array[Double] = []
+  let mut __pd : Int = 0
   let __si : Array[Int] = []
-  d = w.length()
-  n = ys.length()
-  __sd.push(loss)
+  let mut __pi : Int = 0
+  let mut __n2 : Int = 0
+  let mut __j7 : Int = 0
+  let mut __g8 : Double = 0.0
+  let mut __g9 : Double = 0.0
+  let mut __g10 : Double = 0.0
+  let mut __g11 : Double = 0.0
+  let mut __v12 : Double = 0.0
+  let mut __g13 : Double = 0.0
+  let mut __v14 : Double = 0.0
+  let mut __g15 : Double = 0.0
+  let mut __g16 : Double = 0.0
+  let mut __g17 : Double = 0.0
+  let mut __g18 : Double = 0.0
+  let mut __g19 : Double = 0.0
+  let mut __n20 : Int = 0
+  let mut __j21 : Int = 0
+  let mut __g22 : Double = 0.0
+  let mut __g23 : Double = 0.0
+  let mut __g24 : Double = 0.0
+  let d = w.length()
+  let n = ys.length()
   loss = 0.0
-  __hi = n
-  __si.push(i)
+  let __hi = n
   i = 0
-  let mut __n1 = 0
+  __n1 = 0
   while (i < __hi) {
     __sd.push(z)
     z = b
     __hi__1 = d
     __si.push(j)
     j = 0
-    let mut __n2 = 0
+    __n2 = 0
     while (j < __hi__1) {
       __sd.push(z)
-      z = (z + (w[j] * xs[((i * d) + j)]))
-      j = (j + 1)
-      __n2 = __n2 + 1
+      z += (w[j] * xs[((i * d) + j)])
+      j += 1
+      __n2 += 1
     }
     __si.push(__n2)
-    __sd.push(p)
-    p = sigmoid(z)
+    __sd.push(__call)
+    __call = sigmoid(z)
+    p = __call
     __sd.push(loss)
-    loss = (loss - ((ys[i] * @math.ln(p)) + ((1.0 - ys[i]) * @math.ln((1.0 - p)))))
-    i = (i + 1)
-    __n1 = __n1 + 1
+    loss -= ((ys[i] * @math.ln(p)) + ((1.0 - ys[i]) * @math.ln((1.0 - p))))
+    i += 1
+    __n1 += 1
   }
   __si.push(__n1)
-  __ret = (loss / n.to_double())
+  let __ret = (loss / n.to_double())
   __ret__b = __seed
-  let mut __pd = __sd.length()
-  let mut __pi = __si.length()
+  __pd = __sd.length()
+  __pi = __si.length()
   let __g3 = __ret__b
   __ret__b = 0.0
   let __v4 = n.to_double()
@@ -427,80 +479,98 @@ pub fn d_logreg_loss(w : Array[Double], w__b : Array[Double], b : Double, xs : A
   loss__b += __g5
   __pi -= 1
   let __n6 = __si[__pi]
-  for _ in 0..<__n6 {
-    i = i - 1
-    let __g7 = loss__b
+  __j7 = 0
+  while (__j7 < __n6) {
+    i -= 1
+    p = __call
+    __g8 = loss__b
     loss__b = 0.0
     __pd -= 1
     loss = __sd[__pd]
-    loss__b += __g7
-    let __g8 = (-__g7)
-    let __g9 = (__g8 * ys[i])
-    let __g10 = (__g9 * (1.0 / p))
-    p__b += __g10
-    let __v11 = (1.0 - ys[i])
-    let __g12 = (__g8 * __v11)
-    let __v13 = (1.0 - p)
-    let __g14 = (__g12 * (1.0 / __v13))
-    let __g15 = (-__g14)
-    p__b += __g15
-    let __g16 = p__b
+    loss__b += __g8
+    __g9 = (-__g8)
+    __g10 = (__g9 * ys[i])
+    __g11 = (__g10 * (1.0 / p))
+    p__b += __g11
+    __v12 = (1.0 - ys[i])
+    __g13 = (__g9 * __v12)
+    __v14 = (1.0 - p)
+    __g15 = (__g13 * (1.0 / __v14))
+    __g16 = (-__g15)
+    p__b += __g16
+    __g17 = p__b
     p__b = 0.0
+    __call__b += __g17
     __pd -= 1
-    p = __sd[__pd]
-    let (_, __g17) = __ad_rev_sigmoid(z, __g16)
-    z__b += __g17
+    __call = __sd[__pd]
+    __g18 = __call__b
+    __call__b = 0.0
+    __g19 = __ad_rev_sigmoid(z, __g18)
+    z__b += __g19
     __hi__1 = d
     __pi -= 1
-    let __n18 = __si[__pi]
-    for _ in 0..<__n18 {
-      j = j - 1
-      let __g19 = z__b
+    __n20 = __si[__pi]
+    __j21 = 0
+    while (__j21 < __n20) {
+      j -= 1
+      __g22 = z__b
       z__b = 0.0
       __pd -= 1
       z = __sd[__pd]
-      z__b += __g19
-      let __g20 = (__g19 * xs[((i * d) + j)])
-      w__b[j] += __g20
+      z__b += __g22
+      __g23 = (__g22 * xs[((i * d) + j)])
+      w__b[j] = (w__b[j] + __g23)
+      __j21 += 1
     }
     __pi -= 1
     j = __si[__pi]
-    let __g21 = z__b
+    __g24 = z__b
     z__b = 0.0
     __pd -= 1
     z = __sd[__pd]
-    b__b += __g21
+    b__b += __g24
+    __j7 += 1
   }
-  __pi -= 1
-  i = __si[__pi]
   loss__b = 0.0
-  __pd -= 1
-  loss = __sd[__pd]
   (__ret, b__b)
 }
 
 ///|
 /// Forward-mode derivative of `logreg_loss` generated from `#autodiff.forward(t_logreg_loss_db, Const, Dual, Const, Const, DualOnly)`.
 pub fn t_logreg_loss_db(w : Array[Double], b : Double, b__d : Double, xs : Array[Double], ys : Array[Double]) -> Double {
-  let mut __ret : Double = 0.0
-  let mut __ret__d : Double = 0.0
-  let mut d : Int = 0
-  let mut n : Int = 0
   let mut loss : Double = 0.0
-  let mut loss__d : Double = 0.0
-  let mut __hi : Int = 0
   let mut i : Int = 0
   let mut z : Double = 0.0
-  let mut z__d : Double = 0.0
   let mut __hi__1 : Int = 0
   let mut j : Int = 0
+  let mut __call : Double = 0.0
   let mut p : Double = 0.0
+  let mut loss__d : Double = 0.0
+  let mut z__d : Double = 0.0
+  let mut __call__d : Double = 0.0
   let mut p__d : Double = 0.0
-  d = w.length()
-  n = ys.length()
+  let mut __v1 : Double = 0.0
+  let mut __v2 : Double = 0.0
+  let mut __v3 : Double = 0.0
+  let mut __d4 : Double = 0.0
+  let mut __v5 : Double = 0.0
+  let mut __d6 : Double = 0.0
+  let mut __v7 : Double = 0.0
+  let mut __v8 : Double = 0.0
+  let mut __d9 : Double = 0.0
+  let mut __v10 : Double = 0.0
+  let mut __d11 : Double = 0.0
+  let mut __v12 : Double = 0.0
+  let mut __d13 : Double = 0.0
+  let mut __v14 : Double = 0.0
+  let mut __d15 : Double = 0.0
+  let mut __v16 : Double = 0.0
+  let mut __d17 : Double = 0.0
+  let d = w.length()
+  let n = ys.length()
   loss__d = 0.0
   loss = 0.0
-  __hi = n
+  let __hi = n
   i = 0
   while (i < __hi) {
     z__d = b__d
@@ -508,89 +578,99 @@ pub fn t_logreg_loss_db(w : Array[Double], b : Double, b__d : Double, xs : Array
     __hi__1 = d
     j = 0
     while (j < __hi__1) {
-      let __v1 = (w[j] * xs[((i * d) + j)])
-      let __v2 = (z + __v1)
-      let __d3 = z__d
-      z__d = __d3
+      __v1 = (w[j] * xs[((i * d) + j)])
+      __v2 = (z + __v1)
+      z__d = z__d
       z = __v2
-      j = (j + 1)
+      j += 1
     }
-    let (__v4, __d5) = __ad_fwd_sigmoid(z, z__d)
-    p__d = __d5
-    p = __v4
-    let __v6 = @math.ln(p)
-    let __d7 = (p__d * (1.0 / p))
-    let __v8 = (ys[i] * __v6)
-    let __d9 = (__d7 * ys[i])
-    let __v10 = (1.0 - ys[i])
-    let __v11 = (1.0 - p)
-    let __d12 = (-p__d)
-    let __v13 = @math.ln(__v11)
-    let __d14 = (__d12 * (1.0 / __v11))
-    let __v15 = (__v10 * __v13)
-    let __d16 = (__d14 * __v10)
-    let __v17 = (__v8 + __v15)
-    let __d18 = (__d9 + __d16)
-    let __v19 = (loss - __v17)
-    let __d20 = (loss__d - __d18)
-    loss__d = __d20
-    loss = __v19
-    i = (i + 1)
+    let (__o1, __o2) = __ad_fwd_sigmoid(z, z__d)
+    __call = __o1
+    __call__d = __o2
+    p__d = __call__d
+    p = __call
+    __v3 = @math.ln(p)
+    __d4 = (p__d * (1.0 / p))
+    __v5 = (ys[i] * __v3)
+    __d6 = (__d4 * ys[i])
+    __v7 = (1.0 - ys[i])
+    __v8 = (1.0 - p)
+    __d9 = (-p__d)
+    __v10 = @math.ln(__v8)
+    __d11 = (__d9 * (1.0 / __v8))
+    __v12 = (__v7 * __v10)
+    __d13 = (__d11 * __v7)
+    __v14 = (__v5 + __v12)
+    __d15 = (__d6 + __d13)
+    __v16 = (loss - __v14)
+    __d17 = (loss__d - __d15)
+    loss__d = __d17
+    loss = __v16
+    i += 1
   }
-  let __v21 = n.to_double()
-  let __v22 = (loss / __v21)
-  let __d23 = (loss__d / __v21)
-  __ret__d = __d23
-  __ret = __v22
+  let __v18 = n.to_double()
+  let __v19 = (loss / __v18)
+  let __d20 = (loss__d / __v18)
+  let __ret__d = __d20
+  let __ret = __v19
   __ret__d
 }
 
 ///|
 /// Reverse-mode derivative of `axpy_sq` generated from `#autodiff.reverse(d_axpy_sq, Active, Duplicated, Duplicated)`.
 pub fn d_axpy_sq(a : Double, xs : Array[Double], xs__b : Array[Double], ys : Array[Double], ys__b : Array[Double]) -> Double {
-  let mut a__b = 0.0
-  let mut __hi : Int = 0
   let mut i : Int = 0
+  let mut a__b : Double = 0.0
+  let mut __n1 : Int = 0
   let __sd : Array[Double] = []
+  let mut __pd : Int = 0
   let __si : Array[Int] = []
-  __hi = xs.length()
-  __si.push(i)
+  let mut __pi : Int = 0
+  let mut __j4 : Int = 0
+  let mut __g5 : Double = 0.0
+  let mut __g6 : Double = 0.0
+  let mut __g7 : Double = 0.0
+  let mut __g8 : Double = 0.0
+  let mut __v9 : Double = 0.0
+  let mut __g10 : Double = 0.0
+  let mut __i11 : Int = 0
+  let __hi = xs.length()
   i = 0
-  let mut __n1 = 0
+  __n1 = 0
   while (i < __hi) {
-    let __k2 = i
-    __sd.push(ys[__k2])
-    ys[__k2] = (ys[i] + ((a * xs[i]) * xs[i]))
-    i = (i + 1)
-    __n1 = __n1 + 1
+    __sd.push(ys[i])
+    ys[i] = (ys[i] + ((a * xs[i]) * xs[i]))
+    i += 1
+    __n1 += 1
   }
   __si.push(__n1)
-  let __final3 = ys.copy()
-  let mut __pd = __sd.length()
-  let mut __pi = __si.length()
+  let __final2 = ys.copy()
+  __pd = __sd.length()
+  __pi = __si.length()
   __pi -= 1
-  let __n4 = __si[__pi]
-  for _ in 0..<__n4 {
-    i = i - 1
-    let __k5 = i
-    let __g6 = ys__b[__k5]
-    ys__b[__k5] = 0.0
+  let __n3 = __si[__pi]
+  __j4 = 0
+  while (__j4 < __n3) {
+    i -= 1
+    __g5 = ys__b[i]
+    ys__b[i] = 0.0
     __pd -= 1
-    ys[__k5] = __sd[__pd]
-    ys__b[i] += __g6
-    let __g7 = (__g6 * xs[i])
-    let __g8 = (__g7 * xs[i])
-    a__b += __g8
-    let __g9 = (__g7 * a)
-    xs__b[i] += __g9
-    let __v10 = (a * xs[i])
-    let __g11 = (__g6 * __v10)
-    xs__b[i] += __g11
+    ys[i] = __sd[__pd]
+    ys__b[i] = (ys__b[i] + __g5)
+    __g6 = (__g5 * xs[i])
+    __g7 = (__g6 * xs[i])
+    a__b += __g7
+    __g8 = (__g6 * a)
+    xs__b[i] = (xs__b[i] + __g8)
+    __v9 = (a * xs[i])
+    __g10 = (__g5 * __v9)
+    xs__b[i] = (xs__b[i] + __g10)
+    __j4 += 1
   }
-  __pi -= 1
-  i = __si[__pi]
-  for __i in 0..<ys.length() {
-    ys[__i] = __final3[__i]
+  __i11 = 0
+  while (__i11 < ys.length()) {
+    ys[__i11] = __final2[__i11]
+    __i11 += 1
   }
   a__b
 }
@@ -598,164 +678,163 @@ pub fn d_axpy_sq(a : Double, xs : Array[Double], xs__b : Array[Double], ys : Arr
 ///|
 /// Forward-mode derivative of `axpy_sq` generated from `#autodiff.forward(t_axpy_sq, Dual, Dual, Dual)`.
 pub fn t_axpy_sq(a : Double, a__d : Double, xs : Array[Double], xs__d : Array[Double], ys : Array[Double], ys__d : Array[Double]) -> Unit {
-  let mut __hi : Int = 0
   let mut i : Int = 0
-  __hi = xs.length()
+  let mut __v1 : Double = 0.0
+  let mut __d2 : Double = 0.0
+  let mut __v3 : Double = 0.0
+  let mut __d4 : Double = 0.0
+  let mut __v5 : Double = 0.0
+  let mut __d6 : Double = 0.0
+  let __hi = xs.length()
   i = 0
   while (i < __hi) {
-    let __k1 = i
-    let __v2 = (a * xs[i])
-    let __d3 = ((a__d * xs[i]) + (xs__d[i] * a))
-    let __v4 = (__v2 * xs[i])
-    let __d5 = ((__d3 * xs[i]) + (xs__d[i] * __v2))
-    let __v6 = (ys[i] + __v4)
-    let __d7 = (ys__d[i] + __d5)
-    ys__d[__k1] = __d7
-    ys[__k1] = __v6
-    i = (i + 1)
+    __v1 = (a * xs[i])
+    __d2 = ((a__d * xs[i]) + (xs__d[i] * a))
+    __v3 = (__v1 * xs[i])
+    __d4 = ((__d2 * xs[i]) + (xs__d[i] * __v1))
+    __v5 = (ys[i] + __v3)
+    __d6 = (ys__d[i] + __d4)
+    ys__d[i] = __d6
+    ys[i] = __v5
+    i += 1
   }
 }
 
 ///|
 /// Reverse-mode derivative of `smooth` generated from `#autodiff.reverse(d_smooth, Duplicated, Active)`.
 pub fn d_smooth(xs : Array[Double], xs__b : Array[Double], __seed : Double) -> Double {
-  let mut __ret : Double = 0.0
-  let mut __ret__b : Double = 0.0
-  let mut n : Int = 0
-  let mut tmp : Array[Double] = []
-  let mut tmp__b : Array[Double] = []
   let mut i : Int = 0
   let mut acc : Double = 0.0
-  let mut acc__b : Double = 0.0
-  let mut __hi : Int = 0
   let mut i__1 : Int = 0
+  let mut __ret__b : Double = 0.0
+  let mut acc__b : Double = 0.0
+  let mut __n1 : Int = 0
   let __sd : Array[Double] = []
+  let mut __pd : Int = 0
   let __si : Array[Int] = []
-  n = xs.length()
-  let __k1 = n
-  tmp = Array::make(__k1, 0.0)
-  tmp__b = Array::make(__k1, 0.0)
-  __si.push(i)
+  let mut __pi : Int = 0
+  let mut __n2 : Int = 0
+  let mut __j12 : Int = 0
+  let mut __g13 : Double = 0.0
+  let mut __g14 : Double = 0.0
+  let mut __g15 : Double = 0.0
+  let mut __v16 : Double = 0.0
+  let mut __v17 : Double = 0.0
+  let mut __g18 : Double = 0.0
+  let mut __g19 : Double = 0.0
+  let mut __g20 : Double = 0.0
+  let mut __g21 : Double = 0.0
+  let mut __j23 : Int = 0
+  let mut __g24 : Double = 0.0
+  let mut __g25 : Double = 0.0
+  let mut __g26 : Double = 0.0
+  let mut __g27 : Double = 0.0
+  let mut __v28 : Double = 0.0
+  let mut __v29 : Double = 0.0
+  let mut __g30 : Double = 0.0
+  let mut __g31 : Double = 0.0
+  let mut __g32 : Double = 0.0
+  let mut __v33 : Double = 0.0
+  let mut __g34 : Double = 0.0
+  let n = xs.length()
+  let tmp = Array::make(n, 0.0)
+  let tmp__b = Array::make(n, 0.0)
   i = 0
-  let mut __n2 = 0
+  __n1 = 0
   while (i < n) {
-    let __k3 = i
-    __sd.push(tmp[__k3])
-    tmp[__k3] = ((((@math.sinh(xs[i]) + @math.atan(xs[i])) + Double::abs(xs[i])) + @math.pow(((xs[i] * xs[i]) + 1.0), 1.5)) + @math.hypot(xs[i], 2.0))
-    i = (i + 1)
-    __n2 = __n2 + 1
+    __sd.push(tmp[i])
+    tmp[i] = ((((@math.sinh(xs[i]) + @math.atan(xs[i])) + Double::abs(xs[i])) + @math.pow(((xs[i] * xs[i]) + 1.0), 1.5)) + @math.hypot(xs[i], 2.0))
+    i += 1
+    __n1 += 1
   }
-  __si.push(__n2)
-  __sd.push(acc)
+  __si.push(__n1)
   acc = 0.0
-  __hi = n
-  __si.push(i__1)
+  let __hi = n
   i__1 = 1
-  let mut __n4 = 0
+  __n2 = 0
   while (i__1 < __hi) {
     __sd.push(acc)
     acc = ((acc + (tmp[i__1] * tmp[(i__1 - 1)])) + @math.atan2(tmp[i__1], (3.0 + (xs[0] * xs[0]))))
-    i__1 = (i__1 + 1)
-    __n4 = __n4 + 1
+    i__1 += 1
+    __n2 += 1
   }
-  __si.push(__n4)
-  __ret = Double::sqrt(@math.ln_1p((acc * acc)))
+  __si.push(__n2)
+  let __ret = Double::sqrt(@math.ln_1p((acc * acc)))
   __ret__b = __seed
-  let mut __pd = __sd.length()
-  let mut __pi = __si.length()
-  let __g5 = __ret__b
+  __pd = __sd.length()
+  __pi = __si.length()
+  let __g3 = __ret__b
   __ret__b = 0.0
-  let __v6 = (acc * acc)
-  let __v7 = @math.ln_1p(__v6)
-  let __v8 = Double::sqrt(__v7)
-  let __g9 = (__g5 * (0.5 / __v8))
-  let __g10 = (__g9 * (1.0 / (1.0 + __v6)))
-  let __g11 = (__g10 * acc)
-  acc__b += __g11
-  let __g12 = (__g10 * acc)
-  acc__b += __g12
+  let __v4 = (acc * acc)
+  let __v5 = @math.ln_1p(__v4)
+  let __v6 = Double::sqrt(__v5)
+  let __g7 = (__g3 * (0.5 / __v6))
+  let __g8 = (__g7 * (1.0 / (1.0 + __v4)))
+  let __g9 = (__g8 * acc)
+  acc__b += __g9
+  let __g10 = (__g8 * acc)
+  acc__b += __g10
   __pi -= 1
-  let __n13 = __si[__pi]
-  for _ in 0..<__n13 {
-    i__1 = i__1 - 1
-    let __g14 = acc__b
+  let __n11 = __si[__pi]
+  __j12 = 0
+  while (__j12 < __n11) {
+    i__1 -= 1
+    __g13 = acc__b
     acc__b = 0.0
     __pd -= 1
     acc = __sd[__pd]
-    acc__b += __g14
-    let __g15 = (__g14 * tmp[(i__1 - 1)])
-    tmp__b[i__1] += __g15
-    let __g16 = (__g14 * tmp[i__1])
-    tmp__b[(i__1 - 1)] += __g16
-    let __v17 = (xs[0] * xs[0])
-    let __v18 = (3.0 + __v17)
-    let __g19 = (__g14 * (__v18 / (tmp[i__1] * tmp[i__1] + __v18 * __v18)))
-    tmp__b[i__1] += __g19
-    let __g20 = (__g14 * (-tmp[i__1] / (tmp[i__1] * tmp[i__1] + __v18 * __v18)))
-    let __g21 = (__g20 * xs[0])
-    xs__b[0] += __g21
-    let __g22 = (__g20 * xs[0])
-    xs__b[0] += __g22
+    acc__b += __g13
+    __g14 = (__g13 * tmp[(i__1 - 1)])
+    tmp__b[i__1] = (tmp__b[i__1] + __g14)
+    __g15 = (__g13 * tmp[i__1])
+    tmp__b[(i__1 - 1)] = (tmp__b[(i__1 - 1)] + __g15)
+    __v16 = (xs[0] * xs[0])
+    __v17 = (3.0 + __v16)
+    __g18 = (__g13 * (__v17 / ((tmp[i__1] * tmp[i__1]) + (__v17 * __v17))))
+    tmp__b[i__1] = (tmp__b[i__1] + __g18)
+    __g19 = (__g13 * ((-tmp[i__1]) / ((tmp[i__1] * tmp[i__1]) + (__v17 * __v17))))
+    __g20 = (__g19 * xs[0])
+    xs__b[0] = (xs__b[0] + __g20)
+    __g21 = (__g19 * xs[0])
+    xs__b[0] = (xs__b[0] + __g21)
+    __j12 += 1
   }
-  __pi -= 1
-  i__1 = __si[__pi]
   acc__b = 0.0
-  __pd -= 1
-  acc = __sd[__pd]
   __pi -= 1
-  let __n23 = __si[__pi]
-  for _ in 0..<__n23 {
-    i = i - 1
-    let __k24 = i
-    let __g25 = tmp__b[__k24]
-    tmp__b[__k24] = 0.0
+  let __n22 = __si[__pi]
+  __j23 = 0
+  while (__j23 < __n22) {
+    i -= 1
+    __g24 = tmp__b[i]
+    tmp__b[i] = 0.0
     __pd -= 1
-    tmp[__k24] = __sd[__pd]
-    let __g26 = (__g25 * @math.cosh(xs[i]))
-    xs__b[i] += __g26
-    let __g27 = (__g25 * (1.0 / (1.0 + xs[i] * xs[i])))
-    xs__b[i] += __g27
-    let __g28 = (__g25 * (if xs[i] >= 0.0 { 1.0 } else { -1.0 }))
-    xs__b[i] += __g28
-    let __v29 = (xs[i] * xs[i])
-    let __v30 = (__v29 + 1.0)
-    let __g31 = (__g25 * (1.5 * @math.pow(__v30, 1.5 - 1.0)))
-    let __g32 = (__g31 * xs[i])
-    xs__b[i] += __g32
-    let __g33 = (__g31 * xs[i])
-    xs__b[i] += __g33
-    let __v34 = @math.hypot(xs[i], 2.0)
-    let __g35 = (__g25 * (xs[i] / __v34))
-    xs__b[i] += __g35
+    tmp[i] = __sd[__pd]
+    __g25 = (__g24 * @math.cosh(xs[i]))
+    xs__b[i] = (xs__b[i] + __g25)
+    __g26 = (__g24 * (1.0 / (1.0 + (xs[i] * xs[i]))))
+    xs__b[i] = (xs__b[i] + __g26)
+    __g27 = (__g24 * (if (xs[i] >= 0.0) { 1.0 } else { (-1.0) }))
+    xs__b[i] = (xs__b[i] + __g27)
+    __v28 = (xs[i] * xs[i])
+    __v29 = (__v28 + 1.0)
+    __g30 = (__g24 * (1.5 * @math.pow(__v29, (1.5 - 1.0))))
+    __g31 = (__g30 * xs[i])
+    xs__b[i] = (xs__b[i] + __g31)
+    __g32 = (__g30 * xs[i])
+    xs__b[i] = (xs__b[i] + __g32)
+    __v33 = @math.hypot(xs[i], 2.0)
+    __g34 = (__g24 * (xs[i] / __v33))
+    xs__b[i] = (xs__b[i] + __g34)
+    __j23 += 1
   }
-  __pi -= 1
-  i = __si[__pi]
   __ret
 }
 
 ///|
-fn __ad_fwd_sigmoid(x : Double, x__d : Double) -> (Double, Double) {
-  let mut __ret : Double = 0.0
-  let mut __ret__d : Double = 0.0
-  let __v1 = (-x)
-  let __d2 = (-x__d)
-  let __v3 = @math.exp(__v1)
-  let __d4 = (__d2 * __v3)
-  let __v5 = (1.0 + __v3)
-  let __d6 = __d4
-  let __v7 = (1.0 / __v5)
-  let __d8 = ((-(__d6 * __v7)) / __v5)
-  __ret__d = __d8
-  __ret = __v7
-  (__ret, __ret__d)
-}
-
-///|
-fn __ad_rev_sigmoid(x : Double, __seed : Double) -> (Double, Double) {
-  let mut x__b = 0.0
-  let mut __ret : Double = 0.0
+fn __ad_rev_sigmoid(x : Double, __seed : Double) -> Double {
+  let mut x__b : Double = 0.0
   let mut __ret__b : Double = 0.0
-  __ret = (1.0 / (1.0 + @math.exp((-x))))
+  let __ret = (1.0 / (1.0 + @math.exp((-x))))
   __ret__b = __seed
   let __g1 = __ret__b
   __ret__b = 0.0
@@ -763,9 +842,23 @@ fn __ad_rev_sigmoid(x : Double, __seed : Double) -> (Double, Double) {
   let __v3 = @math.exp(__v2)
   let __v4 = (1.0 + __v3)
   let __v5 = (1.0 / __v4)
-  let __g6 = (-(__g1 * __v5) / __v4)
+  let __g6 = ((-(__g1 * __v5)) / __v4)
   let __g7 = (__g6 * __v3)
   let __g8 = (-__g7)
   x__b += __g8
-  (__ret, x__b)
+  x__b
+}
+
+///|
+fn __ad_fwd_sigmoid(x : Double, x__d : Double) -> (Double, Double) {
+  let __v1 = (-x)
+  let __d2 = (-x__d)
+  let __v3 = @math.exp(__v1)
+  let __d4 = (__d2 * __v3)
+  let __v5 = (1.0 + __v3)
+  let __v6 = (1.0 / __v5)
+  let __d7 = ((-(__d4 * __v6)) / __v5)
+  let __ret__d = __d7
+  let __ret = __v6
+  (__ret, __ret__d)
 }

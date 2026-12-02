@@ -4,7 +4,15 @@ package "mizchi/adgen_examples"
 // Values
 pub fn axpy_sq(Double, Array[Double], Array[Double]) -> Unit
 
+pub fn d2k(Double, Double) -> Double
+
 pub fn d_axpy_sq(Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Double
+
+pub fn d_e1(FixedArray[Double], FixedArray[Double], Double) -> Double
+
+pub fn d_e2(Double, Int32, Double) -> (Double, Double)
+
+pub fn d_e3(Double, Double) -> (Double, Double)
 
 pub fn d_f(Double, Double, Double) -> (Double, Double, Double)
 
@@ -20,9 +28,43 @@ pub fn d_rosenbrock(Array[Double], Array[Double], Double) -> Double
 
 pub fn d_smooth(Array[Double], Array[Double], Double) -> Double
 
+pub fn dk(Double, Double) -> Double
+
+pub fn e1(FixedArray[Double]) -> Double
+
+pub fn e2(Double, Int32) -> Double
+
+pub fn e3(Double) -> Double
+
 pub fn f(Double, Double) -> Double
 
+pub fn g(Double, Double) -> Double
+
+pub fn grad_g(Double, Double, Double) -> (Double, Double, Double)
+
+pub fn grad_g_x(Double, Double) -> Double
+
+pub fn grad_g_xy(Double, Double) -> (Double, Double)
+
+pub fn grad_rosen(Array[Double], Array[Double], Double) -> Unit
+
+pub fn grad_rosen_into(Array[Double], Array[Double]) -> Unit
+
+pub fn hess_row_x(Double, Double, Double) -> (Double, Double)
+
+pub fn hvp_g(Double, Double, Double, Double) -> (Double, Double, Double, Double)
+
+pub fn hvp_rosen(Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
+
+pub fn hvp_rosen_rev(Array[Double], Array[Double], Array[Double], Double) -> Unit
+
+pub fn jvp_rosen(Array[Double], Array[Double]) -> Double
+
 pub fn jvp_rosenbrock(Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn k(Double) -> Double
+
+pub fn k_prime(Double) -> Double
 
 pub fn logreg_loss(Array[Double], Double, Array[Double], Array[Double]) -> Double
 
@@ -30,11 +72,21 @@ pub fn my_sqrt(Double) -> Double
 
 pub fn piecewise(Double) -> Double
 
+pub fn rosen(Array[Double]) -> Double
+
+pub fn rosen_dir(Array[Double], Array[Double]) -> Double
+
 pub fn rosenbrock(Array[Double]) -> Double
 
 pub fn smooth(Array[Double]) -> Double
 
 pub fn t_axpy_sq(Double, Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
+
+pub fn t_e1(FixedArray[Double], FixedArray[Double]) -> (Double, Double)
+
+pub fn t_e2(Double, Double, Int32) -> (Double, Double)
+
+pub fn t_e3(Double, Double) -> (Double, Double)
 
 pub fn t_logreg_loss_db(Array[Double], Double, Double, Array[Double], Array[Double]) -> Double
 

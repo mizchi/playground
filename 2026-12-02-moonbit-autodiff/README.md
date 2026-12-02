@@ -41,6 +41,7 @@ examples/   利用側モジュール。moon.pkg の pre-build で funcs.mbt → 
   funcs.g.mbt       生成物 (コミット済み。依存先では pre-build が走らないため)
   funcs_wbtest.mbt  生成された導関数を有限差分と比較するテスト
   edge.mbt          エッジケース (FixedArray, ..<=, else if, ブロック式, 多段呼び出し) と edge_wbtest.mbt
+  nested.mbt        二階微分 (生成された導関数をもう一度微分する) と nested_wbtest.mbt
 fuzz/       ランダムな関数を生成し、forward / reverse を有限差分と突き合わせる差分テスト
 bench/      reverse モードの速度とメモリの計測
 ```
@@ -81,7 +82,8 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 
 ## 変換の中身
 
-1. **lowering**: ローカル変数を α 変換して一意な名前にし、関数先頭へ巻き上げる。`for in` / C 形式の `for` は `while` に、`if` 式は一時変数への代入に直す。結果として IR は「代入・配列ストア・`if`・`while`」の 4 種類だけになる。
+1. **lowering**: ローカル変数を α 変換して一意な名前にし、関数先頭へ巻き上げる。`for in` / C 形式の `for` は `while` に、`if` 式は一時変数への代入に直す。結果として IR は「代入・配列ストア・`if`・`while`・関数呼び出し（複数の戻り値を変数に受ける文）」だけになる。
+   - forward / reverse はどちらも「IR の関数 → IR の関数」の変換で、最後に一度だけ MoonBit のコードへ印字する。生成した導関数も IR のまま覚えておくので、それをもう一度変換できる（下の「二階微分」）。
 2. **forward**: Double の変数と配列すべてに接ベクトル `v__d` を持たせ、各代入の直前で接ベクトルを計算する。制御フローは元の関数の構造をそのまま使う。
 3. **reverse**（Tapenade 風の store-all 方式）
    - forward sweep:
@@ -98,12 +100,46 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
        - 入力に別の再計算変数を含むなら、そちらが先に計算し直される
      - **テープの読み出し**: `pop().unwrap()` ではなく、読み出し位置の変数を減らしながら添字で読む。テープは縮めない。
 4. **関数呼び出し**: 微分対象の関数から別の微分対象の関数を呼ぶと、内部ヘルパ `__ad_fwd_g` / `__ad_rev_g` を、呼び出しグラフをたどって必要な分だけ生成する。
+   - `__ad_fwd_g`: Double と Double 配列の引数をすべて `Dual` にし、`(値..., 接ベクトル...)` を返す。
+   - `__ad_rev_g`: Double は `Active`、Double 配列は `Duplicated`。戻り値ごとに seed を 1 つ取り、Double 引数の勾配を返す。
+
+## 二階微分
+
+生成された導関数を呼ぶ関数（ラッパー）に、もう一度属性を付ける。Enzyme / `std::autodiff` で導関数を入れ子にするのと同じ書き方。
+
+```moonbit
+#autodiff.reverse(grad_g, Active, Active, Active)
+pub fn g(x : Double, y : Double) -> Double {
+  x * x * y + @math.sin(x * y)
+}
+
+/// ∇g。forward モードで微分すると Hessian-vector product になる
+#autodiff.forward(hvp_g, Dual, Dual, Dual)
+pub fn grad_g_xy(x : Double, y : Double) -> (Double, Double) {
+  let (_, gx, gy) = grad_g(x, y, 1.0)
+  (gx, gy)
+}
+// 生成: hvp_g(x, vx, y, vy) -> (gx, gy, (Hv)x, (Hv)y)
+```
+
+ラッパーは導関数より前に書いてもよい。変換器が依存順に処理する。
+
+| 組み合わせ | 例 (`examples/nested.mbt`) | 用途 |
+|---|---|---|
+| forward-over-reverse | `hvp_g`, `hvp_rosen` (配列版。勾配を書き込む Unit 関数をラップ) | Hessian-vector product。おすすめ |
+| reverse-over-forward | `hvp_rosen_rev` (方向微分 ∇f·v の勾配) | Hessian-vector product |
+| forward-over-forward | `d2k` (k'' を求める) | 1 変数の高階微分 |
+| reverse-over-reverse | `hess_row_x` (Hessian の 1 行) | 内側の reverse がテープを使わない場合だけ可 |
+
+forward-over-reverse では、テープ（`__sd`）にも接ベクトルのテープ（`__sd__d`）が付く。ループを含む reverse の勾配も、そのまま微分できる。
+
+reverse-over-reverse で内側がテープを使う場合は、エラーにする。テープへの push を巻き戻す仕組みが無いため。代わりに forward-over-reverse を使う。
 
 ## サポートしている範囲
 
 - 型: `Double`, `Int`, `Bool`, `Array[Double]`, `FixedArray[Double]`（Int の値・配列は微分対象外として扱う）
-- 戻り値: `Double` または `Unit`
-- 文: `let` / `let mut`、`=`、`+=` などの複合代入、`a[i] = e`、`if`（文・式の両方）、`while`、`for i in a..<b`、`for i in a..<=b`（旧 `..=` も可）、C 形式の `for`、末尾の `return`
+- 戻り値: `Double`、Double のタプル、`Unit`
+- 文: `let` / `let mut`、`let (a, _, b) = f(...)`（タプルを返す関数の分解）、`=`、`+=` などの複合代入、`a[i] = e`、`if`（文・式の両方）、`while`、`for i in a..<b`、`for i in a..<=b`（旧 `..=` も可）、C 形式の `for`、末尾の `return`
 - 局所配列: ループの外での `Array::make(n, v)` / `FixedArray::make(n, v)`
 - 組み込み関数
   - `@math` の `sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 ln ln_1p log2 log10 cbrt pow atan2 hypot floor ceil round trunc`
@@ -115,19 +151,21 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
   - `break` / `continue`
   - 途中での `return`
   - ジェネリック関数・メソッド
-  - タプル・構造体
+  - 構造体、タプルの一般的な使い方（戻り値と `let (..) = f(..)` だけ対応）
+  - 再帰呼び出し・相互再帰
   - クロージャ
   - 配列のエイリアス
   - ループ内での配列確保
 - 型推論は簡易的なので、整数リテラルは文脈から Double か Int かを決める。
-- reverse モードでは、配列引数に書き込む関数を「式の中から」呼べない。callee の副作用を巻き戻す仕組みが無いため。
+- reverse モードでは、配列引数に書き込む関数を呼べない。callee の副作用を巻き戻す仕組みが無いため（ただし、その呼び出しを含む関数を forward モードで微分するのはよい。`hvp_rosen` がこの形）。
 - テープは関数ごとに `Array` を使う。checkpointing や activity analysis はしていない。そのため、定数にも随伴変数を割り当てる。
 - ループ内の Double の累積（`s = s + ...`）は、浮動小数点では逆算できないので毎反復テープに積む（1 反復 8 バイト）。
-- 二階微分（生成コードをもう一度変換すること）はできない。生成コードが使うタプル分解などを parser が受け付けないため。
+- 二階微分のラッパーは、呼び出す導関数と同じファイルに書く。変換器はファイル単位で動くため。
+- reverse-over-reverse は、内側の reverse がテープを使う場合はできない（上の「二階微分」を参照）。
 
 ## 結果
 
-`examples` で 8 件のテストがすべて通る。
+`examples` で 12 件のテストがすべて通る。
 
 - `f`: forward と reverse の値・勾配が有限差分と一致する。seed は線形にスケールする。
 - `rosenbrock`: 配列の勾配が有限差分と一致し、最小点では勾配が 0 になる。forward の JVP は ⟨grad, dir⟩ と一致する。
@@ -137,6 +175,10 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 - `axpy_sq`: Unit を返す in-place 関数で、出力配列の shadow を seed にした reverse と、forward が正しい。
 - `smooth`: 局所配列・C 形式のループ・各種の組み込み関数を組み合わせても、有限差分と一致する。
 - `edge`: FixedArray と `..<=`、反復回数が引数で決まる `while`（0 回を含む）、`else if` の連鎖、ブロック式、末尾の `return`、2 段の differentiable 呼び出しで、forward・reverse とも有限差分と一致する。
+- `nested`（二階微分）
+  - `hvp_g` の H·v、`hess_row_x` の Hessian の行が、解析解と一致する。
+  - `d2k` が k'' = 2eˣcos x に一致する。
+  - Rosenbrock (5 次元) の H·v が、forward-over-reverse・reverse-over-forward とも、勾配の中心差分と一致する。
 
 生成コードの例は `examples/funcs.g.mbt`、または `adgen/adgen_test.mbt` のスナップショットを参照。
 
@@ -160,7 +202,7 @@ Duplicated な出力配列の挙動も Enzyme に合わせた。
 
 結果:
 
-- seed 1〜59 で各 100 件、計 5,900 関数がすべて通る（最適化を入れた最終版の変換器で）。
+- seed 1〜59 で各 100 件、計 5,900 関数がすべて通る。最適化を入れた版と、二階微分のために変換を IR → IR に作り直した最終版の両方で確かめた。
 - 不一致は 2 件あった。
   - 1 件は数値微分側の誤差だった。`sin` の中身が約 10⁴ の関数で、解析解と AD は一致していた。チェック側は h=1e-8 でも測り直すようにした。
   - もう 1 件は、下記の再計算最適化を入れたときのバグだった。入力に別の再計算変数を含む場合の条件が漏れていた。修正後はすべて通る。

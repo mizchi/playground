@@ -9,7 +9,7 @@ import {
 // Values
 pub fn generate(String, source_name? : String) -> String raise ParseError
 
-pub fn lower_fn(Map[String, FnDecl], FnDecl) -> LFn raise ParseError
+pub fn lower_fn(Map[String, Sig], @set.Set[String], FnDecl) -> LFn raise ParseError
 
 pub fn parse_file(String) -> Array[FnDecl] raise ParseError
 
@@ -50,6 +50,7 @@ pub(all) enum Expr {
   Index(Expr, Expr)
   If(Expr, Block, Block?)
   BlockE(Block)
+  Tuple(Array[Expr])
 }
 
 #derive(@debug.Debug)
@@ -71,8 +72,8 @@ pub(all) enum IExpr {
   IBin(String, IExpr, IExpr)
   IUn(String, IExpr)
   IIntr(String, Array[IExpr])
-  ICall(String, Array[IExpr])
   IIndex(String, IExpr)
+  ICond(IExpr, IExpr, IExpr)
 }
 
 #derive(@debug.Debug)
@@ -82,18 +83,23 @@ pub(all) enum IStmt {
   IIf(IExpr, Array[IStmt], Array[IStmt])
   IWhile(IExpr, Array[IStmt])
   IAlloc(String, IExpr, IExpr)
+  ICallS(Array[String?], String, Array[IExpr])
+  IPush(String, IExpr)
+  ICopy(String, String)
 }
 
 pub(all) struct LFn {
-  decl : FnDecl
+  name : String
+  vis : String
+  doc : String
+  params : Array[(String, Ty)]
+  rets : Array[String]
   locals : Array[(String, Ty)]
   types : Map[String, Ty]
   body : Array[IStmt]
-  ret_var : String?
-  saved : @set.Set[String]
-  written_params : @set.Set[String]
-  assign_count : Map[String, Int32]
 }
+pub fn LFn::param_types(Self) -> Array[Ty]
+pub fn LFn::ret_types(Self) -> Array[Ty]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Mode {
@@ -102,9 +108,15 @@ pub(all) enum Mode {
   Differentiable
 }
 
+pub(all) struct Sig {
+  params : Array[Ty]
+  rets : Array[Ty]
+}
+
 #derive(@debug.Debug)
 pub(all) enum Stmt {
   Let(String, Bool, Ty?, Expr)
+  LetTuple(Array[String?], Expr)
   Assign(String, String, Expr)
   IndexAssign(String, Expr, String, Expr)
   ExprS(Expr)
@@ -142,6 +154,7 @@ pub(all) enum Ty {
   TUnit
   TArray(Ty)
   TFixedArray(Ty)
+  TTuple(Array[Ty])
 }
 pub fn Ty::is_array(Self) -> Bool
 pub fn Ty::to_moonbit(Self) -> String
