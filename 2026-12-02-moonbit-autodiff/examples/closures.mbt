@@ -17,7 +17,10 @@ pub fn poly(x : Double, cs : Array[Double]) -> Double {
   let ys = cs.map(c => c * f(x))
   let total = ys.fold(init=0.0, fn(acc, y) { acc + y })
   let mut extra = 0.0
-  cs.eachi(fn(i, c) { extra = extra + i.to_double() * c * x })
+  if x > -10.0 {
+    // a method call as the last item of a block is a statement
+    cs.eachi(fn(i, c) { extra = extra + i.to_double() * c * x })
+  }
   total + extra + scale * 0.0
 }
 

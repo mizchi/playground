@@ -26,6 +26,8 @@ pub fn d_first_big(Array[Double], Array[Double], Double, Double) -> Double
 
 pub fn d_logreg_loss(Array[Double], Array[Double], Double, Array[Double], Array[Double], Double) -> (Double, Double)
 
+pub fn d_mixed(Double, Double) -> (Double, Double)
+
 pub fn d_model(Params, Params, Double, Double) -> (Double, Double)
 
 pub fn d_my_sqrt(Double, Double) -> Double
@@ -33,6 +35,10 @@ pub fn d_my_sqrt(Double, Double) -> Double
 pub fn d_odd(Double, Int32, Double) -> (Double, Double)
 
 pub fn d_piecewise(Double, Double) -> (Double, Double)
+
+pub fn d_polar(Double, Double, Vec2) -> (Vec2, Double, Double)
+
+pub fn d_poly(Double, Array[Double], Array[Double], Double) -> (Double, Double)
 
 pub fn d_power(Double, Int32, Double) -> (Double, Double)
 
@@ -42,7 +48,15 @@ pub fn d_search(Double, Array[Double], Array[Double], Double) -> (Double, Double
 
 pub fn d_shrink(Array[Double], Array[Double], Double) -> Double
 
+pub fn d_simulate(Body, Body, Double, Double) -> (Double, Double)
+
 pub fn d_smooth(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_soft_clip(Double, Double) -> (Double, Double)
+
+pub fn d_softmax_dot(Array[Double], Array[Double], Array[Double], Array[Double], Double) -> Double
+
+pub fn d_step(Body, Body, Double) -> Double
 
 pub fn dk(Double, Double) -> Double
 
@@ -86,6 +100,8 @@ pub fn k_prime(Double) -> Double
 
 pub fn logreg_loss(Array[Double], Double, Array[Double], Array[Double]) -> Double
 
+pub fn mixed(Double) -> Double
+
 pub fn model(Params, Double) -> Double
 
 pub fn my_sqrt(Double) -> Double
@@ -93,6 +109,10 @@ pub fn my_sqrt(Double) -> Double
 pub fn odd_part(Double, Int32) -> Double
 
 pub fn piecewise(Double) -> Double
+
+pub fn polar(Double, Double) -> Vec2
+
+pub fn poly(Double, Array[Double]) -> Double
 
 pub fn power(Double, Int32) -> Double
 
@@ -106,7 +126,15 @@ pub fn search(Double, Array[Double]) -> Double
 
 pub fn shrink(Array[Double]) -> Double
 
+pub fn simulate(Body, Double) -> Double
+
 pub fn smooth(Array[Double]) -> Double
+
+pub fn soft_clip(Double) -> Double
+
+pub fn softmax_dot(Array[Double], Array[Double]) -> Double
+
+pub fn step(Body, Double) -> Unit
 
 pub fn t_axpy_sq(Double, Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
 
@@ -122,6 +150,8 @@ pub fn t_first_big(Array[Double], Array[Double], Double) -> (Double, Double)
 
 pub fn t_logreg_loss_db(Array[Double], Double, Double, Array[Double], Array[Double]) -> Double
 
+pub fn t_mixed(Double, Double) -> (Double, Double)
+
 pub fn t_model(Params, Params, Double, Double) -> (Double, Double)
 
 pub fn t_my_sqrt(Double, Double) -> Double
@@ -130,19 +160,42 @@ pub fn t_odd(Double, Double, Int32) -> (Double, Double)
 
 pub fn t_piecewise(Double, Double) -> (Double, Double)
 
+pub fn t_polar(Double, Double, Double, Double) -> (Vec2, Vec2)
+
+pub fn t_poly(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
+
 pub fn t_power(Double, Double, Int32) -> (Double, Double)
 
 pub fn t_search(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_shrink(Array[Double], Array[Double]) -> (Double, Double)
 
+pub fn t_simulate(Body, Body, Double, Double) -> (Double, Double)
+
+pub fn t_soft_clip(Double, Double) -> (Double, Double)
+
+pub fn t_softmax_dot(Array[Double], Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_step(Body, Body, Double, Double) -> Unit
+
 // Errors
 
 // Types and methods
+pub(all) struct Body {
+  mut pos : Vec2
+  mut vel : Vec2
+  mut mass : Double
+}
+
 pub(all) struct Params {
   mut a : Double
   mut b : Double
   n : Int32
+}
+
+pub(all) struct Vec2 {
+  mut x : Double
+  mut y : Double
 }
 
 // Type aliases

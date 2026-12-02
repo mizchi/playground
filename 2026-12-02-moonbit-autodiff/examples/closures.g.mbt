@@ -15,6 +15,7 @@ pub fn d_poly(x : Double, cs : Array[Double], cs__b : Array[Double], __seed : Do
   let mut acc : Double = 0.0
   let mut y : Double = 0.0
   let mut extra : Double = 0.0
+  let mut __hi__2 : Int = 0
   let mut __it__2 : Int = 0
   let mut i : Int = 0
   let mut c__1 : Double = 0.0
@@ -39,6 +40,9 @@ pub fn d_poly(x : Double, cs : Array[Double], cs__b : Array[Double], __seed : Do
   let mut __pi : Int = 0
   let mut __n2 : Int = 0
   let mut __n3 : Int = 0
+  let __sb : Array[Bool] = []
+  let mut __pb : Int = 0
+  let mut __n6 : Int = 0
   let mut __j7 : Int = 0
   let mut __g8 : Double = 0.0
   let mut __g9 : Double = 0.0
@@ -105,49 +109,61 @@ pub fn d_poly(x : Double, cs : Array[Double], cs__b : Array[Double], __seed : Do
   __si.push(__n2)
   let total = __acc
   extra = 0.0
-  let __hi__2 = cs.length()
-  __it__2 = 0
-  __n3 = 0
-  while (__it__2 < __hi__2) {
-    i = __it__2
-    c__1 = cs[__it__2]
-    __sd.push(extra)
-    extra += ((i.to_double() * c__1) * x)
-    __it__2 += 1
-    __n3 += 1
+  if (x > (-10.0)) {
+    __hi__2 = cs.length()
+    __si.push(__it__2)
+    __it__2 = 0
+    __n3 = 0
+    while (__it__2 < __hi__2) {
+      i = __it__2
+      c__1 = cs[__it__2]
+      __sd.push(extra)
+      extra += ((i.to_double() * c__1) * x)
+      __it__2 += 1
+      __n3 += 1
+    }
+    __si.push(__n3)
+    __sb.push(true)
+  } else {
+    __sb.push(false)
   }
-  __si.push(__n3)
   let __ret = ((total + extra) + (scale__1 * 0.0))
   __ret__b = __seed
   __pd = __sd.length()
   __pi = __si.length()
+  __pb = __sb.length()
   let __g4 = __ret__b
   __ret__b = 0.0
   total__b += __g4
   extra__b += __g4
-  __pi -= 1
-  let __n6 = __si[__pi]
-  __j7 = 0
-  while (__j7 < __n6) {
-    __it__2 -= 1
-    i = __it__2
-    c__1 = cs[__it__2]
-    __g8 = extra__b
-    extra__b = 0.0
-    __pd -= 1
-    extra = __sd[__pd]
-    extra__b += __g8
-    __g9 = (__g8 * x)
-    __v10 = i.to_double()
-    __g11 = (__g9 * __v10)
-    c__1__b += __g11
-    __v12 = (__v10 * c__1)
-    __g13 = (__g8 * __v12)
-    x__b += __g13
-    __g14 = c__1__b
-    c__1__b = 0.0
-    cs__b[__it__2] = (cs__b[__it__2] + __g14)
-    __j7 += 1
+  __pb -= 1
+  if __sb[__pb] {
+    __pi -= 1
+    __n6 = __si[__pi]
+    __j7 = 0
+    while (__j7 < __n6) {
+      __it__2 -= 1
+      i = __it__2
+      c__1 = cs[__it__2]
+      __g8 = extra__b
+      extra__b = 0.0
+      __pd -= 1
+      extra = __sd[__pd]
+      extra__b += __g8
+      __g9 = (__g8 * x)
+      __v10 = i.to_double()
+      __g11 = (__g9 * __v10)
+      c__1__b += __g11
+      __v12 = (__v10 * c__1)
+      __g13 = (__g8 * __v12)
+      x__b += __g13
+      __g14 = c__1__b
+      c__1__b = 0.0
+      cs__b[__it__2] = (cs__b[__it__2] + __g14)
+      __j7 += 1
+    }
+    __pi -= 1
+    __it__2 = __si[__pi]
   }
   extra__b = 0.0
   let __g15 = total__b
@@ -242,6 +258,7 @@ pub fn t_poly(x : Double, x__d : Double, cs : Array[Double], cs__d : Array[Doubl
   let mut acc : Double = 0.0
   let mut y : Double = 0.0
   let mut extra : Double = 0.0
+  let mut __hi__2 : Int = 0
   let mut __it__2 : Int = 0
   let mut i : Int = 0
   let mut c__1 : Double = 0.0
@@ -330,22 +347,24 @@ pub fn t_poly(x : Double, x__d : Double, cs : Array[Double], cs__d : Array[Doubl
   let total = __acc
   extra__d = 0.0
   extra = 0.0
-  let __hi__2 = cs.length()
-  __it__2 = 0
-  while (__it__2 < __hi__2) {
-    i = __it__2
-    c__1__d = cs__d[__it__2]
-    c__1 = cs[__it__2]
-    __v13 = i.to_double()
-    __v14 = (__v13 * c__1)
-    __d15 = (c__1__d * __v13)
-    __v16 = (__v14 * x)
-    __d17 = ((__d15 * x) + (x__d * __v14))
-    __v18 = (extra + __v16)
-    __d19 = (extra__d + __d17)
-    extra__d = __d19
-    extra = __v18
-    __it__2 += 1
+  if (x > (-10.0)) {
+    __hi__2 = cs.length()
+    __it__2 = 0
+    while (__it__2 < __hi__2) {
+      i = __it__2
+      c__1__d = cs__d[__it__2]
+      c__1 = cs[__it__2]
+      __v13 = i.to_double()
+      __v14 = (__v13 * c__1)
+      __d15 = (c__1__d * __v13)
+      __v16 = (__v14 * x)
+      __d17 = ((__d15 * x) + (x__d * __v14))
+      __v18 = (extra + __v16)
+      __d19 = (extra__d + __d17)
+      extra__d = __d19
+      extra = __v18
+      __it__2 += 1
+    }
   }
   let __v20 = (total + extra)
   let __d21 = (total__d + extra__d)
