@@ -409,11 +409,13 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
         self.save_outs(ss, idx, outs)
         b.emit(s)
       }
-      ICallS(outs, f, _) => {
-        if self.ctx.writes_ref_params(f) {
-          raise ParseError(
-            "fn `\{self.src.name}`: reverse mode cannot call `\{f}` because it writes to its array arguments",
-          )
+      ICallS(outs, f, args) => {
+        // arrays the callee writes: keep their contents before the call
+        for v in self.written_args(f, args) {
+          let t = self.src.types.get(v).unwrap()
+          let snap = b.fresh("__snap", t)
+          b.emit(IAssign(snap, shape_op("deep_copy", IVar(v), t)))
+          self.push(t, IVar(snap))
         }
         for o in outs {
           if o is Some(v) && self.must_save(ss, idx, v) {
@@ -425,6 +427,23 @@ fn Rev::fwd_sweep(self : Rev, ss : Array[IStmt]) -> Unit raise ParseError {
       IPush(_, _) => raise nested_reverse_error(self.src.name)
     }
   }
+}
+
+///|
+/// Array arguments of a call to `f` that `f` writes.
+fn Rev::written_args(self : Rev, f : String, args : Array[IExpr]) -> Array[String] {
+  guard self.ctx.lfns.get(f) is Some(callee) else { return [] }
+  let w = self.ctx.written(f)
+  let out = []
+  for i, a in args {
+    if a is IVar(v) &&
+      callee.params[i].1.is_array() &&
+      w.contains(callee.params[i].0) &&
+      !out.contains(v) {
+      out.push(v)
+    }
+  }
+  out
 }
 
 ///|
@@ -504,6 +523,18 @@ fn Rev::rev_call(
       b.emit(IAssign(v, self.pop(self.src.types.get(v).unwrap())))
     }
   }
+  // arrays the callee wrote are put back as they were before the call (the
+  // reverse helper re-runs the callee from there, and leaves them written)
+  let written = self.written_args(f, args)
+  let snaps = []
+  for k = written.length() - 1; k >= 0; k = k - 1 {
+    let v = written[k]
+    let t = self.src.types.get(v).unwrap()
+    let snap = b.fresh("__snap", t)
+    b.emit(IAssign(snap, self.pop(t)))
+    copy_into(b, v, snap)
+    snaps.push((v, snap))
+  }
   let callee = self.ctx.lfns.get(f).unwrap()
   let rtys = callee.ret_types()
   let seeds = []
@@ -549,6 +580,9 @@ fn Rev::rev_call(
     call_args.push(s)
   }
   b.emit(ICallS(grads, helper, call_args))
+  for s in snaps {
+    copy_into(b, s.0, s.1)
+  }
   for p in pending {
     self.bp(p.0, IVar(p.1))
   }

@@ -546,8 +546,11 @@ fn Lowerer::inline_call(
       "closure takes \{c.params.length()} argument(s) but \{args.length()} were given",
     )
   }
+  if self.is_recursive(h) {
+    return self.call_lifted(h, args, into, out)
+  }
   if self.inlining.contains(h) {
-    raise self.err("recursive local functions are not supported")
+    raise self.err("mutually recursive local functions are not supported")
   }
   let pm : Map[String, String] = Map([])
   for i, p in c.params {
@@ -1081,23 +1084,239 @@ fn Lowerer::instantiate(self : Lowerer, f : String, args : Array[Arg]) -> String
   if self.mono.instances.contains(inst.name) {
     return inst.name
   }
-  self.mono.instances.set(inst.name, inst)
   if g.body is None || !g.attrs.iter().any(fn(a) { a.mode == Differentiable }) {
     // not differentiable: calls go to the generic source function itself
+    self.mono.instances.set(inst.name, inst)
     self.plain.set(inst.name, sig_of_decl(inst, g.name, []))
   } else {
-    let flat = if uses_structs(inst) {
-      flat_prefix + mangle(inst.name)
-    } else {
-      inst.name
-    }
-    let writes = struct_writes([..self.mono.decls, inst])
-      .get(inst.name)
-      .unwrap_or([])
-    self.sigs.set(inst.name, sig_of_decl(inst, flat, writes))
-    self.mono.queue.push(inst)
+    self.register_generated(inst)
   }
   inst.name
+}
+
+///|
+/// A generated source function (generic instance, lifted local function) to
+/// be lowered and differentiated like the others.
+fn Lowerer::register_generated(self : Lowerer, inst : FnDecl) -> Unit {
+  self.mono.instances.set(inst.name, inst)
+  let flat = if uses_structs(inst) {
+    flat_prefix + mangle(inst.name)
+  } else {
+    inst.name
+  }
+  let writes = struct_writes([..self.mono.decls, inst])
+    .get(inst.name)
+    .unwrap_or([])
+  self.sigs.set(inst.name, sig_of_decl(inst, flat, writes))
+  self.mono.queue.push(inst)
+}
+
+///|
+/// What source name `x` means inside closure `c`.
+fn Closure::resolve(self : Closure, x : String) -> String? {
+  for i = self.scopes.length() - 1; i >= 0; i = i - 1 {
+    if self.scopes[i].get(x) is Some(u) {
+      return Some(u)
+    }
+  }
+  None
+}
+
+///|
+/// Whether closure `h` calls itself.
+fn Lowerer::is_recursive(self : Lowerer, h : String) -> Bool {
+  let c = self.closures.get(h).unwrap()
+  let mut rec = false
+  walk_block(c.body, fn(_) {  }, fn(e) {
+    if e is Call(f, _) && c.resolve(f) == Some(h) {
+      rec = true
+    }
+  })
+  rec
+}
+
+///|
+/// Lift recursive closure `h` out into a generated top-level function whose
+/// extra parameters are the variables it captures. Returns the function and
+/// the captured variables (unique names) to pass.
+fn Lowerer::lift(
+  self : Lowerer,
+  h : String,
+  args : Array[Arg],
+) -> (String, Array[String]) raise ParseError {
+  if self.mono.lifted.get(h) is Some(x) {
+    return x
+  }
+  let c = self.closures.get(h).unwrap()
+  let params = []
+  for i, p in c.params {
+    let t = match p.1 {
+      Some(t) => t
+      None =>
+        match (self.arg_hint(args[i]), args[i]) {
+          (Some(t), _) => t
+          (None, ASrc(Num(_, false))) => TInt
+          _ =>
+            raise self.err(
+              "cannot infer the type of parameter `\{p.0}` of a recursive local function; annotate it",
+            )
+        }
+    }
+    params.push((p.0, t))
+  }
+  let ret = match c.ret {
+    Some(t) => t
+    None =>
+      match self.closure_ret(h, args) {
+        Some(t) => t
+        None =>
+          raise self.err(
+            "cannot infer the result type of a recursive local function; annotate it",
+          )
+      }
+  }
+  // names used in the body; those bound in the body are not captured
+  let used : Array[String] = []
+  let seen = Set([])
+  let bound = Set(c.params.map(fn(p) { p.0 }))
+  let assigned = []
+  let self_names = Set([])
+  walk_block(
+    c.body,
+    fn(s) {
+      match s {
+        Let(n, _, _, _) | ForRange(n, _, _, _, _) | ForC(n, _, _, _, _) =>
+          bound.insert(n)
+        LetTuple(ps, _) =>
+          for p in ps {
+            if p is Some(n) {
+              bound.insert(n)
+            }
+          }
+        ForEach(i, x, _, _) => {
+          bound.insert(x)
+          if i is Some(n) {
+            bound.insert(n)
+          }
+        }
+        Assign(n, _, _) => assigned.push(n)
+        _ => ()
+      }
+    },
+    fn(e) {
+      match e {
+        Var(x) | Call(x, _) =>
+          if !seen.contains(x) {
+            seen.insert(x)
+            used.push(x)
+          }
+        Lambda(ps, _, _, _) =>
+          for p in ps {
+            bound.insert(p.0)
+          }
+        _ => ()
+      }
+    },
+  )
+  let caps = []
+  for x in used {
+    guard c.resolve(x) is Some(u) else { continue }
+    if u == h {
+      self_names.insert(x)
+      continue
+    }
+    if c.params.iter().any(fn(p) { p.0 == x }) {
+      continue
+    }
+    if self.closures.contains(u) {
+      raise self.err(
+        "a recursive local function cannot use the local function `\{x}`; make it a top-level function",
+      )
+    }
+    if bound.contains(x) && self.types.get(u) is (Some(TDouble | TInt | TBool) | None) {
+      // probably a body-local variable of the same name
+      continue
+    }
+    match self.types.get(u) {
+      Some(t) => caps.push((x, u, t))
+      None => ()
+    }
+  }
+  for n in assigned {
+    if caps.iter().any(fn(cp) { cp.0 == n }) {
+      raise self.err(
+        "a recursive local function cannot assign the captured variable `\{n}`; pass it as a parameter and return the new value",
+      )
+    }
+  }
+  let fname = match self_names.iter().head() {
+    Some(n) => n
+    None => "local"
+  }
+  let mut name = lift_prefix + helper_base(self.decl.name) + "__" + fname
+  let mut k = 1
+  while self.mono.instances.contains(name) || self.sigs.contains(name) {
+    name = lift_prefix + helper_base(self.decl.name) + "__" + fname + k.to_string()
+    k += 1
+  }
+  let extra = caps.map(fn(cp) { Var(cp.0) })
+  let body = map_block(c.body, fn(e) {
+    match e {
+      Call(f, a) if self_names.contains(f) => Call(name, [..a, ..extra])
+      _ => e
+    }
+  })
+  let decl : FnDecl = {
+    vis: "",
+    name,
+    tparams: [],
+    params: [..params, ..caps.map(fn(cp) { (cp.0, cp.2) })],
+    ret,
+    body: Some(body),
+    attrs: [{ mode: Differentiable, out_name: "", acts: [], targs: [], line: self.decl.line }],
+    line: self.decl.line,
+  }
+  self.register_generated(decl)
+  let res = (name, caps.map(fn(cp) { cp.1 }))
+  self.mono.lifted.set(h, res)
+  res
+}
+
+///|
+/// Call the lifted version of recursive closure `h`.
+fn Lowerer::call_lifted(
+  self : Lowerer,
+  h : String,
+  args : Array[Arg],
+  into : Array[String],
+  out : Array[IStmt],
+) -> Unit raise ParseError {
+  let (name, caps) = self.lift(h, args)
+  let m : Map[String, String] = Map([])
+  let es = []
+  for k, a in args {
+    match a {
+      ASrc(e) => es.push(e)
+      AIr(ie, t) => {
+        let v = self.fresh("__la", t)
+        out.push(IAssign(v, ie))
+        m.set("__la\{k}", v)
+        es.push(Var("__la\{k}"))
+      }
+    }
+  }
+  for k, u in caps {
+    m.set("__lc\{k}", u)
+    es.push(Var("__lc\{k}"))
+  }
+  self.scopes.push(m)
+  let call = Call(name, es)
+  if into.length() == 0 {
+    self.lower_stmt(ExprS(call), out)
+  } else {
+    self.assign_into(call, into, out)
+  }
+  self.scopes.pop() |> ignore
 }
 
 ///|

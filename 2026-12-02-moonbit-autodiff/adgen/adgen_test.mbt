@@ -310,8 +310,9 @@ test "errors: closures" {
       (
         #|#autodiff.forward(d, Dual, Dual)
         #|fn f(x : Double) -> Double {
+        #|  let k = fn(t : Double) { t * x }
         #|  fn g(t : Double) -> Double {
-        #|    if t < 1.0 { return t }
+        #|    if t < 1.0 { return k(t) }
         #|    g(t * 0.5)
         #|  }
         #|  g(x)
@@ -319,7 +320,8 @@ test "errors: closures" {
       ),
     ),
     content=(
-      #|in fn `f` (line 2): recursive local functions are not supported
+      #|in fn `f` (line 2): a recursive local function cannot use the local function `k`; make it a top-level function
+
     ),
   )
   inspect(

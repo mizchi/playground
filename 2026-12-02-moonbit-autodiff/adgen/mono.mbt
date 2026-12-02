@@ -14,7 +14,12 @@ priv struct Mono {
   queue : Array[FnDecl] // instances still to be lowered
   decls : Array[FnDecl] // all source functions (for `struct_writes`)
   shown : Map[String, String] // instance name -> `f[Double]` for messages
+  /// lifted recursive closures: handle -> (function, captured variables)
+  lifted : Map[String, (String, Array[String])]
 }
+
+///|
+let lift_prefix = "__ad_lift_"
 
 ///|
 fn subst_ty(t : Ty, m : Map[String, Ty]) -> Ty {
@@ -190,4 +195,58 @@ fn attr_type_args(a : AdAttr) -> Map[String, Ty] raise ParseError {
     }
   }
   m
+}
+
+// ---------------------------------------------------------------------------
+// Generic AST rewriting (bottom-up)
+
+///|
+fn map_expr(e : Expr, f : (Expr) -> Expr) -> Expr {
+  let go = fn(x : Expr) { map_expr(x, f) }
+  let blk = fn(b : Block) { map_block(b, f) }
+  let e2 = match e {
+    Num(_, _) | BoolLit(_) | Var(_) => e
+    Bin(op, a, b) => Bin(op, go(a), go(b))
+    Un(op, a) => Un(op, go(a))
+    Call(g, args) => Call(g, args.map(go))
+    Method(r, m, args) => Method(go(r), m, args.map(go))
+    Index(a, i) => Index(go(a), go(i))
+    If(c, t, el) => If(go(c), blk(t), el.map(blk))
+    BlockE(b) => BlockE(blk(b))
+    Tuple(es) => Tuple(es.map(go))
+    ArrayLit(es) => ArrayLit(es.map(go))
+    Field(r, fl) => Field(go(r), fl)
+    StructLit(n, fs, sp) => StructLit(n, fs.map(fn(x) { (x.0, go(x.1)) }), sp.map(go))
+    Lambda(ps, ret, body, name) => Lambda(ps, ret, blk(body), name)
+    Labeled(l, x) => Labeled(l, go(x))
+    Match(s, arms) => Match(go(s), arms.map(fn(a) { (a.0, a.1.map(go), go(a.2)) }))
+  }
+  f(e2)
+}
+
+///|
+fn map_stmt(s : Stmt, f : (Expr) -> Expr) -> Stmt {
+  let go = fn(x : Expr) { map_expr(x, f) }
+  let blk = fn(b : Block) { map_block(b, f) }
+  match s {
+    Let(n, mu, ann, e) => Let(n, mu, ann, go(e))
+    LetTuple(ps, e) => LetTuple(ps, go(e))
+    Assign(n, op, e) => Assign(n, op, go(e))
+    IndexAssign(a, i, op, e) => IndexAssign(go(a), go(i), op, go(e))
+    ExprS(e) => ExprS(go(e))
+    While(c, b) => While(go(c), blk(b))
+    ForRange(v, lo, hi, inc, b) => ForRange(v, go(lo), go(hi), inc, blk(b))
+    ForC(v, init, c, upd, b) =>
+      ForC(v, go(init), go(c), upd.map(fn(u) { map_stmt(u, f) }), blk(b))
+    Return(e) => Return(e.map(go))
+    Break | Continue => s
+    Guard(c, b) => Guard(go(c), blk(b))
+    ForEach(i, x, a, b) => ForEach(i, x, go(a), blk(b))
+    FieldAssign(l, op, e) => FieldAssign(go(l), op, go(e))
+  }
+}
+
+///|
+fn map_block(b : Block, f : (Expr) -> Expr) -> Block {
+  { stmts: b.stmts.map(fn(s) { map_stmt(s, f) }), tail: b.tail.map(fn(e) { map_expr(e, f) }) }
 }

@@ -40,6 +40,8 @@ pub fn d_gen_f(Array[Double], Array[Double], Double) -> Double
 
 pub fn d_grow(Shape, Double, Shape) -> (Shape, Shape, Double)
 
+pub fn d_inplace(Array[Double], Array[Double], Double, Double) -> (Double, Double)
+
 pub fn d_logreg_loss(Array[Double], Array[Double], Double, Array[Double], Array[Double], Double) -> (Double, Double)
 
 pub fn d_mix(Double, Double, Double) -> (Double, Double, Double)
@@ -63,6 +65,10 @@ pub fn d_poly(Double, Array[Double], Array[Double], Double) -> (Double, Double)
 pub fn d_power(Double, Int32, Double) -> (Double, Double)
 
 pub fn d_quad(Array[Array[Double]], Array[Array[Double]], Array[Double], Array[Double], Double) -> Double
+
+pub fn d_rec_mix(Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_rec_walk(Double, Double) -> (Double, Double)
 
 pub fn d_relax(Array[Array[Double]], Array[Array[Double]], Double, Double) -> (Double, Double)
 
@@ -134,6 +140,8 @@ pub fn hvp_rosen(Array[Double], Array[Double], Array[Double], Array[Double]) -> 
 
 pub fn hvp_rosen_rev(Array[Double], Array[Double], Array[Double], Double) -> Unit
 
+pub fn inplace(Array[Double], Double) -> Double
+
 pub fn jvp_rosen(Array[Double], Array[Double]) -> Double
 
 pub fn jvp_rosenbrock(Array[Double], Array[Double]) -> (Double, Double)
@@ -165,6 +173,10 @@ pub fn poly(Double, Array[Double]) -> Double
 pub fn power(Double, Int32) -> Double
 
 pub fn quad(Array[Array[Double]], Array[Double]) -> Double
+
+pub fn rec_mix(Double, Array[Double]) -> Double
+
+pub fn rec_walk(Double) -> Double
 
 pub fn relax(Array[Array[Double]], Double) -> Double
 
@@ -218,6 +230,8 @@ pub fn t_gen_f(Array[Double], Array[Double]) -> (Double, Double)
 
 pub fn t_grow(Shape, Shape, Double, Double) -> (Shape, Shape)
 
+pub fn t_inplace(Array[Double], Array[Double], Double, Double) -> (Double, Double)
+
 pub fn t_logreg_loss_db(Array[Double], Double, Double, Array[Double], Array[Double]) -> Double
 
 pub fn t_mix(Double, Double, Double, Double) -> (Double, Double)
@@ -241,6 +255,10 @@ pub fn t_poly(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
 pub fn t_power(Double, Double, Int32) -> (Double, Double)
 
 pub fn t_quad(Array[Array[Double]], Array[Array[Double]], Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_rec_mix(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_rec_walk(Double, Double) -> (Double, Double)
 
 pub fn t_relax(Array[Array[Double]], Array[Array[Double]], Double, Double) -> (Double, Double)
 

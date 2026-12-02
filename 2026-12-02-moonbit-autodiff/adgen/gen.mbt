@@ -91,22 +91,6 @@ fn Ctx::written_into(self : Ctx, lf : LFn, w : Set[String]) -> Unit {
 }
 
 ///|
-/// Whether `f` may write to an array parameter.
-fn Ctx::writes_ref_params(self : Ctx, f : String) -> Bool {
-  if self.nondiff.contains(f) {
-    return false
-  }
-  let w = self.written(f)
-  match self.lfns.get(f) {
-    Some(lf) =>
-      lf.params
-      .iter()
-      .any(fn(p) { p.1.is_array() && w.contains(p.0) })
-    None => true
-  }
-}
-
-///|
 fn Ctx::source(self : Ctx, f : String) -> LFn raise ParseError {
   match self.lfns.get(f) {
     Some(lf) => lf
@@ -147,6 +131,11 @@ fn helper_base(f : String) -> String {
   }
   let f = if f.has_prefix(mono_prefix) {
     f.unsafe_substring(start=mono_prefix.length(), end=f.length())
+  } else {
+    f
+  }
+  let f = if f.has_prefix(lift_prefix) {
+    "lift_" + f.unsafe_substring(start=lift_prefix.length(), end=f.length())
   } else {
     f
   }
@@ -312,6 +301,7 @@ pub fn generate(
     queue: [],
     decls: m.decls,
     shown: Map([]),
+    lifted: Map([]),
   }
   // generic functions are templates; one with `#autodiff.forward` /
   // `reverse` is differentiated at the instance its attribute names
@@ -529,12 +519,16 @@ pub fn generate(
     let calls = []
     called(printed[k].body, calls)
     for f in calls {
-      if (f.has_prefix(flat_prefix) || f.has_prefix(mono_prefix)) &&
+      if (f.has_prefix(flat_prefix) ||
+        f.has_prefix(mono_prefix) ||
+        f.has_prefix(lift_prefix)) &&
         !seen.contains(f) {
         seen.insert(f)
         let base = helper_base(f)
         let doc = if f.has_prefix(flat_prefix) {
           "`\{base}` with struct parameters and results passed field by field (called by generated code)."
+        } else if f.has_prefix(lift_prefix) {
+          "A recursive local function lifted to the top level, its captured variables passed as parameters (called by generated code)."
         } else {
           "An instance of a generic function (called by generated code)."
         }
