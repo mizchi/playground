@@ -63,6 +63,71 @@ unsafe を使えない wasm では、生成コードを確かめないと wild c
 
 上の表の e1 から e4。どれも出力を変えない変更で、圧縮出力は全バイト一致する。
 
+## バグ探し (差分テスト / fuzz / mutation testing / kani)
+
+パッチには unsafe がないので miri は使わず、[Rust で mutation testing / proptest / kani を組み合わせる記事](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani) の流れで調べた。パッチは「upstream と同じ結果を速く出す」ものなので、**検査の軸は base (upstream) との差分**にした。
+
+### 見つかった問題
+
+| 問題 | 見つけた方法 | 対応 |
+| --- | --- | --- |
+| **presize ラッパーで、16 バイトの入力が wasm の線形メモリを 1.5 GiB まで膨らませる。** Frame_Content_Size に 1 GiB と書くだけでよく、wasm のメモリは縮まないので残り続ける | 前回の議論 (入力由来のサイズを信じる危険) を実測で確認 | 確保量を min(FCS, ブロックヘッダーから求めた上限) にした (下記)。同じ入力でのメモリは 5.2 MiB (presize なしと同じ) |
+| `wildcopy::copy_literals` / `copy_match` は `len = 0` で 16 バイト読み書きする (末尾を越える量が 15 ではなく 16 になる) | kani の反例 | 呼び出し側はリテラル長 > 0、マッチ長 ≥ 3 でしか呼ばないので実害はない。契約に `len >= 1` を明記し、`debug_assert!` を入れた |
+| 複数フレームの 2 つ目以降で、フレーム先頭 (`frame_start`) を使う距離計算をどのテストも検査していなかった (upstream のテストにも、最初の差分テストにもない) | cargo-mutants の生存 mutant | 差分テストに 2 つの性質を足した (辞書付きフレームの連結、辞書 ID を省いた辞書参照フレームを別フレームの後ろに置く) |
+
+パッチの復号・圧縮のロジックに、base と結果が食い違うバグは見つからなかった。
+
+### presize の修正: ブロックヘッダーから上限を求める
+
+[`wasm-bench/wasm/src/presize.rs`](wasm-bench/wasm/src/presize.rs)。ブロックヘッダー (3 バイト) を中身を復号せずにたどり、Raw / RLE ブロックはヘッダーのサイズ、Compressed ブロックは 128 KiB として合計する。複数フレームと skippable フレームも扱う。
+
+- 事前確保量は min(FCS, ブロックからの上限)。FCS がないフレームでもブロックからの上限で事前確保できるようになった
+- ブロックからの上限は「そのバイト数の入力が正当に展開しうる最大量」なので、嘘の FCS だけでは確保量を増やせない。RLE ブロックを並べれば 4 バイトで 128 KiB を宣言できる (約 32768 倍) ので、増幅が完全になくなるわけではない
+- ネイティブの単体テストで、見積もりが実サイズ以上 (FCS があれば正確) であること、事前確保した容量のまま再確保が起きないこと、壊れた入力でパニックしないことを確かめた
+- 速度は変わらない (Chromium 5 ラウンドで simd 比 +2.0%、5/5 勝。線形メモリ 62.75 MiB)
+
+### 使った手段と結果
+
+| 手段 | 内容 | 結果 |
+| --- | --- | --- |
+| 差分 proptest ([`verify/tests/differential.rs`](verify/tests/differential.rs)) | base と simd を別名のクレートとして並べて呼び、成功時の出力・エラーの種類・パニックの有無が一致するかを調べる。入力は公式 C 実装で作ったフレーム (レベル -7〜19、チェックサム・FCS の有無、ウィンドウサイズ、long distance matching をランダム化) と、それをビット反転・書き換え・切り詰め・削除・複製で壊したもの。辞書付き、上限付き・既存内容ありの `decompress`、圧縮出力のバイト一致も見る | 2 万ケース × 8 性質で不一致 0 ([`results/proptest-20000.log`](results/proptest-20000.log)) |
+| wasm 上の差分テスト ([`verify/tests/self_differential.rs`](verify/tests/self_differential.rs)) | `i8x16.swizzle` / `i8x16.bitmask` の分岐は wasm32 + simd128 でしかコンパイルされず、ネイティブのテストでは通らない。C 実装を使わない版を wasm32-wasip1 + simd128 で Node の WASI 上で回す。fuzz の種コーパスと Silesia の再生も含む | 不一致 0 |
+| 差分 fuzz ([`verify/fuzz/`](verify/fuzz/)、cargo-fuzz) | 復号 (上限付き `decompress` を含む)、辞書付き復号、圧縮の 3 ターゲット。debug assertion を有効にし、種は upstream のテスト用フレームと Silesia の断片を `zstd` CLI で様々な設定で圧縮したもの | 各 15 分で計 298 万回、不一致・パニック 0 ([`results/fuzz-*.log`](results/)) |
+| cargo-mutants | パッチの差分範囲だけを mutate する (`--in-diff`)。upstream のテストと差分テストを同じ workspace に入れて走らせる。wasm 専用の分岐は `CARGO_BUILD_TARGET=wasm32-wasip1` で回す | 下表 |
+| kani ([`verify/kani/`](verify/kani/)) | wildcopy の 2 関数が「1 バイトずつのコピー」と一致し、論理的な末尾を越えて読み書きする量が 15 バイト以下であることを有界検証する | 下記 |
+
+ハーネス自身が効いているかは、わざと壊した実装で確かめた (記事の「harness 自体の検証」)。短いオフセットの刻み幅を 1 ずらすと 6 性質が失敗し、`SLACK` を 14 にすると正常なフレームでもパニックした (15 では通る。実際に必要な余白は 15 バイトで、32 は安全側の値)。wasm 上でも swizzle の添字を 1 つずらすと失敗した。
+
+### mutation testing の結果
+
+パッチの差分範囲の mutant は 224 個。
+
+| 段階 | CAUGHT | MISSED | TIMEOUT | UNVIABLE |
+| --- | ---: | ---: | ---: | ---: |
+| upstream のテストと pbt だけ | 154 | 60 | 3 | 7 |
+| + 差分テスト (ネイティブ) | 177 | 37 | 3 | 7 |
+| + 複数フレームの性質を追加 | 179 | 35 | 3 | 7 |
+| + wasm32-wasip1 + simd128 で wasm 専用分岐を検査 | 195 | 16 | 4 | 9 |
+
+wasm 専用分岐の mutant (19 個) は、ネイティブではコンパイルされないので必ず MISSED になる (記事にある「cfg で外れたコードの mutant は MISSED に数えられる」の例)。wasm 上では 16 個 CAUGHT、1 個 TIMEOUT、2 個 UNVIABLE (`v128` に `Default` がない) になった。TIMEOUT と UNVIABLE はループが終わらない・コンパイルできない mutant で、テスト不足ではない。
+
+最後まで残った 16 個 ([`results/mutants-survivors.txt`](results/mutants-survivors.txt)) は次のとおり。
+
+- **等価 mutant (12 個)**: 出力 `Vec` の予約量の条件 (6)、`resize` の長さ (1)、圧縮側のリテラル高速経路の条件 (2、外れても安全な遅い経路で同じ結果になる)、`BitWriter::push` の `bytes > 0` → `>= 0` (0 バイト書いて切り詰めるだけ)、短いオフセットの刻み幅 `16 - 16 % offset` → `offset` (周期の倍数ずつ書くので正しい。遅いだけ)、書き込みループの `i < len` → `i <= len` (1 回多く書くが `SLACK` の範囲内)。最後のものは結果は変わらないが「末尾を越える量は 15 バイト以下」に反するので、kani のハーネスなら検出できる
+- **エラーの種類の判定 (4 個)**: 出力上限を超えたときに `OutputTooLarge` と `BadBlockHeader` のどちらを返すかの境界。upstream のロジックをそのまま移動した行で、ブロック上限を超える壊れたブロックと、上限ちょうどの `max_output_size` と、既存内容のある出力が揃わないと区別できない
+
+### kani
+
+kani は CBMC (SAT ソルバ) で有界の全入力を調べる。素直に書いたハーネスは CBMC のメモリ不足で止まったので、次の順で縮めた。
+
+1. バイトの値を記号値にしない。2 関数とも値で分岐しない (どの位置がどこに写るかは位置・長さ・オフセットだけで決まる) ので、全位置に異なる値を入れた具体的な配列で写り方を調べれば、任意のデータについて調べたことになる
+2. 調べる位置 `k` を記号値にし (すべての k について成り立つことを示す)、期待値を閉じた式で書く。1 バイトずつのコピーは周期 offset の繰り返しなので `original[dst - offset + (k - dst) % offset]`。ハーネスからループがなくなる
+3. `offset` を具体値にしてハーネスを分ける (`16 % offset` の除算回路が重いため)
+
+範囲は位置・長さとも 24 以下 (短いオフセットと長いオフセットの全分岐、複数チャンクを通る)。
+
+KANI_RESULTS
+
 ## 検証
 
 | 項目 | 結果 |
@@ -126,7 +191,7 @@ memcpy そのものは 3 ms で、残りの 約 17 ms は**新しく確保した
 | 方式 | 内容 | API |
 | --- | --- | --- |
 | current | `decoder::decode` → wasm-bindgen が `.slice()` で JS にコピー | 現行 |
-| presize | ラッパーでフレームヘッダーの Frame_Content_Size を読み、`Vec::with_capacity(size + 128 KiB)` を `Decoder::decompress` に渡す (宣言値は 1 GiB を上限にする) | **同じ** |
+| presize | ラッパーで展開後のサイズを見積もり、`Vec::with_capacity(見積もり + 128 KiB)` を `Decoder::decompress` に渡す。見積もりは min(Frame_Content_Size, ブロックヘッダーから求めた上限) (最初の版は FCS だけを使い、16 バイトの入力でメモリを 1.5 GiB 確保させられた。後述のバグ探しを参照) | **同じ** |
 | into | 呼び出し側が渡した (再利用する) `Uint8Array` に `set` する | 関数の追加が必要 |
 | view | `memory.toResizableBuffer()` で `memory.grow` 後も detach しない view を返し、出力の解放を `FinalizationRegistry` に任せる (zero-copy) | 形は同じでも意味が変わる |
 | len-only | 復号して長さだけ返す (JS への出力なし。理論上の上限を見る診断用) | - |
@@ -155,7 +220,7 @@ memcpy そのものは 3 ms で、残りの 約 17 ms は**新しく確保した
 - presize の速度は、単独インスタンスでは誤差の範囲 (+0.7% / +2%) だった。同じインスタンスで先に別の処理が走り、ヒープが断片化している状態では、current だけが 281.6 MiB/s まで落ちた (同じ回の presize は 337.0 MiB/s で +19.7%)。速度の最悪値を抑える効果はある
 - 速度のボトルネック (約 17 ms / 46 MB のページフォルト) は、出力バッファを使い回さない限り消えない。`decompressInto(input, output)` のような関数を足せば +15.5% になる。既存の `decompress` は変えずに済むが、API の追加にはなる
 - zero-copy の view は速いが採用できない。出力の解放が GC 任せで、同期ループの 12 回で線形メモリが 555 MiB まで増えた。線形メモリは縮まないうえ、V8 は wasm 内部のメモリ使用を GC の判断材料にしない。さらに `view.buffer` が wasm メモリ全体を指すので、structured clone などで意味が変わる
-- presize をライブラリ側の `decode()` に入れる手もある。ただし upstream は「入力由来のサイズを信頼せず一定量ずつ確保する」方針なので、宣言値の上限 (この実験では 1 GiB) をどう決めるかを議論する必要がある
+- presize をライブラリ側の `decode()` に入れる手もある。ただし upstream は「入力由来のサイズを信頼せず一定量ずつ確保する」方針なので、ブロックヘッダーからの上限を使っても残る増幅 (RLE ブロックで約 32768 倍) をどこまで許すかを議論する必要がある
 
 再現方法:
 
@@ -217,11 +282,54 @@ bash scripts/select.sh simd && (cd native-bench && cargo bench --bench codec -- 
 
 `native-bench` の CLI (`compress` / `decompress` / `verify`) は hyperfine と valgrind から使う。
 
+### バグ探し
+
+base と simd を別名のクレート (`zstd_base` / `zstd_simd`) として `work/verify/` にコピーしてから、差分テストを回す (ケース数は `PROPTEST_CASES`):
+
+```bash
+bash scripts/prepare-verify.sh && (cd verify && PROPTEST_CASES=20000 cargo test --release)
+```
+
+同じ差分テストを wasm32-wasip1 + simd128 で回す (C 実装を使わない `self_differential` のみ):
+
+```bash
+(cd verify && CARGO_TARGET_WASM32_WASIP1_RUNNER="node --no-warnings $PWD/../scripts/wasi-runner.mjs" RUSTFLAGS="-C target-feature=+simd128" cargo test --release --target wasm32-wasip1 --target-dir ../work/target-verify-wasi-simd --test self_differential)
+```
+
+差分 fuzz (nightly と cargo-fuzz が必要。種コーパスは `seed.sh` で作る):
+
+```bash
+bash verify/fuzz/seed.sh && (cd verify/fuzz && cargo fuzz run -O -a diff_decode ../../work/fuzz-corpus/diff_decode -- -max_total_time=900 -max_len=131072)
+```
+
+cargo-mutants (upstream のテストと差分テストを同じ workspace に置く。`wasm` を付けると wasm32-wasip1 用の workspace を作る):
+
+```bash
+bash scripts/prepare-mutants.sh && (cd work/mutants && cargo mutants -p shiguredo_zstd --test-workspace true --in-diff patch.diff -j 2)
+```
+
+```bash
+bash scripts/prepare-mutants.sh wasm && (cd work/mutants-wasm-ws && CARGO_BUILD_TARGET=wasm32-wasip1 RUSTFLAGS="-C target-feature=+simd128" CARGO_TARGET_WASM32_WASIP1_RUNNER="node --no-warnings $PWD/../../scripts/wasi-runner.mjs" cargo mutants -p shiguredo_zstd --test-workspace true --in-diff patch.diff -j 2 -F common_prefix_len -F short_offset_pattern)
+```
+
+kani (`cargo install --locked kani-verifier && cargo kani setup` が必要。1 ハーネスあたり約 2 分、メモリを数 GB 使う):
+
+```bash
+(cd verify/kani && cargo kani)
+```
+
+presize の見積もりの単体テスト (ネイティブ):
+
+```bash
+(cd wasm-bench/wasm && cargo test --release --lib)
+```
+
 ## ディレクトリ構成
 
 - `patches/`: upstream `a91e2c6` に対するパッチ
 - `scripts/`: セットアップ、構成の切り替え、wasm のビルド、WASI でのテスト
 - `native-bench/`: hyperfine / valgrind 用の CLI と criterion ベンチ
 - `wasm-bench/`: wasm-bindgen ラッパー、Playwright のランナー、CDP プロファイラー
+- `verify/`: base との差分テスト (proptest)、差分 fuzz (`fuzz/`)、kani のハーネス (`kani/`)
 - `results/`: 計測ログ (`results/raw/` は callgrind の出力などで、git 管理外)
 - `work/`, `corpus/`, `pkg/`: 生成物 (git 管理外)

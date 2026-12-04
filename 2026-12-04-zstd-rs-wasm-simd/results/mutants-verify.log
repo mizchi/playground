@@ -1,0 +1,45 @@
+Found 60 mutants to test
+ok       Unmutated baseline in 15s build + 0s test
+ INFO Auto-set test timeout to 20s
+MISSED   simd/src/decoder.rs:474:30: replace && with || in Decoder::decode_frame in 26s build + 2s test
+MISSED   simd/src/decoder.rs:474:66: replace < with <= in Decoder::decode_frame in 4s build + 2s test
+MISSED   simd/src/decoder.rs:474:51: replace - with + in Decoder::decode_frame in 3s build + 1s test
+MISSED   simd/src/decoder.rs:474:26: replace > with >= in Decoder::decode_frame in 39s build + 1s test
+MISSED   simd/src/decoder.rs:474:78: replace + with * in Decoder::decode_frame in 1s build + 1s test
+MISSED   simd/src/decoder.rs:475:73: replace + with * in Decoder::decode_frame in 1s build + 1s test
+MISSED   simd/src/decoder.rs:1171:36: replace + with * in Decoder::decode_sequences in 1s build + 1s test
+MISSED   simd/src/decoder.rs:1199:49: replace > with >= in Decoder::decode_sequences in 1s build + 1s test
+MISSED   simd/src/decoder.rs:1199:29: replace - with + in Decoder::decode_sequences in 1s build + 2s test
+MISSED   simd/src/decoder.rs:1358:41: replace > with >= in Decoder::execute_sequences in 1s build + 1s test
+MISSED   simd/src/decoder.rs:1358:24: replace - with + in Decoder::execute_sequences in 1s build + 1s test
+MISSED   simd/src/decoder.rs:1491:29: replace - with + in Decoder::copy_match in 1s build + 1s test
+MISSED   simd/src/decoder.rs:1507:33: replace - with + in Decoder::copy_match in 1s build + 1s test
+MISSED   simd/src/encoder.rs:474:24: replace + with * in build_compressed_block_from_sequences in 2s build + 1s test
+MISSED   simd/src/encoder.rs:474:18: replace + with * in build_compressed_block_from_sequences in 2s build + 1s test
+MISSED   simd/src/encoder.rs:694:13: replace common_prefix_len::load -> v128 with Default::default() in 2s build + 1s test
+MISSED   simd/src/encoder.rs:699:27: replace <= with > in common_prefix_len in 2s build + 1s test
+MISSED   simd/src/encoder.rs:699:22: replace + with - in common_prefix_len in 2s build + 1s test
+MISSED   simd/src/encoder.rs:699:22: replace + with * in common_prefix_len in 2s build + 1s test
+MISSED   simd/src/encoder.rs:700:40: replace + with - in common_prefix_len in 0s build + 1s test
+MISSED   simd/src/encoder.rs:700:40: replace + with * in common_prefix_len in 1s build + 1s test
+MISSED   simd/src/encoder.rs:701:40: replace + with - in common_prefix_len in 0s build + 1s test
+MISSED   simd/src/encoder.rs:701:40: replace + with * in common_prefix_len in 1s build + 1s test
+MISSED   simd/src/encoder.rs:703:22: replace == with != in common_prefix_len in 0s build + 1s test
+MISSED   simd/src/encoder.rs:704:24: replace += with -= in common_prefix_len in 0s build + 1s test
+MISSED   simd/src/encoder.rs:704:24: replace += with *= in common_prefix_len in 1s build + 1s test
+MISSED   simd/src/encoder.rs:706:31: replace + with - in common_prefix_len in 1s build + 1s test
+MISSED   simd/src/encoder.rs:706:31: replace + with * in common_prefix_len in 0s build + 1s test
+MISSED   simd/src/encoder.rs:706:34: delete ! in common_prefix_len in 2s build + 2s test
+MISSED   simd/src/encoder.rs:1586:18: replace > with >= in BitWriter<'a>::push in 2s build + 1s test
+MISSED   simd/src/wildcopy.rs:88:24: replace % with + in copy_match in 2s build + 1s test
+MISSED   simd/src/wildcopy.rs:90:13: replace < with <= in copy_match in 2s build + 1s test
+MISSED   simd/src/wildcopy.rs:100:5: replace short_offset_pattern -> [u8; 16] with [0; 16] in 2s build + 1s test
+MISSED   simd/src/wildcopy.rs:100:5: replace short_offset_pattern -> [u8; 16] with [1; 16] in 1s build + 1s test
+MISSED   simd/src/wildcopy.rs:104:9: replace short_offset_pattern::load -> v128 with Default::default() in 2s build + 1s test
+MISSED   simd/src/wildcopy.rs:109:36: replace + with - in short_offset_pattern in 1s build + 1s test
+MISSED   simd/src/wildcopy.rs:109:36: replace + with * in short_offset_pattern in 1s build + 0s test
+60 mutants tested in 2m: 37 missed, 23 caught
+
+real	2m27.472s
+user	5m46.415s
+sys	0m57.916s

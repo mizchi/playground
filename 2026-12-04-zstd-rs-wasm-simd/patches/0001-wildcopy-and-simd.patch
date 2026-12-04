@@ -510,15 +510,17 @@ index 56b58e4..6f58ba7 100644
  pub mod xxhash;
 diff --git a/src/wildcopy.rs b/src/wildcopy.rs
 new file mode 100644
-index 0000000..28b1aeb
+index 0000000..8d969fb
 --- /dev/null
 +++ b/src/wildcopy.rs
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,168 @@
 +//! 復号時のリテラルとマッチのコピーを 16 バイト単位でまとめて行う。
 +//!
 +//! 書き込み先には、論理的な末尾の後ろに [`SLACK`] バイト以上の余白を
 +//! 確保しておく。コピーは要求長を 16 バイト単位に切り上げて書き込むため、
 +//! 余白には一時的に不要なバイトが入る。余白は呼び出し側が切り詰める。
++//! 読み書きが論理的な末尾を越える量は最大 15 バイトである (`len >= 1` のとき。
++//! kani で有界検証している)。`SLACK` はこれに余裕を持たせた値である。
 +//!
 +//! 16 バイト固定長の `copy_from_slice` / `copy_within` は、`simd128` を
 +//! 有効にした wasm32 では `v128.load` + `v128.store` の 1 組になり、
@@ -551,10 +553,12 @@ index 0000000..28b1aeb
 +
 +/// `src[s..s + len]` を `dst[d..d + len]` にコピーする。
 +///
++/// `len` は 1 以上であること (1 回目のチャンクは条件なしで 16 バイト写すため)。
 +/// `dst` は `d + len + SLACK` バイト以上、`src` は `s + len + SLACK` バイト以上の
 +/// 長さを持つこと。`dst[d + len..]` の余白は上書きされる。
 +#[inline(always)]
 +pub(crate) fn copy_literals(dst: &mut [u8], d: usize, src: &[u8], s: usize, len: usize) {
++    debug_assert!(len >= 1);
 +    // 16 バイト以下のリテラルが多いため、1 回目は条件なしでコピーする
 +    let mut i = 0;
 +    loop {
@@ -570,10 +574,12 @@ index 0000000..28b1aeb
 +/// `buf` 内で、`dst - offset` から始まる `len` バイトのマッチを `dst` へ書き込む。
 +///
 +/// 重なるマッチ (`offset < len`) も、1 バイトずつコピーした場合と同じ結果になる。
-+/// `buf` は `dst + len + SLACK` バイト以上の長さを持ち、`1 <= offset <= dst` であること。
++/// `buf` は `dst + len + SLACK` バイト以上の長さを持ち、`1 <= offset <= dst`、
++/// `len >= 1` であること (zstd のマッチ長は 3 以上)。
 +#[inline(always)]
 +pub(crate) fn copy_match(buf: &mut [u8], dst: usize, offset: usize, len: usize) {
 +    debug_assert!(offset >= 1 && offset <= dst);
++    debug_assert!(len >= 1);
 +    debug_assert!(dst + len + SLACK <= buf.len());
 +    let src = dst - offset;
 +    if offset >= 16 {
@@ -669,7 +675,7 @@ index 0000000..28b1aeb
 +    #[test]
 +    fn copy_literals_copies_prefix() {
 +        let src: Vec<u8> = (0..200u8).collect();
-+        for len in 0..100usize {
++        for len in 1..100usize {
 +            let mut dst = vec![0u8; 10 + len + SLACK];
 +            copy_literals(&mut dst, 10, &src, 3, len);
 +            assert_eq!(&dst[10..10 + len], &src[3..3 + len], "len={len}");
