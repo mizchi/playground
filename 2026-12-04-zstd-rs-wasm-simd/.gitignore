@@ -8,3 +8,4 @@ bin/
 verify/fuzz/corpus/
 verify/fuzz/artifacts/
 verify/fuzz/coverage/
+results/kani-full.log
