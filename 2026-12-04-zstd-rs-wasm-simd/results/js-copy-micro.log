@@ -1,0 +1,8 @@
+# Chromium 158 で 46,855,742 バイトを wasm メモリから JS へ取り出すコスト (12 回の中央値)
+   20.6 ms  slice() (bindgen 相当)
+    0.1 ms  new Uint8Array(N) のみ
+   18.1 ms  new Uint8Array(N) + fill(0 以外) で全ページに触れる
+   20.4 ms  new + set(view)
+    3.3 ms  再利用バッファへ set(view)
+   20.8 ms  new + 128KiB ずつ set
+   23.1 ms  new + 同じ 128KiB 窓から繰り返し set (L2 に載った状態)

@@ -1,0 +1,11 @@
+# node wasm-bench/run.mjs --rounds 7 --decompress-only base base-presize simd simd-presize
+# (corpus/all.zst は Frame_Content_Size 付き、各構成は別インスタンス)
+median over rounds:
+  base               C -  D 326.2  mem 142.00 MiB
+  base-presize       C -  D 328.6  mem 62.75 MiB
+  simd               C -  D 382.3  mem 138.88 MiB
+  simd-presize       C -  D 384.9  mem 62.75 MiB
+speed ratio vs base (median [min, max] over 7 rounds):
+  base-presize       C -   D +0.7% [-0.5%, +4.1%] wins 6/7
+  simd               C -   D +17.2% [+13.8%, +21.0%] wins 7/7
+  simd-presize       C -   D +19.4% [-0.8%, +22.1%] wins 6/7

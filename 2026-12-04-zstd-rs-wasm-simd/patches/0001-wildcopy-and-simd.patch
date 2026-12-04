@@ -1,0 +1,684 @@
+diff --git a/src/decoder.rs b/src/decoder.rs
+index 004cb26..f34c5d2 100644
+--- a/src/decoder.rs
++++ b/src/decoder.rs
+@@ -28,6 +28,7 @@ use crate::dictionary::Dictionary;
+ use crate::error::Error;
+ use crate::fse::{self, FseTable};
+ use crate::huffman::{self, HuffmanTable};
++use crate::wildcopy;
+ use crate::xxhash;
+ 
+ /// 出力バッファをまとめて確保する単位。
+@@ -469,8 +470,9 @@ impl Decoder {
+             // 入力由来のサイズを信頼せずに一定量ずつ確保する。
+             // reserve_exact で倍々成長を避け、ピークメモリを抑える。
+             // ブロックサイズが 0 のフレーム (空の内容など) では確保しない。
+-            if block_max > 0 && output.capacity() - output.len() < block_max {
+-                output.reserve_exact(OUTPUT_RESERVE_CHUNK.max(block_max));
++            // シーケンス実行では 16 バイト単位で書き込むため、末尾の余白も含めて確保する
++            if block_max > 0 && output.capacity() - output.len() < block_max + wildcopy::SLACK {
++                output.reserve_exact(OUTPUT_RESERVE_CHUNK.max(block_max + wildcopy::SLACK));
+             }
+             match block_type {
+                 BlockType::Raw => {
+@@ -824,7 +826,11 @@ impl Decoder {
+     ) -> Result<(), Error> {
+         // リテラルセクション (RFC 8878 Section 3.1.1.3.1)
+         let literals_section_size = self.decode_literals(block, block_max)?;
+-        let literals = core::mem::take(&mut self.literals);
++        let mut literals = core::mem::take(&mut self.literals);
++        // シーケンス実行はリテラルを 16 バイト単位で読むため、末尾に余白を足す。
++        // 余白は論理長に含めない
++        let literals_len = literals.len();
++        literals.resize(literals_len + wildcopy::SLACK, 0);
+         // 可視範囲はこのブロックの開始時点で固定する
+         // (v1.6.0 はブロックの途中で辞書を窓から外さない)
+         let dictionary_content =
+@@ -832,6 +838,7 @@ impl Decoder {
+         let result = self.decode_sequences(
+             &block[literals_section_size..],
+             &literals,
++            literals_len,
+             output,
+             frame_start,
+             block_start,
+@@ -1049,7 +1056,8 @@ impl Decoder {
+     fn decode_sequences(
+         &mut self,
+         section: &[u8],
+-        literals: &[u8],
++        padded_literals: &[u8],
++        literals_len: usize,
+         output: &mut Vec<u8>,
+         frame_start: usize,
+         block_start: usize,
+@@ -1058,6 +1066,9 @@ impl Decoder {
+         block_max: usize,
+         dictionary_content: &[u8],
+     ) -> Result<(), Error> {
++        // `padded_literals` の末尾 `wildcopy::SLACK` バイトは読み出し用の余白である
++        debug_assert!(literals_len + wildcopy::SLACK <= padded_literals.len());
++        let literals = &padded_literals[..literals_len];
+         if section.is_empty() {
+             return Err(Error::UnexpectedEof);
+         }
+@@ -1137,9 +1148,9 @@ impl Decoder {
+ 
+         // 初期 state は LL → OF → ML の順で読む
+         // (RFC 8878 Section 3.1.1.3.2.1.2)
+-        let mut ll_state = reader.read_bits(u32::from(ll_table.accuracy_log)) as usize;
+-        let mut of_state = reader.read_bits(u32::from(of_table.accuracy_log)) as usize;
+-        let mut ml_state = reader.read_bits(u32::from(ml_table.accuracy_log)) as usize;
++        let ll_state = reader.read_bits(u32::from(ll_table.accuracy_log)) as usize;
++        let of_state = reader.read_bits(u32::from(of_table.accuracy_log)) as usize;
++        let ml_state = reader.read_bits(u32::from(ml_table.accuracy_log)) as usize;
+         if ll_state >= ll_table.entries.len()
+             || of_state >= of_table.entries.len()
+             || ml_state >= ml_table.entries.len()
+@@ -1153,6 +1164,78 @@ impl Decoder {
+         let append_limit = start
+             .saturating_add(max_output_size)
+             .min(block_start.saturating_add(block_max));
++        // 出力を追記上限 + 余白まで 0 で広げ、以降は書き込み位置 `op` で管理する。
++        // 16 バイト単位の書き込みは安全なスライス操作だけで行う。
++        // 抜けるときは成否にかかわらず `op` まで切り詰める
++        let mut op = output.len();
++        output.resize(append_limit + wildcopy::SLACK, 0);
++        let result = self.execute_sequences(
++            &mut reader,
++            [&ll_table, &of_table, &ml_table],
++            [ll_state, of_state, ml_state],
++            nb_sequences,
++            padded_literals,
++            literals_len,
++            output,
++            &mut op,
++            frame_start,
++            start,
++            max_output_size,
++            append_limit,
++            dictionary_content,
++        );
++        output.truncate(op);
++        let literals_cursor = result?;
++
++        // ビットストリームは正確に消費されなければならない
++        // (先頭を超えて読んだ場合も不正)
++        if !reader.fully_consumed() || reader.overflowed() {
++            return Err(Error::IncompleteBitstream);
++        }
++
++        // 残ったリテラルは末尾に追加する (RFC 8878 Section 3.1.1.3.2)
++        let remaining = literals.len() - literals_cursor;
++        if remaining > append_limit - output.len() {
++            if output.len() - start + remaining > max_output_size {
++                return Err(Error::OutputTooLarge);
++            }
++            return Err(Error::BadBlockHeader);
++        }
++        append_slice_reserved(output, &literals[literals_cursor..]);
++
++        // このブロックで使ったテーブルを次ブロック以降の Repeat モード用に保持する
++        self.prev_literals_length_table = Some(ll_table);
++        self.prev_offset_table = Some(of_table);
++        self.prev_match_length_table = Some(ml_table);
++
++        Ok(())
++    }
++
++    /// シーケンスを順に実行し、消費したリテラル数を返す。
++    ///
++    /// `buf` は `append_limit + wildcopy::SLACK` バイトまで初期化済みで、
++    /// `*op` が論理的な出力の末尾である。
++    #[expect(
++        clippy::too_many_arguments,
++        reason = "シーケンス実行の文脈をまとめて渡す"
++    )]
++    #[inline(always)]
++    fn execute_sequences(
++        &mut self,
++        reader: &mut BackwardBitReader<'_>,
++        [ll_table, of_table, ml_table]: [&FseTable; 3],
++        [mut ll_state, mut of_state, mut ml_state]: [usize; 3],
++        nb_sequences: usize,
++        padded_literals: &[u8],
++        literals_len: usize,
++        buf: &mut [u8],
++        op: &mut usize,
++        frame_start: usize,
++        start: usize,
++        max_output_size: usize,
++        append_limit: usize,
++        dictionary_content: &[u8],
++    ) -> Result<usize, Error> {
+         let mut literals_cursor = 0usize;
+         for index in 0..nb_sequences {
+             let is_last = index + 1 == nb_sequences;
+@@ -1266,22 +1349,27 @@ impl Decoder {
+ 
+             // リテラルのコピー
+             let literals_length = literals_length as usize;
+-            if literals_cursor + literals_length > literals.len() {
++            if literals_cursor + literals_length > literals_len {
+                 return Err(Error::BadSequencesSection);
+             }
+             let append = literals_length + match_length as usize;
+-            if append > append_limit - output.len() {
++            if append > append_limit - *op {
+                 // どちらの上限に違反したかを調べて返す
+-                if output.len() - start + append > max_output_size {
++                if *op - start + append > max_output_size {
+                     return Err(Error::OutputTooLarge);
+                 }
+                 return Err(Error::BadBlockHeader);
+             }
+             if literals_length > 0 {
+-                append_slice_reserved(
+-                    output,
+-                    &literals[literals_cursor..literals_cursor + literals_length],
++                // 上の判定で *op + literals_length <= append_limit が成り立つ
++                wildcopy::copy_literals(
++                    buf,
++                    *op,
++                    padded_literals,
++                    literals_cursor,
++                    literals_length,
+                 );
++                *op += literals_length;
+             }
+             literals_cursor += literals_length;
+ 
+@@ -1295,7 +1383,8 @@ impl Decoder {
+                 offset,
+                 match_length,
+                 frame_start,
+-                output,
++                buf,
++                op,
+                 dictionary_content,
+             )?;
+ 
+@@ -1337,29 +1426,7 @@ impl Decoder {
+                 }
+             }
+         }
+-
+-        // ビットストリームは正確に消費されなければならない
+-        // (先頭を超えて読んだ場合も不正)
+-        if !reader.fully_consumed() || reader.overflowed() {
+-            return Err(Error::IncompleteBitstream);
+-        }
+-
+-        // 残ったリテラルは末尾に追加する (RFC 8878 Section 3.1.1.3.2)
+-        let remaining = literals.len() - literals_cursor;
+-        if remaining > append_limit - output.len() {
+-            if output.len() - start + remaining > max_output_size {
+-                return Err(Error::OutputTooLarge);
+-            }
+-            return Err(Error::BadBlockHeader);
+-        }
+-        append_slice_reserved(output, &literals[literals_cursor..]);
+-
+-        // このブロックで使ったテーブルを次ブロック以降の Repeat モード用に保持する
+-        self.prev_literals_length_table = Some(ll_table);
+-        self.prev_offset_table = Some(of_table);
+-        self.prev_match_length_table = Some(ml_table);
+-
+-        Ok(())
++        Ok(literals_cursor)
+     }
+ 
+     /// シーケンス用 FSE テーブルを構築 (または取得) する。
+@@ -1401,45 +1468,34 @@ impl Decoder {
+         }
+     }
+ 
+-    /// 1 つのマッチを `output` へコピーする。
++    /// 1 つのマッチを `buf[*op..]` へ書き込み、`*op` を進める。
+     ///
+     /// `offset` が現在の展開位置より大きければ、差分だけ辞書の末尾から読む。
+     /// マッチが辞書と出力の境界をまたぐ場合は、辞書を読み終えた続きを
+     /// 出力の先頭から読む (v1.6.0 の `ZSTD_execSequenceEnd` と同じ分岐)。
+-    #[inline]
++    ///
++    /// 呼び出し側は `*op + match_length + wildcopy::SLACK <= buf.len()` を保証する。
++    #[inline(always)]
+     fn copy_match(
+         &mut self,
+         offset: u64,
+         match_length: u32,
+         frame_start: usize,
+-        output: &mut Vec<u8>,
++        buf: &mut [u8],
++        op: &mut usize,
+         dictionary_content: &[u8],
+     ) -> Result<(), Error> {
+         if offset == 0 {
+             return Err(Error::BadOffset);
+         }
+-        let frame_pos = output.len() - frame_start;
++        let frame_pos = *op - frame_start;
+         let length = match_length as usize;
+         // 出力側を参照する高速経路。参照元が出力内かつ Window_Size 以内なら
+         // 辞書の内容は関係しない (RFC 8878 Section 3.1.1.5)。
+         if offset <= frame_pos as u64 && offset <= self.window_size {
+-            let offset_usize = offset as usize;
+-            if offset_usize >= length {
+-                // 非オーバーラップ
+-                let source = output.len() - offset_usize;
+-                // コピー元とコピー先は重ならない
+-                output.extend_from_within(source..source + length);
+-            } else {
+-                // オーバーラップするマッチは offset バイトずつ複製する
+-                let mut remaining = length;
+-                while remaining > 0 {
+-                    let chunk = offset_usize.min(remaining);
+-                    let source = output.len() - offset_usize;
+-                    // chunk <= offset なのでコピー元とコピー先は重ならない
+-                    output.extend_from_within(source..source + chunk);
+-                    remaining -= chunk;
+-                }
+-            }
++            // オーバーラップするマッチも 1 バイトずつのコピーと同じ結果になる
++            wildcopy::copy_match(buf, *op, offset as usize, length);
++            *op += length;
+             return Ok(());
+         }
+         if offset <= frame_pos as u64 {
+@@ -1448,19 +1504,18 @@ impl Decoder {
+         }
+ 
+         for _ in 0..match_length {
+-            let frame_pos = output.len() - frame_start;
+-            if offset > frame_pos as u64 {
++            let frame_pos = *op - frame_start;
++            let byte = if offset > frame_pos as u64 {
+                 let into_dictionary = offset - frame_pos as u64;
+                 if into_dictionary > dictionary_content.len() as u64 {
+                     return Err(Error::BadOffset);
+                 }
+-                let index = dictionary_content.len() - into_dictionary as usize;
+-                output.push(dictionary_content[index]);
++                dictionary_content[dictionary_content.len() - into_dictionary as usize]
+             } else {
+-                let source = output.len() - offset as usize;
+-                let byte = output[source];
+-                output.push(byte);
+-            }
++                buf[*op - offset as usize]
++            };
++            buf[*op] = byte;
++            *op += 1;
+         }
+         Ok(())
+     }
+diff --git a/src/encoder.rs b/src/encoder.rs
+index 56a71e8..833c2df 100644
+--- a/src/encoder.rs
++++ b/src/encoder.rs
+@@ -458,29 +458,29 @@ fn build_compressed_block_from_sequences(
+     sequences: &[Sequence],
+     state: &mut FrameState,
+ ) -> Option<Vec<u8>> {
+-    // マッチで覆われないリテラルを集める。短いリテラルが多いため、
+-    // 16 バイト未満は固定幅でコピーし、長さを超えた分は次の書き込みで
+-    // 上書きする。ブロック末尾と出力容量を超える場合だけ通常のコピーにする。
+-    let mut literals: Vec<u8> = Vec::with_capacity(block.len());
++    // マッチで覆われないリテラルを集める。初期化済みのバッファへ 16 バイト単位で
++    // 書き込み (末尾の余白は後で切り詰める)、可変長の memory.copy 呼び出しを避ける。
++    // 読み出し元がブロック末尾の 16 バイト単位を越える場合だけ、長さぴったりでコピーする
++    let mut literals: Vec<u8> = vec![0; block.len() + crate::wildcopy::SLACK];
++    let mut op = 0usize;
+     let mut cursor = 0usize;
+     for sequence in sequences {
+         let start = cursor;
+-        let end = start + sequence.literals_length;
+-        cursor = end + sequence.match_length;
+-        let part = &block[start..end];
+-        match part.len() {
+-            0 => {}
+-            1 => literals.extend_from_slice(&part[..1]),
+-            2 => literals.extend_from_slice(&part[..2]),
+-            3 => literals.extend_from_slice(&part[..3]),
+-            4 => literals.extend_from_slice(&part[..4]),
+-            5 => literals.extend_from_slice(&part[..5]),
+-            6 => literals.extend_from_slice(&part[..6]),
+-            7 => literals.extend_from_slice(&part[..7]),
+-            _ => literals.extend_from_slice(part),
+-        }
+-    }
+-    literals.extend_from_slice(&block[cursor..]);
++        let len = sequence.literals_length;
++        cursor = start + len + sequence.match_length;
++        if len == 0 {
++            continue;
++        }
++        if start + len + crate::wildcopy::SLACK <= block.len() {
++            crate::wildcopy::copy_literals(&mut literals, op, block, start, len);
++        } else {
++            literals[op..op + len].copy_from_slice(&block[start..start + len]);
++        }
++        op += len;
++    }
++    let tail = block.len() - cursor;
++    literals[op..op + tail].copy_from_slice(&block[cursor..]);
++    literals.truncate(op + tail);
+ 
+     let mut out = Vec::new();
+     // リテラルセクション: Huffman 圧縮が有効なら使う
+@@ -685,6 +685,28 @@ fn common_prefix_len(input: &[u8], cand: usize, pos: usize, max_length: usize) -
+     // (2 つの領域が等しいことは入力自身の周期性を意味し、
+     // オーバーラップするコピーの結果と一致する)
+     let mut length = 0usize;
++    // simd128 が有効なら 16 バイトずつ比較し、最初に異なるバイトを
++    // i8x16.bitmask の下位ビットから求める
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    {
++        use core::arch::wasm32::{i8x16_bitmask, u8x16_eq, u64x2, v128};
++        fn load(bytes: &[u8; 16]) -> v128 {
++            u64x2(
++                u64::from_le_bytes(*bytes[..8].first_chunk().expect("8 bytes")),
++                u64::from_le_bytes(*bytes[8..].first_chunk().expect("8 bytes")),
++            )
++        }
++        while length + 16 <= max_length {
++            let left = load(input[cand + length..].first_chunk().expect("16 bytes"));
++            let right = load(input[pos + length..].first_chunk().expect("16 bytes"));
++            let equal = i8x16_bitmask(u8x16_eq(left, right));
++            if equal == 0xFFFF {
++                length += 16;
++            } else {
++                return length + (!equal).trailing_zeros() as usize;
++            }
++        }
++    }
+     // 8 バイトずつ比較して、長い一致をまとめて進める。
+     while length + 8 <= max_length {
+         let left = u64::from_le_bytes(
+@@ -1221,10 +1243,44 @@ fn build_huffman_plan(literals: &[u8], last_tree_weights: Option<&[u8]>) -> Opti
+         return None;
+     }
+ 
+-    // 頻度表を作る
++    // ストリーム構成 (参照実装 ZSTD_compressLiterals と同じ 256 の閾値)
++    let four_streams = literals.len() >= FOUR_STREAMS_MIN_LITERALS;
++    let chunk = if four_streams {
++        literals.len().div_ceil(4)
++    } else {
++        literals.len()
++    };
++    // ストリームごとの頻度表を 1 回の走査で作る。4 ストリームを交互に数えるので、
++    // 同じバイトが続いても 1 つのカウンタへの読み書きが連鎖しない。
++    // 合計が全体の頻度表になり、各ストリームのビット数も頻度表から求まる
++    let mut stream_counts = [[0u32; 256]; 4];
++    if four_streams {
++        let (s0, rest) = literals.split_at(chunk);
++        let (s1, rest) = rest.split_at(chunk);
++        let (s2, s3) = rest.split_at(chunk);
++        let [c0, c1, c2, c3] = &mut stream_counts;
++        for i in 0..s3.len() {
++            c0[usize::from(s0[i])] += 1;
++            c1[usize::from(s1[i])] += 1;
++            c2[usize::from(s2[i])] += 1;
++            c3[usize::from(s3[i])] += 1;
++        }
++        for i in s3.len()..chunk {
++            c0[usize::from(s0[i])] += 1;
++            c1[usize::from(s1[i])] += 1;
++            c2[usize::from(s2[i])] += 1;
++        }
++    } else {
++        for &byte in literals {
++            stream_counts[0][usize::from(byte)] += 1;
++        }
++    }
+     let mut counts = [0u32; 256];
+-    for &byte in literals {
+-        counts[usize::from(byte)] += 1;
++    for (symbol, count) in counts.iter_mut().enumerate() {
++        *count = stream_counts[0][symbol]
++            + stream_counts[1][symbol]
++            + stream_counts[2][symbol]
++            + stream_counts[3][symbol];
+     }
+     let largest = counts.iter().copied().max().expect("counts are not empty");
+     let len = literals.len() as u32;
+@@ -1283,28 +1339,21 @@ fn build_huffman_plan(literals: &[u8], last_tree_weights: Option<&[u8]>) -> Opti
+         _ => None,
+     }?;
+ 
+-    // ストリーム構成 (参照実装 ZSTD_compressLiterals と同じ 256 の閾値)
+-    let four_streams = literals.len() >= FOUR_STREAMS_MIN_LITERALS;
+-
+-    // 各ストリームのビット数とバイト数を正確に計算する
+-    let chunk = if four_streams {
+-        literals.len().div_ceil(4)
+-    } else {
+-        literals.len()
+-    };
++    // 各ストリームのビット数とバイト数を、ストリームごとの頻度表から正確に計算する
+     let mut streams: Vec<(usize, usize)> = Vec::new();
+     let mut cursor = 0usize;
+     let stream_count = if four_streams { 4 } else { 1 };
+-    for stream_index in 0..stream_count {
++    for (stream_index, counts_in_stream) in stream_counts.iter().enumerate().take(stream_count) {
+         let count = if stream_index < 3 && four_streams {
+             chunk
+         } else {
+             literals.len() - cursor
+         };
+-        let mut bits = 0u64;
+-        for &byte in &literals[cursor..cursor + count] {
+-            bits += u64::from(encoding.codes[usize::from(byte)].1);
+-        }
++        let bits: u64 = counts_in_stream
++            .iter()
++            .zip(&encoding.codes)
++            .map(|(&n, &(_, nb))| u64::from(n) * u64::from(nb))
++            .sum();
+         // 終端 1 ビットを含めてバイト境界に切り上げる
+         let bytes = (bits + 1).div_ceil(8);
+         streams.push((count, bytes as usize));
+@@ -1531,12 +1580,13 @@ impl<'a> BitWriter<'a> {
+         let mask = (1u64 << nb_bits) - 1;
+         self.buffer |= (value & mask) << self.buffered;
+         self.buffered += nb_bits;
+-        // 完成したバイトは 1 回の memcpy でまとめて書き出す。
+-        // バイト単位で Vec を伸ばすより速い。
++        // 完成したバイトを書き出す。可変長のコピーは memory.copy の呼び出しになるため、
++        // 常に 8 バイトを固定長で書いてから、完成したバイト数まで切り詰める
+         let bytes = (self.buffered / 8) as usize;
+         if bytes > 0 {
+-            self.out
+-                .extend_from_slice(&self.buffer.to_le_bytes()[..bytes]);
++            let len = self.out.len();
++            self.out.extend_from_slice(&self.buffer.to_le_bytes());
++            self.out.truncate(len + bytes);
+             self.buffer >>= bytes * 8;
+             self.buffered -= (bytes * 8) as u32;
+         }
+diff --git a/src/lib.rs b/src/lib.rs
+index 56b58e4..6f58ba7 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -36,4 +36,5 @@ pub mod encoder;
+ pub mod error;
+ pub mod fse;
+ pub mod huffman;
++mod wildcopy;
+ pub mod xxhash;
+diff --git a/src/wildcopy.rs b/src/wildcopy.rs
+new file mode 100644
+index 0000000..8d969fb
+--- /dev/null
++++ b/src/wildcopy.rs
+@@ -0,0 +1,168 @@
++//! 復号時のリテラルとマッチのコピーを 16 バイト単位でまとめて行う。
++//!
++//! 書き込み先には、論理的な末尾の後ろに [`SLACK`] バイト以上の余白を
++//! 確保しておく。コピーは要求長を 16 バイト単位に切り上げて書き込むため、
++//! 余白には一時的に不要なバイトが入る。余白は呼び出し側が切り詰める。
++//! 読み書きが論理的な末尾を越える量は最大 15 バイトである (`len >= 1` のとき。
++//! kani で有界検証している)。`SLACK` はこれに余裕を持たせた値である。
++//!
++//! 16 バイト固定長の `copy_from_slice` / `copy_within` は、`simd128` を
++//! 有効にした wasm32 では `v128.load` + `v128.store` の 1 組になり、
++//! 有効にしないときも 8 バイトのロードとストア 2 組になる。
++//! 可変長の `memory.copy` 呼び出しより、短いコピーで呼び出しの固定費が小さい。
++//!
++//! オフセットが 16 未満の重なるマッチは、コピー元の先頭 `offset` バイトを
++//! 周期として 16 バイトのパターンを作り、`offset` の倍数ずつ進めて書き込む。
++//! `simd128` が有効なときは、パターンを `i8x16.swizzle` 1 命令で作る。
++
++/// 書き込み先と読み出し元に必要な末尾の余白 (バイト数)。
++pub(crate) const SLACK: usize = 32;
++
++/// `PATTERN_INDEX[offset][i] = i % offset`。`offset` は 1 から 15 を使う。
++const PATTERN_INDEX: [[u8; 16]; 16] = build_pattern_index();
++
++const fn build_pattern_index() -> [[u8; 16]; 16] {
++    let mut table = [[0u8; 16]; 16];
++    let mut offset = 1;
++    while offset < 16 {
++        let mut i = 0;
++        while i < 16 {
++            table[offset][i] = (i % offset) as u8;
++            i += 1;
++        }
++        offset += 1;
++    }
++    table
++}
++
++/// `src[s..s + len]` を `dst[d..d + len]` にコピーする。
++///
++/// `len` は 1 以上であること (1 回目のチャンクは条件なしで 16 バイト写すため)。
++/// `dst` は `d + len + SLACK` バイト以上、`src` は `s + len + SLACK` バイト以上の
++/// 長さを持つこと。`dst[d + len..]` の余白は上書きされる。
++#[inline(always)]
++pub(crate) fn copy_literals(dst: &mut [u8], d: usize, src: &[u8], s: usize, len: usize) {
++    debug_assert!(len >= 1);
++    // 16 バイト以下のリテラルが多いため、1 回目は条件なしでコピーする
++    let mut i = 0;
++    loop {
++        let chunk: &[u8; 16] = src[s + i..].first_chunk().expect("16 bytes");
++        dst[d + i..d + i + 16].copy_from_slice(chunk);
++        i += 16;
++        if i >= len {
++            break;
++        }
++    }
++}
++
++/// `buf` 内で、`dst - offset` から始まる `len` バイトのマッチを `dst` へ書き込む。
++///
++/// 重なるマッチ (`offset < len`) も、1 バイトずつコピーした場合と同じ結果になる。
++/// `buf` は `dst + len + SLACK` バイト以上の長さを持ち、`1 <= offset <= dst`、
++/// `len >= 1` であること (zstd のマッチ長は 3 以上)。
++#[inline(always)]
++pub(crate) fn copy_match(buf: &mut [u8], dst: usize, offset: usize, len: usize) {
++    debug_assert!(offset >= 1 && offset <= dst);
++    debug_assert!(len >= 1);
++    debug_assert!(dst + len + SLACK <= buf.len());
++    let src = dst - offset;
++    if offset >= 16 {
++        // 16 バイト先までのコピー元は確定済みなので、前から順にまとめて写せる。
++        // チャンク k が読む [src + 16k, src + 16k + 16) は dst + 16k 以下で終わる
++        // `copy_within` は wasm32 でインライン展開されず関数呼び出しになるため、
++        // 16 バイトを固定長配列に読んでから書き込む (v128.load + v128.store になる)
++        let mut i = 0;
++        loop {
++            let chunk: [u8; 16] = *buf[src + i..].first_chunk().expect("16 bytes");
++            buf[dst + i..dst + i + 16].copy_from_slice(&chunk);
++            i += 16;
++            if i >= len {
++                break;
++            }
++        }
++        return;
++    }
++    // 周期 offset のパターンを作り、offset の倍数ずつ進めて書き込む。
++    // 書き込み位置が常に周期の先頭にそろうので、どのチャンクも同じパターンになる
++    let pattern = short_offset_pattern(buf, src, offset);
++    let step = 16 - 16 % offset;
++    let mut i = 0;
++    while i < len {
++        buf[dst + i..dst + i + 16].copy_from_slice(&pattern);
++        i += step;
++    }
++}
++
++/// `buf[src..src + offset]` を繰り返した 16 バイトを返す (`offset < 16`)。
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++#[inline(always)]
++fn short_offset_pattern(buf: &[u8], src: usize, offset: usize) -> [u8; 16] {
++    use core::arch::wasm32::{u8x16_swizzle, u64x2, u64x2_extract_lane, v128};
++    // 固定長配列からの組み立ては v128.load 1 命令に、レーンの取り出しと
++    // 書き戻しは v128.store 1 命令に最適化される
++    fn load(bytes: &[u8; 16]) -> v128 {
++        u64x2(
++            u64::from_le_bytes(*bytes[..8].first_chunk().expect("8 bytes")),
++            u64::from_le_bytes(*bytes[8..].first_chunk().expect("8 bytes")),
++        )
++    }
++    let source = load(buf[src..src + 16].first_chunk().expect("16 bytes"));
++    let pattern = u8x16_swizzle(source, load(&PATTERN_INDEX[offset]));
++    let mut out = [0u8; 16];
++    out[..8].copy_from_slice(&u64x2_extract_lane::<0>(pattern).to_le_bytes());
++    out[8..].copy_from_slice(&u64x2_extract_lane::<1>(pattern).to_le_bytes());
++    out
++}
++
++/// `buf[src..src + offset]` を繰り返した 16 バイトを返す (`offset < 16`)。
++#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++#[inline(always)]
++fn short_offset_pattern(buf: &[u8], src: usize, offset: usize) -> [u8; 16] {
++    let source: &[u8; 16] = buf[src..src + 16].first_chunk().expect("16 bytes");
++    let index = &PATTERN_INDEX[offset];
++    let mut out = [0u8; 16];
++    for i in 0..16 {
++        out[i] = source[usize::from(index[i])];
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use alloc::vec;
++    use alloc::vec::Vec;
++
++    /// 1 バイトずつコピーする素朴な実装と、全オフセット・長さで結果が一致することを確かめる
++    #[test]
++    fn copy_match_matches_bytewise_reference() {
++        for offset in 1..40usize {
++            for len in 1..80usize {
++                let prefix: Vec<u8> = (0..64u8)
++                    .map(|x| x.wrapping_mul(37).wrapping_add(11))
++                    .collect();
++                let mut fast = prefix.clone();
++                fast.resize(prefix.len() + len + SLACK, 0xEE);
++                let dst = prefix.len();
++                copy_match(&mut fast, dst, offset, len);
++                let mut slow = prefix.clone();
++                for i in 0..len {
++                    let b = slow[dst - offset + i];
++                    slow.push(b);
++                }
++                assert_eq!(&fast[..dst + len], &slow[..], "offset={offset} len={len}");
++            }
++        }
++    }
++
++    /// リテラルのコピーが要求長の範囲で元と一致することを確かめる
++    #[test]
++    fn copy_literals_copies_prefix() {
++        let src: Vec<u8> = (0..200u8).collect();
++        for len in 1..100usize {
++            let mut dst = vec![0u8; 10 + len + SLACK];
++            copy_literals(&mut dst, 10, &src, 3, len);
++            assert_eq!(&dst[10..10 + len], &src[3..3 + len], "len={len}");
++        }
++    }
++}

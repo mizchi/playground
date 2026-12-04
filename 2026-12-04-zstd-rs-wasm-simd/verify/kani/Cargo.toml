@@ -1,0 +1,11 @@
+[package]
+name = "verify-kani"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# kani 用の cfg を未知の cfg として警告しない
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[workspace]
