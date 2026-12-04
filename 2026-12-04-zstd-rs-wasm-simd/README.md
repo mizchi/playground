@@ -9,6 +9,7 @@
 - upstream の計測記録にも「SIMD128 でマッチ長を 16 バイトずつ比較したら圧縮が約 4% 遅くなった」(旧実装) とある。現行実装で同じことを試すと +1.4% で、ノイズの範囲だった
 - **SIMD 命令そのものの寄与は小さい** (圧縮 約 +1.5%、復号 約 +0.5%)。`+simd128` を付けてビルドするだけでは変化がない (自動ベクトル化は効かない)
 - **効いたのは「16 バイト固定長の load/store を前提に書き直したこと」**。可変長コピーは wasm では `memory.copy` の呼び出しになり、短いコピーで固定費が大きい。これを wild copy に置き換えると、SIMD を無効にしたビルドでもほぼ同じだけ速くなる
+- 差分テスト・fuzz・mutation testing・kani でパッチを調べ、base と結果が食い違うバグは見つからなかった。見つかったのは、実験用の presize ラッパーのメモリ増幅 (修正済み) と、wildcopy の暗黙の前提 `len >= 1` (契約に明記) である (「バグ探し」の章)
 - 結果は Chromium で **圧縮 +7.9%、復号 +17.0%** (7 ラウンドすべてで base より速い)。圧縮出力は base と全バイト一致するので、圧縮率は 0.336441 のまま変わらない
 - 残りの時間の大半は、Huffman / FSE のビットストリーム復号 (直列処理) と、ハッシュ表のランダムアクセス (マッチ探索) が占める。wasm SIMD には gather がないので、ここを SIMD で速くする余地はほとんどない
 
@@ -90,11 +91,11 @@ unsafe を使えない wasm では、生成コードを確かめないと wild c
 
 | 手段 | 内容 | 結果 |
 | --- | --- | --- |
-| 差分 proptest ([`verify/tests/differential.rs`](verify/tests/differential.rs)) | base と simd を別名のクレートとして並べて呼び、成功時の出力・エラーの種類・パニックの有無が一致するかを調べる。入力は公式 C 実装で作ったフレーム (レベル -7〜19、チェックサム・FCS の有無、ウィンドウサイズ、long distance matching をランダム化) と、それをビット反転・書き換え・切り詰め・削除・複製で壊したもの。辞書付き、上限付き・既存内容ありの `decompress`、圧縮出力のバイト一致も見る | 2 万ケース × 8 性質で不一致 0 ([`results/proptest-20000.log`](results/proptest-20000.log)) |
-| wasm 上の差分テスト ([`verify/tests/self_differential.rs`](verify/tests/self_differential.rs)) | `i8x16.swizzle` / `i8x16.bitmask` の分岐は wasm32 + simd128 でしかコンパイルされず、ネイティブのテストでは通らない。C 実装を使わない版を wasm32-wasip1 + simd128 で Node の WASI 上で回す。fuzz の種コーパスと Silesia の再生も含む | 不一致 0 |
+| 差分 proptest ([`verify/tests/differential.rs`](verify/tests/differential.rs)) | base と simd を別名のクレートとして並べて呼び、成功時の出力・エラーの種類・パニックの有無が一致するかを調べる。入力は公式 C 実装で作ったフレーム (レベル -7〜19、チェックサム・FCS の有無、ウィンドウサイズ、long distance matching をランダム化) と、それをビット反転・書き換え・切り詰め・削除・複製で壊したもの。辞書付き、上限付き・既存内容ありの `decompress`、圧縮出力のバイト一致も見る | 2 万ケース × 10 性質で不一致 0 ([`results/proptest-20000.log`](results/proptest-20000.log)) |
+| wasm 上の差分テスト ([`verify/tests/self_differential.rs`](verify/tests/self_differential.rs)) | `i8x16.swizzle` / `i8x16.bitmask` の分岐は wasm32 + simd128 でしかコンパイルされず、ネイティブのテストでは通らない。C 実装を使わない版を wasm32-wasip1 + simd128 で Node の WASI 上で回す。fuzz の種コーパスと Silesia の再生も含む。proptest は wasm32 では `PROPTEST_CASES` を読まないので、設定を自前で読んで渡す | 5000 ケース × 3 性質と再生 842 件で不一致 0 ([`results/self-differential-wasm-simd128.log`](results/self-differential-wasm-simd128.log)) |
 | 差分 fuzz ([`verify/fuzz/`](verify/fuzz/)、cargo-fuzz) | 復号 (上限付き `decompress` を含む)、辞書付き復号、圧縮の 3 ターゲット。debug assertion を有効にし、種は upstream のテスト用フレームと Silesia の断片を `zstd` CLI で様々な設定で圧縮したもの | 各 15 分で計 298 万回、不一致・パニック 0 ([`results/fuzz-*.log`](results/)) |
 | cargo-mutants | パッチの差分範囲だけを mutate する (`--in-diff`)。upstream のテストと差分テストを同じ workspace に入れて走らせる。wasm 専用の分岐は `CARGO_BUILD_TARGET=wasm32-wasip1` で回す | 下表 |
-| kani ([`verify/kani/`](verify/kani/)) | wildcopy の 2 関数が「1 バイトずつのコピー」と一致し、論理的な末尾を越えて読み書きする量が 15 バイト以下であることを有界検証する | 下記 |
+| kani ([`verify/kani/`](verify/kani/)) | wildcopy の 2 関数が「1 バイトずつのコピー」と一致し、論理的な末尾を越えて読み書きする量が 15 バイト以下であることを有界検証する | 20 ハーネスすべて成功 (下記) |
 
 ハーネス自身が効いているかは、わざと壊した実装で確かめた (記事の「harness 自体の検証」)。短いオフセットの刻み幅を 1 ずらすと 6 性質が失敗し、`SLACK` を 14 にすると正常なフレームでもパニックした (15 では通る。実際に必要な余白は 15 バイトで、32 は安全側の値)。wasm 上でも swizzle の添字を 1 つずらすと失敗した。
 
@@ -126,7 +127,12 @@ kani は CBMC (SAT ソルバ) で有界の全入力を調べる。素直に書�
 
 範囲は位置・長さとも 24 以下 (短いオフセットと長いオフセットの全分岐、複数チャンクを通る)。
 
-KANI_RESULTS
+結果は 20 ハーネスすべて SUCCESSFUL (copy_literals 1 本、copy_match を offset 1〜17・20・24 で 19 本。1 本あたり 90〜225 秒。[`results/kani-summary.txt`](results/kani-summary.txt))。
+
+- 証明した性質: 出力が 1 バイトずつのコピーと一致する、書き込み先の前は変わらない、論理的な末尾から 15 バイト先以降は変わらない、読み出し側はちょうど 15 バイトの余白で範囲外アクセスしない
+- 途中で `len = 0` の反例が出た (上の「見つかった問題」)
+- ハーネス自身の検証として、mutation testing で生き残った `while i < len` → `while i <= len` を入れると FAILED になった (`dst + len + 15` 以降が書き換わる。[`results/kani-mutant-check.log`](results/kani-mutant-check.log))。テストでは検出できない「余白の使い方」の退行を kani は検出できる
+- kani は x86_64 として検証するので、wasm の swizzle 分岐ではなく表引きの分岐を見ている。swizzle 分岐は wasm 上の差分テストと mutation testing で確かめた
 
 ## 検証
 
