@@ -28,8 +28,11 @@ if [ ! -f corpus/samba ]; then
 fi
 # 復号ベンチ用の共通フレーム: 6 ファイル連結を公式 zstd のレベル 1 で圧縮
 # (upstream は bokuweb/zstd-wasm レベル 1 を使う。こちらは CLI で代用)
-if [ ! -f corpus/all.zst ]; then
-  cat corpus/{dickens,xml,ooffice,nci,mozilla,samba} | zstd -1 -q -c > corpus/all.zst
+# ファイル経由で圧縮し、upstream (ZSTD_compress) と同じく Frame_Content_Size を含める
+if [ ! -f corpus/all.zst ] || ! zstd -lv corpus/all.zst 2>/dev/null | grep -q 'Decompressed Size'; then
+  cat corpus/{dickens,xml,ooffice,nci,mozilla,samba} > corpus/all.raw
+  zstd -1 -q -f corpus/all.raw -o corpus/all.zst
+  rm corpus/all.raw
 fi
 ls -l corpus
 # ファイル別の復号ベンチ用フレーム

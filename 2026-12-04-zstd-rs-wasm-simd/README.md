@@ -98,6 +98,75 @@ Chromium の CDP プロファイラーで復号を見た内訳。
 
 bokuweb/zstd-wasm (圧縮 約 1.6 倍、復号 約 1.9 倍) との差を埋めるには、SIMD ではなくビットリーダーとシーケンス実行の構造を見直す必要がある。
 
+## wasm-bindgen 境界のボトルネック (追加調査)
+
+復号のプロファイルでは、wasm-bindgen の JS グルー `decompress` が self time の 約 20% を占めていた。[mizchi/taraba](https://github.com/mizchi/taraba) のバイト列の受け渡し (Rust から JS の import を呼んで `Uint8Array` を作る) を参考に、JS の API (`decompress(Uint8Array): Uint8Array`) と Rust ライブラリの API を変えずに、どこまで削れるかを調べた。
+なお taraba も `list<u8>` の戻り値は Wasm メモリから独立したバッファへコピーしており、zero-copy ではない。
+
+この節以降の計測は、Frame_Content_Size を含むように作り直した `corpus/all.zst` を使った (upstream が使う `ZSTD_compress` の出力と同じく、展開後のサイズを宣言する)。このフレームでも、パッチの復号速度比は +17.2% で前節と同程度だった。
+
+### 20% の正体: 戻り値のバッファのページフォルト
+
+46,855,742 バイトを wasm メモリから JS へ取り出すコスト ([`results/js-copy-micro.log`](results/js-copy-micro.log)、[`wasm-bench/micro/js-copy.mjs`](wasm-bench/micro/js-copy.mjs)):
+
+| 操作 | 時間 |
+| --- | ---: |
+| `getArrayU8FromWasm0(p, n).slice()` (wasm-bindgen の戻り値の処理) | 20.6 ms |
+| 確保済みのバッファへ `set` (memcpy のみ) | 3.3 ms |
+| `new Uint8Array(N)` に初めて全ページ書き込む | 18.1 ms |
+| 128 KiB ずつ、キャッシュに載ったまま `set` | 20.8 〜 23.1 ms |
+
+memcpy そのものは 3 ms で、残りの 約 17 ms は**新しく確保した JS バッファに初めて触れるときのページフォルト**である。ブロック単位で出力して、キャッシュに載っているうちに JS へ流しても縮まない。
+「呼び出しごとに独立した新しい `Uint8Array` を返す」という API を守る限り、このコストは避けられない。bokuweb/zstd-wasm も `HEAPU8.slice` で同じコストを払っている。
+
+### 試した方式
+
+実験用のエクスポートは `wasm-bench/wasm` の feature `glue` / `presize` にまとめた (ライブラリ本体は変えていない)。
+
+| 方式 | 内容 | API |
+| --- | --- | --- |
+| current | `decoder::decode` → wasm-bindgen が `.slice()` で JS にコピー | 現行 |
+| presize | ラッパーでフレームヘッダーの Frame_Content_Size を読み、`Vec::with_capacity(size + 128 KiB)` を `Decoder::decompress` に渡す (宣言値は 1 GiB を上限にする) | **同じ** |
+| into | 呼び出し側が渡した (再利用する) `Uint8Array` に `set` する | 関数の追加が必要 |
+| view | `memory.toResizableBuffer()` で `memory.grow` 後も detach しない view を返し、出力の解放を `FinalizationRegistry` に任せる (zero-copy) | 形は同じでも意味が変わる |
+| len-only | 復号して長さだけ返す (JS への出力なし。理論上の上限を見る診断用) | - |
+
+各構成を別インスタンスにして 7 ラウンド比べた結果 ([`results/glue-isolated.log`](results/glue-isolated.log)):
+
+| 構成 | 復号 (MiB/s) | base との速度比 | 線形メモリ |
+| --- | ---: | ---: | ---: |
+| base | 326.2 | - | 142.00 MiB |
+| base + presize | 328.6 | +0.7% | **62.75 MiB** |
+| simd | 382.3 | +17.2% | 138.88 MiB |
+| simd + presize | 384.9 | +19.4% | **62.75 MiB** |
+
+同じインスタンスで方式を交互に実行した結果 ([`results/glue-same-instance.log`](results/glue-same-instance.log)、パッチ適用版):
+
+| 方式 | 復号 (MiB/s) | 速度比 | 線形メモリ (1 回目 → 12 回後) |
+| --- | ---: | ---: | ---: |
+| current (presize 版) | 378.7 | - | 62.75 → 62.75 MiB |
+| into | 439.0 | +15.5% (5/5 勝) | 62.75 → 62.75 MiB |
+| len-only (上限) | 483.1 | +26.3% (5/5 勝) | 62.75 → 62.75 MiB |
+| view (別の回の測定。そのときの current は presize なしで 281.6 MiB/s) | 483.6 | +72.9% | 62.75 → **555.69 MiB** |
+
+### 判断
+
+- **API を変えずにできることは presize で、効くのはメモリ**である。線形メモリは 142 → 62.75 MiB (-56%) になった。出力 `Vec` を 4 MiB ずつ予約して伸ばすと、dlmalloc がその場で伸ばせずに新しい領域を確保し、線形メモリが段差状に増える。upstream の計測記録が「初手復号で 141 MiB」として調べていた現象で、一度に確保するとこれが起きない
+- presize の速度は、単独インスタンスでは誤差の範囲 (+0.7% / +2%) だった。同じインスタンスで先に別の処理が走り、ヒープが断片化している状態では、current だけが 281.6 MiB/s まで落ちた (同じ回の presize は 337.0 MiB/s で +19.7%)。速度の最悪値を抑える効果はある
+- 速度のボトルネック (約 17 ms / 46 MB のページフォルト) は、出力バッファを使い回さない限り消えない。`decompressInto(input, output)` のような関数を足せば +15.5% になる。既存の `decompress` は変えずに済むが、API の追加にはなる
+- zero-copy の view は速いが採用できない。出力の解放が GC 任せで、同期ループの 12 回で線形メモリが 555 MiB まで増えた。線形メモリは縮まないうえ、V8 は wasm 内部のメモリ使用を GC の判断材料にしない。さらに `view.buffer` が wasm メモリ全体を指すので、structured clone などで意味が変わる
+- presize をライブラリ側の `decode()` に入れる手もある。ただし upstream は「入力由来のサイズを信頼せず一定量ずつ確保する」方針なので、宣言値の上限 (この実験では 1 GiB) をどう決めるかを議論する必要がある
+
+再現方法:
+
+```bash
+CARGO_FEATURES=presize bash scripts/build-wasm.sh simd on simd-presize && CARGO_FEATURES=presize bash scripts/build-wasm.sh base off base-presize && node wasm-bench/run.mjs --rounds 7 --decompress-only base base-presize simd simd-presize
+```
+
+```bash
+CARGO_FEATURES=presize EXTRA_RUSTFLAGS="-C link-arg=--max-memory=4294967296" bash scripts/build-wasm.sh simd on glue && node wasm-bench/glue.mjs glue 5 current into len-only view
+```
+
 ## 動かし方
 
 必要なもの: rustup (Rust 1.95 は `rust-toolchain.toml` で自動導入)、`wasm-bindgen-cli 0.2.130`、Node.js と Playwright の Chromium、`zstd` CLI、hyperfine、valgrind。

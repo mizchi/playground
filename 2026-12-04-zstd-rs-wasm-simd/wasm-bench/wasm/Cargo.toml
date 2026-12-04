@@ -7,6 +7,12 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# wasm-bindgen 境界の実験用エクスポート (計測用。通常の compress / decompress は変えない)
+glue = []
+# decompress の中身を「Frame_Content_Size で一括確保してから復号」に差し替える (JS API は同じ)
+presize = ["glue"]
+
 [dependencies]
 # scripts/select.sh で base / simd を切り替える
 shiguredo_zstd = { path = "../../work/current" }
