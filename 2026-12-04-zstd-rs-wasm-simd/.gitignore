@@ -1,0 +1,7 @@
+work/
+corpus/
+target/
+pkg/
+node_modules/
+results/raw/
+bin/

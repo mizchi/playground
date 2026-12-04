@@ -1,0 +1,20 @@
+[package]
+name = "zstd_rs_wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# scripts/select.sh で base / simd を切り替える
+shiguredo_zstd = { path = "../../work/current" }
+wasm-bindgen = "=0.2.130"
+
+[workspace]
+
+# upstream の wasm-bench と同じ最適化設定
+[profile.release]
+lto = "thin"
+codegen-units = 1
