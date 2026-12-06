@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { backward } from "./04-backprop.answer.ts";
 import { hitRate, makeDataset, splitByTime } from "./data.ts";
 import { accuracy, predict, train } from "./lr.ts";
+import { seenAtLeast, tuneRule } from "./rule.ts";
 import { fit, forward, init } from "./mlp.ts";
 
 const rows = makeDataset();
@@ -22,25 +23,31 @@ console.log(`前半で「また来る」の割合: ${(posPast * 100).toFixed(1)}
 console.log(`後半で「また来る」の割合: ${(pos * 100).toFixed(1)}%`);
 console.log(`正解率: 全部「来ない」と答える ${(accuracy(() => 0, future) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, future) * 100).toFixed(1)}%、MLP ${(accuracy(mlp, future) * 100).toFixed(1)}%`);
 
-// 2. ヒット率をベースラインと上限で挟む
-const policies: [string, (r: (typeof rows)[number]) => boolean][] = [
+// 2. ヒット率を、調整したルール (ベースライン) と上限で挟む
+type Policy = [string, (r: (typeof rows)[number]) => boolean];
+const policiesFor = (k: number): Policy[] => [
   ["全部入れる（LRU）", () => true],
-  ["ベースライン（2 回目から）", (r) => r.x[0] > 0],
+  ["2 回目から入れる", seenAtLeast(1)],
+  ["調整したルール", seenAtLeast(k)], // k は前半のデータだけで選ぶ
   ["ロジスティック回帰", (r) => lr(r.x) >= 0.5],
   ["MLP", (r) => mlp(r.x) >= 0.5],
   ["上限（未来を見る）", (r) => r.y === 1],
 ];
 const bars: { cap: string; policy: string; hit: number }[] = [];
 for (const cap of [50, 100, 200]) {
-  const cells = policies.map(([name, f]) => {
+  const k = tuneRule(past, cap);
+  console.log(`容量 ${String(cap).padStart(3)}: 調整したルールは「前に ${k} 回以上見たら入れる」（前半で選んだ）`);
+  const cells = policiesFor(k).map(([name, f]) => {
     const h = hitRate(rows, cap, f) * 100;
     bars.push({ cap: `容量 ${cap}`, policy: name, hit: +h.toFixed(1) });
     return `${name} ${h.toFixed(1)}%`;
   });
   console.log(`容量 ${String(cap).padStart(3)}: ${cells.join("  ")}`);
 }
+// 上限はラベル (200 リクエスト以内にまた来るか) を完全に当てた値で、ヒット率の本当の最大ではない
+console.log(`参考: 「300 リクエスト以内にまた来る」を完全に当てて入れると、容量 100 で ${(hitRate(rows, 100, (r) => r.next <= 300) * 100).toFixed(1)}%`);
 
-const names = policies.map(([n]) => n);
+const names = policiesFor(1).map(([n]) => n);
 const spec = {
   $schema: "https://vega.github.io/schema/vega-lite/v6.json",
   config: { font: 'system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif', axis: { labelFontSize: 13, titleFontSize: 14, grid: false }, title: { fontSize: 15 }, view: { stroke: null } },
@@ -49,7 +56,7 @@ const spec = {
   vconcat: ["容量 50", "容量 100", "容量 200"].map((cap) => ({
     title: { text: cap, fontSize: 14, anchor: "start" },
     width: 240,
-    height: 120,
+    height: 140,
     data: { values: bars.filter((d) => d.cap === cap) },
     layer: [
       {
@@ -57,7 +64,7 @@ const spec = {
         encoding: {
           y: { field: "policy", type: "nominal", sort: names, title: null },
           x: { field: "hit", type: "quantitative", title: "ヒット率（%）", scale: { domain: [0, 60] } },
-          color: { field: "policy", type: "nominal", legend: null, sort: names, scale: { domain: names, range: ["#6e7781", "#6e7781", "#d1242f", "#bf3989", "#0969da"] } },
+          color: { field: "policy", type: "nominal", legend: null, sort: names, scale: { domain: names, range: ["#8c959f", "#6e7781", "#424a53", "#d1242f", "#bf3989", "#0969da"] } },
         },
       },
       { mark: { type: "text", align: "left", dx: 4, fontSize: 13 }, encoding: { y: { field: "policy", type: "nominal", sort: names }, x: { field: "hit", type: "quantitative" }, text: { field: "hit", type: "quantitative", format: ".1f" } } },
