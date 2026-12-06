@@ -1,0 +1,351 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mizchi/adgen_examples"
+
+// Values
+pub fn advance(Array[Particle], Double) -> Double
+
+pub fn axpy_sq(Double, Array[Double], Array[Double]) -> Unit
+
+pub fn build(Array[Double]) -> Double
+
+pub fn conv(Double) -> Double
+
+pub fn d2k(Double, Double) -> Double
+
+pub fn d_advance(Array[Particle], Array[Particle], Double, Double) -> Double
+
+pub fn d_axpy_sq(Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Double
+
+pub fn d_build(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_conv(Double, Double) -> (Double, Double)
+
+pub fn d_dense(Dense, Array[Double], Array[Double], Double) -> (Double, Dense)
+
+pub fn d_e1(FixedArray[Double], FixedArray[Double], Double) -> Double
+
+pub fn d_e2(Double, Int32, Double) -> (Double, Double)
+
+pub fn d_e3(Double, Double) -> (Double, Double)
+
+pub fn d_energy(Piece, Double, Double) -> (Double, Piece, Double)
+
+pub fn d_f(Double, Double, Double) -> (Double, Double, Double)
+
+pub fn d_f_dx(Double, Double, Double) -> (Double, Double)
+
+pub fn d_first_big(Array[Double], Array[Double], Double, Double) -> Double
+
+pub fn d_gen_f(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_grow(Shape, Double, Shape) -> (Shape, Shape, Double)
+
+pub fn d_inplace(Array[Double], Array[Double], Double, Double) -> (Double, Double)
+
+pub fn d_logreg_loss(Array[Double], Array[Double], Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_mix(Double, Double, Double) -> (Double, Double, Double)
+
+pub fn d_mixed(Double, Double) -> (Double, Double)
+
+pub fn d_model(Params, Params, Double, Double) -> (Double, Double)
+
+pub fn d_my_sqrt(Double, Double) -> Double
+
+pub fn d_odd(Double, Int32, Double) -> (Double, Double)
+
+pub fn d_pair_energy(Array[Particle], Array[Particle], Double, Double) -> (Double, Double)
+
+pub fn d_piecewise(Double, Double) -> (Double, Double)
+
+pub fn d_polar(Double, Double, Vec2) -> (Vec2, Double, Double)
+
+pub fn d_poly(Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_power(Double, Int32, Double) -> (Double, Double)
+
+pub fn d_quad(Array[Array[Double]], Array[Array[Double]], Array[Double], Array[Double], Double) -> Double
+
+pub fn d_rec_mix(Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_rec_walk(Double, Double) -> (Double, Double)
+
+pub fn d_relax(Array[Array[Double]], Array[Array[Double]], Double, Double) -> (Double, Double)
+
+pub fn d_rosenbrock(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_search(Double, Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn d_shrink(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_simulate(Body, Body, Double, Double) -> (Double, Double)
+
+pub fn d_smooth(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_soa_mixed(Array[Double], Array[Double], Double) -> Double
+
+pub fn d_soft_clip(Double, Double) -> (Double, Double)
+
+pub fn d_softmax_dot(Array[Double], Array[Double], Array[Double], Array[Double], Double) -> Double
+
+pub fn d_sq(Double, Double) -> (Double, Double)
+
+pub fn d_step(Body, Body, Double) -> Double
+
+pub fn d_sum_areas(Array[Shape], Double) -> (Double, Array[Shape])
+
+pub fn d_tn(Gv, Double) -> (Double, Gv)
+
+pub fn d_total(Double, Double) -> (Double, Double)
+
+pub fn d_wave(Array[Particle], Double) -> (Double, Array[Particle])
+
+pub fn dense(Dense, Array[Double]) -> Double
+
+pub fn dk(Double, Double) -> Double
+
+pub fn e1(FixedArray[Double]) -> Double
+
+pub fn e2(Double, Int32) -> Double
+
+pub fn e3(Double) -> Double
+
+pub fn energy(Piece, Double) -> Double
+
+pub fn f(Double, Double) -> Double
+
+pub fn first_big(Array[Double], Double) -> Double
+
+pub fn g(Double, Double) -> Double
+
+pub fn gen_f(Array[Double]) -> Double
+
+pub fn grad_g(Double, Double, Double) -> (Double, Double, Double)
+
+pub fn grad_g_x(Double, Double) -> Double
+
+pub fn grad_g_xy(Double, Double) -> (Double, Double)
+
+pub fn grad_rosen(Array[Double], Array[Double], Double) -> Unit
+
+pub fn grad_rosen_into(Array[Double], Array[Double]) -> Unit
+
+pub fn grow(Shape, Double) -> Shape
+
+pub fn hess_row_x(Double, Double, Double) -> (Double, Double)
+
+pub fn hvp_g(Double, Double, Double, Double) -> (Double, Double, Double, Double)
+
+pub fn hvp_rosen(Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
+
+pub fn hvp_rosen_rev(Array[Double], Array[Double], Array[Double], Double) -> Unit
+
+pub fn inplace(Array[Double], Double) -> Double
+
+pub fn jvp_rosen(Array[Double], Array[Double]) -> Double
+
+pub fn jvp_rosenbrock(Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn k(Double) -> Double
+
+pub fn k_prime(Double) -> Double
+
+pub fn logreg_loss(Array[Double], Double, Array[Double], Array[Double]) -> Double
+
+pub fn mix(Double, Double) -> Double
+
+pub fn mixed(Double) -> Double
+
+pub fn model(Params, Double) -> Double
+
+pub fn my_sqrt(Double) -> Double
+
+pub fn odd_part(Double, Int32) -> Double
+
+pub fn pair_energy(Array[Particle], Double) -> Double
+
+pub fn piecewise(Double) -> Double
+
+pub fn polar(Double, Double) -> Vec2
+
+pub fn poly(Double, Array[Double]) -> Double
+
+pub fn power(Double, Int32) -> Double
+
+pub fn quad(Array[Array[Double]], Array[Double]) -> Double
+
+pub fn rec_mix(Double, Array[Double]) -> Double
+
+pub fn rec_walk(Double) -> Double
+
+pub fn relax(Array[Array[Double]], Double) -> Double
+
+pub fn rosen(Array[Double]) -> Double
+
+pub fn rosen_dir(Array[Double], Array[Double]) -> Double
+
+pub fn rosenbrock(Array[Double]) -> Double
+
+pub fn search(Double, Array[Double]) -> Double
+
+pub fn shrink(Array[Double]) -> Double
+
+pub fn simulate(Body, Double) -> Double
+
+pub fn smooth(Array[Double]) -> Double
+
+pub fn soa_mixed(Array[Double]) -> Double
+
+pub fn soft_clip(Double) -> Double
+
+pub fn softmax_dot(Array[Double], Array[Double]) -> Double
+
+pub fn[T : Mul] sq(T) -> T
+
+pub fn step(Body, Double) -> Unit
+
+pub fn sum_areas(Array[Shape]) -> Double
+
+pub fn t_advance(Array[Particle], Array[Particle], Double) -> (Double, Double)
+
+pub fn t_axpy_sq(Double, Double, Array[Double], Array[Double], Array[Double], Array[Double]) -> Unit
+
+pub fn t_build(Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_conv(Double, Double) -> (Double, Double)
+
+pub fn t_dense(Dense, Dense, Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_e1(FixedArray[Double], FixedArray[Double]) -> (Double, Double)
+
+pub fn t_e2(Double, Double, Int32) -> (Double, Double)
+
+pub fn t_e3(Double, Double) -> (Double, Double)
+
+pub fn t_energy(Piece, Piece, Double, Double) -> (Double, Double)
+
+pub fn t_first_big(Array[Double], Array[Double], Double) -> (Double, Double)
+
+pub fn t_gen_f(Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_grow(Shape, Shape, Double, Double) -> (Shape, Shape)
+
+pub fn t_inplace(Array[Double], Array[Double], Double, Double) -> (Double, Double)
+
+pub fn t_logreg_loss_db(Array[Double], Double, Double, Array[Double], Array[Double]) -> Double
+
+pub fn t_mix(Double, Double, Double, Double) -> (Double, Double)
+
+pub fn t_mixed(Double, Double) -> (Double, Double)
+
+pub fn t_model(Params, Params, Double, Double) -> (Double, Double)
+
+pub fn t_my_sqrt(Double, Double) -> Double
+
+pub fn t_odd(Double, Double, Int32) -> (Double, Double)
+
+pub fn t_pair_energy(Array[Particle], Array[Particle], Double, Double) -> (Double, Double)
+
+pub fn t_piecewise(Double, Double) -> (Double, Double)
+
+pub fn t_polar(Double, Double, Double, Double) -> (Vec2, Vec2)
+
+pub fn t_poly(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_power(Double, Double, Int32) -> (Double, Double)
+
+pub fn t_quad(Array[Array[Double]], Array[Array[Double]], Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_rec_mix(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_rec_walk(Double, Double) -> (Double, Double)
+
+pub fn t_relax(Array[Array[Double]], Array[Array[Double]], Double, Double) -> (Double, Double)
+
+pub fn t_search(Double, Double, Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_shrink(Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_simulate(Body, Body, Double, Double) -> (Double, Double)
+
+pub fn t_soa_mixed(Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_soft_clip(Double, Double) -> (Double, Double)
+
+pub fn t_softmax_dot(Array[Double], Array[Double], Array[Double]) -> (Double, Double)
+
+pub fn t_sq(Double, Double) -> (Double, Double)
+
+pub fn t_step(Body, Body, Double, Double) -> Unit
+
+pub fn t_total(Double, Double) -> (Double, Double)
+
+pub fn total(Double) -> Double
+
+pub fn[T : HasNorm] twice_norm(T) -> Double
+
+pub fn wave(Array[Particle]) -> Double
+
+// Errors
+
+// Types and methods
+pub(all) struct Body {
+  mut pos : Vec2
+  mut vel : Vec2
+  mut mass : Double
+}
+
+pub(all) struct Dense {
+  w : Array[Double]
+  b : Double
+}
+
+pub(all) struct Gv {
+  u : Double
+  w : Double
+}
+pub impl HasNorm for Gv
+
+pub(all) struct Params {
+  mut a : Double
+  mut b : Double
+  n : Int32
+}
+
+pub(all) struct Particle {
+  mut x : Double
+  mut y : Double
+  id : Int32
+}
+
+pub(all) struct Piece {
+  shape : Shape
+  mass : Double
+}
+
+pub(all) enum Shape {
+  Circle(Double)
+  Rect(Double, Double)
+  Poly(n~ : Int32, side~ : Double)
+  Empty
+}
+
+pub(all) struct V {
+  mut vx : Double
+  mut vy : Double
+}
+pub fn V::d_norm2(Self, Self, Double) -> Double
+pub fn V::norm2(Self) -> Double
+pub fn V::t_norm2(Self, Self) -> (Double, Double)
+
+pub(all) struct Vec2 {
+  mut x : Double
+  mut y : Double
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait HasNorm {
+  fn norm2(Self) -> Double
+}

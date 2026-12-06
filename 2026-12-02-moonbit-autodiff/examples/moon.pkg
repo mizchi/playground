@@ -1,0 +1,34 @@
+import {
+  "moonbitlang/core/math",
+  "moonbitlang/core/cmp",
+}
+
+rule(name: "autodiff", command: "./adgen.sh $input $output")
+
+dev_build(rule: "autodiff", input: "funcs.mbt", output: "funcs.g.mbt")
+
+dev_build(rule: "autodiff", input: "edge.mbt", output: "edge.g.mbt")
+
+dev_build(rule: "autodiff", input: "nested.mbt", output: "nested.g.mbt")
+
+dev_build(rule: "autodiff", input: "syntax.mbt", output: "syntax.g.mbt")
+
+dev_build(rule: "autodiff", input: "structs.mbt", output: "structs.g.mbt")
+
+dev_build(rule: "autodiff", input: "closures.mbt", output: "closures.g.mbt")
+
+dev_build(rule: "autodiff", input: "methods.mbt", output: "methods.g.mbt")
+
+dev_build(rule: "autodiff", input: "enums.mbt", output: "enums.g.mbt")
+
+dev_build(rule: "autodiff", input: "generics.mbt", output: "generics.g.mbt")
+
+dev_build(rule: "autodiff", input: "matrix.mbt", output: "matrix.g.mbt")
+
+dev_build(rule: "autodiff", input: "particles.mbt", output: "particles.g.mbt")
+
+dev_build(rule: "autodiff", input: "recursion.mbt", output: "recursion.g.mbt")
+
+dev_build(rule: "autodiff", input: "higher_order.mbt", output: "higher_order.g.mbt")
+
+dev_build(rule: "autodiff", input: "second_order.mbt", output: "second_order.g.mbt")

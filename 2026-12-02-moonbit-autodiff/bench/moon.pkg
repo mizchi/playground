@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/math",
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+}
+
+pkgtype(kind: "executable")
+
+rule(name: "autodiff", command: "./adgen.sh $input $output")
+
+dev_build(rule: "autodiff", input: "funcs.mbt", output: "funcs.g.mbt")

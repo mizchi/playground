@@ -1,0 +1,225 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mizchi/adgen"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn generate(String, source_name? : String) -> String raise ParseError
+
+pub fn parse_file(String) -> Array[FnDecl] raise ParseError
+
+pub fn parse_module(String) -> Module raise ParseError
+
+pub fn render(IExpr) -> String
+
+pub fn tokenize(String) -> Array[Token]
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror ParseError {
+  ParseError(String)
+}
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) enum Acc {
+  AField(String)
+  ATag(String, Array[(String, Array[String?])])
+  APay(String, String, Array[String?], Int32, Bool)
+}
+
+#derive(@debug.Debug)
+pub(all) struct AdAttr {
+  mode : Mode
+  out_name : String
+  acts : Array[String]
+  targs : Array[String]
+  line : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) struct Block {
+  stmts : Array[Stmt]
+  tail : Expr?
+}
+
+#derive(@debug.Debug)
+pub(all) struct EnumDef {
+  name : String
+  variants : Array[(String, Array[(String?, Ty)])]
+}
+
+#derive(@debug.Debug)
+pub(all) enum Expr {
+  Num(String, Bool)
+  BoolLit(Bool)
+  Var(String)
+  Bin(String, Expr, Expr)
+  Un(String, Expr)
+  Call(String, Array[Expr])
+  Method(Expr, String, Array[Expr])
+  Index(Expr, Expr)
+  If(Expr, Block, Block?)
+  BlockE(Block)
+  Tuple(Array[Expr])
+  ArrayLit(Array[Expr])
+  Field(Expr, String)
+  StructLit(String?, Array[(String, Expr)], Expr?)
+  Lambda(Array[(String, Ty?)], Ty?, Block, String?)
+  Labeled(String, Expr)
+  Match(Expr, Array[(Pat, Expr?, Expr)])
+}
+
+#derive(@debug.Debug)
+pub(all) struct FnDecl {
+  vis : String
+  name : String
+  tparams : Array[String]
+  params : Array[(String, Ty)]
+  ret : Ty
+  body : Block?
+  attrs : Array[AdAttr]
+  line : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) enum IExpr {
+  INum(String)
+  IBool(Bool)
+  IVar(String)
+  IBin(String, IExpr, IExpr)
+  IUn(String, IExpr)
+  IIntr(String, Array[IExpr])
+  IIndex(String, IExpr)
+  ICond(IExpr, IExpr, IExpr)
+  IPath(IExpr, Array[Acc], Ty)
+  IStruct(String, Array[(String, IExpr)])
+  IEnum(String, IExpr, Array[(String, Array[(String?, IExpr)])])
+  IMakei(String, IExpr, IExpr)
+}
+
+#derive(@debug.Debug)
+pub(all) enum IStmt {
+  IAssign(String, IExpr)
+  IStore(String, IExpr, IExpr)
+  IIf(IExpr, Array[IStmt], Array[IStmt])
+  IWhile(IExpr, Array[IStmt])
+  IAlloc(String, IExpr, IExpr)
+  ICallS(Array[String?], String, Array[IExpr])
+  IPush(String, IExpr)
+  ICopy(String, String)
+  IFStore(String, String, IExpr)
+}
+
+pub(all) struct LFn {
+  name : String
+  vis : String
+  doc : String
+  params : Array[(String, Ty)]
+  rets : Array[String]
+  locals : Array[(String, Ty)]
+  types : Map[String, Ty]
+  body : Array[IStmt]
+}
+pub fn LFn::param_types(Self) -> Array[Ty]
+pub fn LFn::ret_types(Self) -> Array[Ty]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  Forward
+  Reverse
+  Differentiable
+}
+
+#derive(@debug.Debug)
+pub(all) struct Module {
+  decls : Array[FnDecl]
+  globals : Map[String, Ty]
+  structs : Map[String, StructDef]
+  enums : Map[String, EnumDef]
+}
+
+#derive(@debug.Debug)
+pub(all) enum Pat {
+  PWild
+  PVar(String)
+  PLit(Expr)
+  PRange(Expr, Expr, Bool)
+  PTuple(Array[Pat])
+  PCtor(String, Array[(String?, Pat)], Bool)
+  PStruct(Array[(String, Pat)], Bool)
+  POr(Array[Pat])
+  PAs(Pat, String)
+}
+
+pub(all) struct Sig {
+  params : Array[Ty]
+  rets : Array[Ty]
+  flat : String
+  writes : Array[Int32]
+}
+
+#derive(@debug.Debug)
+pub(all) enum Stmt {
+  Let(String, Bool, Ty?, Expr)
+  LetTuple(Array[String?], Expr)
+  Assign(String, String, Expr)
+  IndexAssign(Expr, Expr, String, Expr)
+  ExprS(Expr)
+  While(Expr, Block)
+  ForRange(String, Expr, Expr, Bool, Block)
+  ForC(String, Expr, Expr, Stmt?, Block)
+  Return(Expr?)
+  Break
+  Continue
+  Guard(Expr, Block)
+  ForEach(String?, String, Expr, Block)
+  FieldAssign(Expr, String, Expr)
+}
+
+#derive(@debug.Debug)
+pub(all) struct StructDef {
+  name : String
+  fields : Array[(String, Ty, Bool)]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokKind {
+  Ident
+  PkgIdent
+  IntLit
+  FloatLit
+  StrLit
+  CharLit
+  Sym
+  EOF
+}
+
+#derive(@debug.Debug)
+pub(all) struct Token {
+  kind : TokKind
+  text : String
+  line : Int32
+  nl_before : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Ty {
+  TDouble
+  TInt
+  TBool
+  TUnit
+  TArray(Ty)
+  TFixedArray(Ty)
+  TTuple(Array[Ty])
+  TStruct(String)
+  TFunc(Array[Ty], Ty)
+}
+pub fn Ty::is_array(Self) -> Bool
+pub fn Ty::to_moonbit(Self) -> String
+
+// Type aliases
+
+// Traits
