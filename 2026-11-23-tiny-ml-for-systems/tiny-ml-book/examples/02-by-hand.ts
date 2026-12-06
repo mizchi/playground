@@ -12,9 +12,9 @@ for (const r of samples) {
   const terms = [`${b.toFixed(2)}`];
   r.x.forEach((v, i) => {
     z += w[i] * v;
-    terms.push(`${w[i].toFixed(2)} × ${v.toFixed(2)}`);
+    terms.push(`${w[i] >= 0 ? "+" : "−"} ${Math.abs(w[i]).toFixed(2)} × ${v.toFixed(2)}`);
   });
   console.log(`特徴量 ${FEATURES.map((n, i) => `${n}=${r.x[i].toFixed(2)}`).join("、")}`);
-  console.log(`  z = ${terms.join(" + ")} = ${z.toFixed(2)}`);
+  console.log(`  z = ${terms.join(" ")} = ${z.toFixed(2)}`);
   console.log(`  sigmoid(z) = ${sigmoid(z).toFixed(3)} → ${sigmoid(z) >= 0.5 ? "入れる" : "入れない"}（predict と一致: ${Math.abs(sigmoid(z) - predict(w, b, r.x)) < 1e-12}）`);
 }
