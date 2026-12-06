@@ -16,14 +16,7 @@ const lr = (x: number[]) => predict(w, b, x);
 const net = fit(init(3, 8, 1), past, backward, 20, 0.05);
 const mlp = (x: number[]) => forward(net, x).p;
 
-// 1. 正解率の落とし穴: 「また来る」は全体の 3 割弱しかない
-const pos = future.filter((r) => r.y === 1).length / future.length;
-const posPast = past.filter((r) => r.y === 1).length / past.length;
-console.log(`前半で「また来る」の割合: ${(posPast * 100).toFixed(1)}%（前半の正解率: 全部「来ない」 ${(accuracy(() => 0, past) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, past) * 100).toFixed(1)}%）`);
-console.log(`後半で「また来る」の割合: ${(pos * 100).toFixed(1)}%`);
-console.log(`正解率: 全部「来ない」と答える ${(accuracy(() => 0, future) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, future) * 100).toFixed(1)}%、MLP ${(accuracy(mlp, future) * 100).toFixed(1)}%`);
-
-// 2. ヒット率を、調整したルール (ベースライン) と上限で挟む
+// 1. ヒット率を、調整したルール (ベースライン) と上限で挟む
 type Policy = [string, (r: (typeof rows)[number]) => boolean];
 const policiesFor = (k: number): Policy[] => [
   ["全部入れる（LRU）", () => true],
@@ -46,6 +39,13 @@ for (const cap of [50, 100, 200]) {
 }
 // 上限はラベル (200 リクエスト以内にまた来るか) を完全に当てた値で、ヒット率の本当の最大ではない
 console.log(`参考: 「300 リクエスト以内にまた来る」を完全に当てて入れると、容量 100 で ${(hitRate(rows, 100, (r) => r.next <= 300) * 100).toFixed(1)}%`);
+
+// 2. 正解率の落とし穴: 「また来る」は全体の 3 割弱しかない
+const pos = future.filter((r) => r.y === 1).length / future.length;
+const posPast = past.filter((r) => r.y === 1).length / past.length;
+console.log(`前半で「また来る」の割合: ${(posPast * 100).toFixed(1)}%（前半の正解率: 全部「来ない」 ${(accuracy(() => 0, past) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, past) * 100).toFixed(1)}%）`);
+console.log(`後半で「また来る」の割合: ${(pos * 100).toFixed(1)}%`);
+console.log(`正解率: 全部「来ない」と答える ${(accuracy(() => 0, future) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, future) * 100).toFixed(1)}%、MLP ${(accuracy(mlp, future) * 100).toFixed(1)}%`);
 
 const names = policiesFor(1).map(([n]) => n);
 const spec = {

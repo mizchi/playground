@@ -22,10 +22,25 @@ function lossOf(p: number[], data: Row[], tau: number, CAP: number) {
   return -hit + 10 * Math.max(0, occ / CAP - 1) ** 2;
 }
 
-/** 勾配は数値で測る (少し動かして差を取る)。JAX などの自動微分は、これを速く正確にやる道具 */
-export function learn(past: Row[], tau: number, CAP = 100, steps = 800) {
+/** 学習の後、定数 c だけをずらして、平均の占有をちょうど容量に合わせる (占有は c について単調なので二分探索) */
+function calibrate(p: number[], past: Row[], tau: number, CAP: number): number[] {
+  let lo = -20, hi = 20;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (terms([p[0] + mid, ...p.slice(1)], past, tau).occ < CAP) lo = mid;
+    else hi = mid;
+  }
+  return [p[0] + lo, ...p.slice(1)];
+}
+
+/**
+ * 勾配は数値で測る (少し動かして差を取る)。JAX などの自動微分は、これを速く正確にやる道具。
+ * 重みの動かし方は Adam: 勾配の移動平均を、勾配の大きさの移動平均 (の平方根) で割って歩幅にする。
+ * at に並べたステップ数で、そのときの (容量に合わせた) パラメータを onStep に渡す
+ */
+export function learn(past: Row[], tau: number, CAP = 100, steps = 2000, at: number[] = [], onStep?: (k: number, p: number[]) => void): number[] {
   const p = [Math.log(200), 0, 0, 0];
-  const m = [0, 0, 0, 0], v = [0, 0, 0, 0]; // Adam (勾配の移動平均で歩幅を決める勾配降下)
+  const m = [0, 0, 0, 0], v = [0, 0, 0, 0];
   for (let k = 1; k <= steps; k++) {
     const g = p.map((_, i) => {
       const up = [...p], down = [...p];
@@ -38,20 +53,16 @@ export function learn(past: Row[], tau: number, CAP = 100, steps = 800) {
       v[i] = 0.999 * v[i] + 0.001 * g[i] * g[i];
       p[i] -= (0.2 * (m[i] / (1 - 0.9 ** k))) / (Math.sqrt(v[i] / (1 - 0.999 ** k)) + 1e-8);
     }
+    if (onStep && at.includes(k)) onStep(k, calibrate(p, past, tau, CAP));
   }
-  // 学習の後、定数 c をずらして、平均の占有をちょうど容量に合わせる (占有は c について単調なので二分探索)
-  let lo = -20, hi = 20;
-  for (let i = 0; i < 60; i++) {
-    const mid = (lo + hi) / 2;
-    if (terms([p[0] + mid, ...p.slice(1)], past, tau).occ < CAP) lo = mid;
-    else hi = mid;
-  }
-  p[0] += lo;
-  return p;
+  return calibrate(p, past, tau, CAP);
 }
 
-/** 本物のキャッシュ: 期限 (今 + TTL) の早いものから追い出す。容量はキーの数で厳密に守る */
-export function ttlCacheHitRate(rows: Row[], p: number[], CAP = 100): number {
+/** パラメータ p から、特徴量 x の TTL を返す関数を作る */
+export const ttlOf = (p: number[]) => (x: number[]) => Math.exp(logTtl(p, x));
+
+/** 本物のキャッシュ: 期限 (今 + TTL) の早いものから追い出す。容量はキーの数で厳密に守る。ヒットは列の後半で数える */
+export function ttlCacheHitRate(rows: Row[], ttl: (x: number[]) => number, CAP = 100): number {
   const expiry = new Map<number, number>();
   const start = Math.floor(rows.length / 2);
   let hits = 0;
@@ -59,7 +70,7 @@ export function ttlCacheHitRate(rows: Row[], p: number[], CAP = 100): number {
     const e = expiry.get(r.key);
     const hit = e !== undefined && e >= t;
     if (e !== undefined && !hit) expiry.delete(r.key);
-    const newExp = t + Math.exp(logTtl(p, r.x));
+    const newExp = t + ttl(r.x);
     if (hit || expiry.size < CAP) expiry.set(r.key, newExp);
     else {
       // 満杯: 期限が一番早いものと比べ、新しいほうが長く残る予定なら入れ替える
@@ -74,4 +85,3 @@ export function ttlCacheHitRate(rows: Row[], p: number[], CAP = 100): number {
   });
   return hits / (rows.length - start);
 }
-

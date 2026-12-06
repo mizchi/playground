@@ -3,7 +3,7 @@
 import { hitRate, makeDataset, splitByTime } from "./data.ts";
 import { predict, train } from "./lr.ts";
 import { seenAtLeast, tuneRule } from "./rule.ts";
-import { learn, logTtl, ttlCacheHitRate } from "./ttl.ts";
+import { learn, logTtl, ttlCacheHitRate, ttlOf } from "./ttl.ts";
 
 const CAP = 100;
 const rows = makeDataset();
@@ -28,9 +28,16 @@ const report = (name: string, data: typeof rows, lrModel: typeof lr, ttlP: numbe
   const k = tuneRule(splitByTime(data).train, CAP);
   const rule = hitRate(data, CAP, seenAtLeast(k));
   const lrHit = hitRate(data, CAP, (r) => predict(lrModel.w, lrModel.b, r.x) >= 0.5);
-  console.log(`${name}: 調整したルール ${pct(rule)}、1 章のモデル ${pct(lrHit)}、6 章の TTL ${pct(ttlCacheHitRate(data, ttlP, CAP))}`);
+  console.log(`${name}: 調整したルール ${pct(rule)}、1 章のモデル ${pct(lrHit)}、6 章の TTL ${pct(ttlCacheHitRate(data, ttlOf(ttlP), CAP))}`);
 };
 report("元のデータ            ", rows, lr, p);
 report("性質が変わったデータ  ", shifted, lr, p);
 const shPast = splitByTime(shifted).train;
 report("変わったデータで学習し直す", shifted, train(shPast), learn(shPast, 0.25, CAP));
+
+// 4. TTL が性質の変化を受けにくかった理由: 元のパラメータで、キーの種類ごとの TTL の中央値を見る
+const median = (v: number[]) => v.sort((a, b) => a - b)[Math.floor(v.length / 2)];
+const ttlMedian = (data: typeof rows, f: (r: (typeof rows)[number]) => boolean) =>
+  median(splitByTime(data).test.filter(f).map((r) => Math.exp(logTtl(p, r.x)))).toFixed(0);
+const often = seenAtLeast(10);
+console.log(`元のパラメータの TTL の中央値（リクエスト数）: 前に 10 回以上見たキー ${ttlMedian(rows, often)} → ${ttlMedian(shifted, often)}、それ以外 ${ttlMedian(rows, (r) => !often(r))} → ${ttlMedian(shifted, (r) => !often(r))}（元のデータ → 変わったデータ）`);
