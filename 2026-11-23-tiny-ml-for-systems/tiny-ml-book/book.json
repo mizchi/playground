@@ -1,0 +1,255 @@
+{
+  "title": "機械学習を知らないプログラマのための、小さなモデルでキャッシュを賢くする本",
+  "persona": "persona.md",
+  "assumed": [
+    "TypeScript",
+    "キャッシュ",
+    "LRU",
+    "ヒット率"
+  ],
+  "aliases": {},
+  "charsPerMinute": 500,
+  "codeLinesPerMinute": 15,
+  "chapters": [
+    {
+      "file": "01-quickstart.md",
+      "short": "クイックスタート",
+      "kind": "quickstart",
+      "minutes": 10,
+      "requires": [
+        "キャッシュ",
+        "LRU",
+        "ヒット率"
+      ],
+      "introduces": [
+        "特徴量",
+        "ラベル",
+        "重み"
+      ],
+      "objectives": [
+        {
+          "id": "run-compare",
+          "text": "3 つの判断（全部入れる・ルール・学習したモデル）のヒット率を手元で出し、どれが良いかを数字で言える"
+        },
+        {
+          "id": "read-weights",
+          "text": "学習で決まった重みの符号から、モデルが何を手がかりにしたかを言える"
+        }
+      ]
+    },
+    {
+      "file": "02-model.md",
+      "short": "モデルは重み付きの和",
+      "kind": "concept",
+      "minutes": 10,
+      "requires": [
+        "特徴量",
+        "重み"
+      ],
+      "introduces": [
+        "ロジスティック回帰",
+        "sigmoid",
+        "バイアス"
+      ],
+      "objectives": [
+        {
+          "id": "compute-predict",
+          "text": "重みと特徴量から、モデルの出力と判断をコードで計算できる"
+        }
+      ]
+    },
+    {
+      "file": "03-training.md",
+      "short": "学習は坂を下ること",
+      "kind": "concept",
+      "minutes": 12,
+      "requires": [
+        "ロジスティック回帰",
+        "ラベル",
+        "sigmoid"
+      ],
+      "introduces": [
+        "損失",
+        "勾配",
+        "勾配降下",
+        "学習率"
+      ],
+      "objectives": [
+        {
+          "id": "grad-meaning",
+          "text": "勾配の逆向きに重みを動かすと損失が下がる理由を、数値で測った勾配と比べて説明できる"
+        },
+        {
+          "id": "read-loss",
+          "text": "損失の推移から、学習率が小さすぎる・ちょうどよい・大きすぎるを判定できる"
+        }
+      ]
+    },
+    {
+      "file": "04-backprop.md",
+      "short": "隠れ層と誤差逆伝搬",
+      "kind": "practice",
+      "minutes": 12,
+      "requires": [
+        "勾配",
+        "損失",
+        "sigmoid",
+        "勾配降下"
+      ],
+      "introduces": [
+        "隠れ層",
+        "MLP",
+        "ReLU",
+        "誤差逆伝搬",
+        "勾配チェック"
+      ],
+      "objectives": [
+        {
+          "id": "when-hidden",
+          "text": "重み付きの和では表せない（XOR 型の）判断のときにだけ、隠れ層が要ると判定できる"
+        },
+        {
+          "id": "gradcheck",
+          "text": "手で書いた誤差逆伝搬が正しいかを、勾配チェックで判定できる"
+        }
+      ]
+    },
+    {
+      "file": "05-measure.md",
+      "short": "効いたかを測る",
+      "kind": "practice",
+      "minutes": 12,
+      "requires": [
+        "MLP",
+        "ロジスティック回帰",
+        "ラベル"
+      ],
+      "introduces": [
+        "ベースライン",
+        "未来を見た上限",
+        "正解率"
+      ],
+      "objectives": [
+        {
+          "id": "sandwich",
+          "text": "モデルの効果を、ベースラインと未来を見た上限で挟んで、入れる価値があるかを判定できる"
+        },
+        {
+          "id": "accuracy-trap",
+          "text": "正解率が高いのに役に立たないモデルを見抜ける"
+        }
+      ]
+    },
+    {
+      "file": "06-direct.md",
+      "short": "目的を直接最適化する",
+      "kind": "concept",
+      "minutes": 12,
+      "requires": [
+        "勾配降下",
+        "損失",
+        "sigmoid",
+        "ベースライン",
+        "ラベル"
+      ],
+      "introduces": [
+        "代わりのラベル",
+        "微分可能プログラミング",
+        "TTL",
+        "温度"
+      ],
+      "objectives": [
+        {
+          "id": "direct-objective",
+          "text": "目的（ヒット率）を損失として直接書けるかを判定し、書けるときは段差を sigmoid でなめらかにして最適化できる"
+        },
+        {
+          "id": "tau-choice",
+          "text": "温度などの設定を比べるときに、学習が収束してから判定できる"
+        }
+      ]
+    },
+    {
+      "file": "07-ship.md",
+      "short": "本番に入れる",
+      "kind": "practice",
+      "minutes": 10,
+      "requires": [
+        "重み",
+        "ベースライン",
+        "TTL",
+        "ロジスティック回帰"
+      ],
+      "introduces": [
+        "分布のずれ",
+        "フォールバック"
+      ],
+      "objectives": [
+        {
+          "id": "ship-plan",
+          "text": "重みを JSON で製品に渡し、測り直しとフォールバックを組み込んだ運用を設計できる"
+        },
+        {
+          "id": "detect-shift",
+          "text": "分布のずれでモデルがベースラインを下回ったことを、測定で検出できる"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "id": "ex-predict",
+      "chapter": "02-model.md",
+      "kind": "write",
+      "starter": [
+        "predict-starter"
+      ],
+      "answer": [
+        "predict-answer"
+      ]
+    },
+    {
+      "id": "ex-lr",
+      "chapter": "03-training.md",
+      "kind": "check",
+      "answer": [
+        "gd"
+      ]
+    },
+    {
+      "id": "ex-backprop",
+      "chapter": "04-backprop.md",
+      "kind": "write",
+      "starter": [
+        "backprop-starter"
+      ],
+      "answer": [
+        "backprop-answer"
+      ]
+    },
+    {
+      "id": "ex-worth",
+      "chapter": "05-measure.md",
+      "kind": "check",
+      "answer": [
+        "measure"
+      ]
+    },
+    {
+      "id": "ex-tau",
+      "chapter": "06-direct.md",
+      "kind": "check",
+      "answer": [
+        "ttl-tau"
+      ]
+    },
+    {
+      "id": "ex-shift",
+      "chapter": "07-ship.md",
+      "kind": "check",
+      "answer": [
+        "ship"
+      ]
+    }
+  ]
+}

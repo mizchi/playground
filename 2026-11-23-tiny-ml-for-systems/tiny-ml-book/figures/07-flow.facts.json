@@ -1,0 +1,1 @@
+{"labels": ["過去のリクエストのログ", "学習（どの言語でもよい）", "パラメータの JSON（36 バイト）", "製品の判断（TTL を計算する 1 行）", "今のリクエスト", "キャッシュ", "定期的に測り直す"], "edges": ["log->train", "train->json", "json->prod", "req->prod", "prod->cache", "cache->log"]}

@@ -17,6 +17,7 @@
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 
 jax.config.update("jax_enable_x64", True)
-DATA = Path(__file__).resolve().parent.parent / "data"
+DATA = Path(os.environ.get("BENCH_DATA", Path(__file__).resolve().parent.parent / "data"))
 meta = json.load(open(DATA / "cache.json"))
 N, D, TR, CAP, H0 = meta["n"], meta["d"], meta["train"], float(meta["capacity"]), meta["H"]
 

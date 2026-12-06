@@ -15,7 +15,17 @@ use std::fs;
 use std::time::Instant;
 use tiny_ml::{hashed_ngrams, urls, Mlp, Rng};
 
-const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../data");
+/// データの置き場所。環境変数 BENCH_DATA で差し替えられる (条件ごとにデータを分けて回すため)
+struct DataDir;
+impl std::fmt::Display for DataDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match std::env::var("BENCH_DATA") {
+            Ok(d) => f.write_str(&d),
+            Err(_) => f.write_str(concat!(env!("CARGO_MANIFEST_DIR"), "/../data")),
+        }
+    }
+}
+const DATA: DataDir = DataDir;
 
 fn write_f32(path: &str, xs: &[f32]) {
     fs::write(path, xs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
@@ -69,7 +79,8 @@ fn load_bloom() -> Split {
 
 /// 時系列で分ける: 先頭 30% で学習、残りで評価 (TS の実験と同じ)
 fn load_cache() -> Split {
-    let (d, n) = (11, 600_000);
+    let d = 11;
+    let n = fs::metadata(format!("{DATA}/cache_y.f32")).unwrap().len() as usize / 4;
     let train = n * 3 / 10;
     let x = read_f32(&format!("{DATA}/cache_X.f32"));
     let y = read_f32(&format!("{DATA}/cache_y.f32"));
@@ -161,10 +172,10 @@ fn read_u32(path: &str) -> Vec<u32> {
 /// キャッシュ実験 (先頭 30% で学習) のモデルで、全行のスコアを書く
 fn write_scores() {
     let d = 11;
-    let n = 600_000;
-    let train = n * 3 / 10;
     let x = read_f32(&format!("{DATA}/cache_X.f32"));
     let y = read_f32(&format!("{DATA}/cache_y.f32"));
+    let n = y.len(); // 合成トレースは 60 万、実トレースは長さが違う
+    let train = n * 3 / 10;
     let (xtr, ytr) = (&x[..train * d], &y[..train]);
     for (name, sizes) in [("rust-own-logreg", vec![11, 1]), ("rust-own-mlp16", vec![11, 16, 1])] {
         let mut m = Mlp::new(&sizes, &mut Rng::new(1));
@@ -172,6 +183,9 @@ fn write_scores() {
         let s: Vec<f32> = (0..n).map(|i| m.predict(&x[i * d..(i + 1) * d])).collect();
         write_f32(&format!("{DATA}/scores/{name}.f32"), &s);
         println!("wrote scores/{name}.f32");
+    }
+    if std::env::var("SKIP_PERPETUAL").is_ok() {
+        return;
     }
     let xcol = col_major(xtr, train, d);
     let y64: Vec<f64> = ytr.iter().map(|&v| v as f64).collect();
@@ -353,6 +367,211 @@ fn lru_tinylfu(ids: &[u32], sizes: &[u32], cap: u64) -> Hit {
     })
 }
 
+// ------------------------------------------------------------------ 門番の分解 (moka との差)
+/// 頻度の数え方と門番の判定の組み合わせ。1 つずつ moka に寄せて、どれが効くかを測る
+#[derive(Clone, Copy)]
+struct GateOpts {
+    sum: bool,    // 追い出し候補の人気を「合計」で比べる (moka)。false なら 1 つずつ比べる
+    aging: bool,  // 数えた回数が一定に達するたびに、全員の回数を半分にする (moka)
+    cap15: bool,  // 回数の上限を 15 にする (moka の 4 ビット)
+    sketch: bool, // 正確な回数ではなく、4 段 × 4 ビットの Count-Min Sketch で数える (moka)
+}
+
+struct Freq {
+    o: GateOpts,
+    exact: HashMap<u32, u32>,
+    sk: Vec<u8>,
+    width: usize,
+    events: u64,
+    sample: u64,
+}
+
+impl Freq {
+    /// est_entries はキャッシュに入る件数の見積もり。moka と同じく、半分にする間隔を 10 × 件数、
+    /// スケッチの大きさを 4 段 × (件数の 2 のべき × 4) にする
+    fn new(o: GateOpts, est_entries: u64) -> Self {
+        let width = (est_entries.max(16).next_power_of_two() * 4) as usize;
+        Freq { o, exact: HashMap::new(), sk: if o.sketch { vec![0; 4 * width] } else { vec![] }, width, events: 0, sample: 10 * est_entries.max(16) }
+    }
+    fn slot(&self, id: u32, row: usize) -> usize {
+        const SEEDS: [u64; 4] = [0x97cb3127, 0xb7e15162, 0x8ebc6af0, 0x2b7e1516];
+        let mut z = (id as u64 ^ SEEDS[row]).wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        row * self.width + ((z ^ (z >> 31)) as usize & (self.width - 1))
+    }
+    fn incr(&mut self, id: u32) {
+        let added = if self.o.sketch {
+            let mut added = false;
+            for r in 0..4 {
+                let j = self.slot(id, r);
+                if self.sk[j] < 15 {
+                    self.sk[j] += 1;
+                    added = true;
+                }
+            }
+            added
+        } else {
+            let c = self.exact.entry(id).or_insert(0);
+            if !self.o.cap15 || *c < 15 {
+                *c += 1;
+                true
+            } else {
+                false
+            }
+        };
+        if added {
+            self.events += 1;
+        }
+        if self.o.aging && self.events >= self.sample {
+            if self.o.sketch {
+                self.sk.iter_mut().for_each(|v| *v >>= 1);
+            } else {
+                self.exact.retain(|_, v| {
+                    *v >>= 1;
+                    *v > 0
+                });
+            }
+            self.events /= 2;
+        }
+    }
+    fn get(&self, id: u32) -> u32 {
+        if self.o.sketch {
+            (0..4).map(|r| self.sk[self.slot(id, r)] as u32).min().unwrap()
+        } else {
+            self.exact.get(&id).copied().unwrap_or(0)
+        }
+    }
+}
+
+/// 門番の判定。victims は追い出す順に (サイズ, 期限切れか, 人気) を返す
+fn gate_admit(o: GateOpts, size: u64, need: u64, f_new: u32, victims: impl Iterator<Item = (u64, bool, u32)>) -> bool {
+    let (mut freed, mut sum) = (0u64, 0u64);
+    for (vsize, expired, vf) in victims {
+        if freed >= need {
+            break;
+        }
+        freed += vsize;
+        if expired {
+            continue;
+        }
+        if o.sum {
+            sum += vf as u64;
+            if sum >= f_new as u64 {
+                return false;
+            }
+        } else if vf >= f_new {
+            return false;
+        }
+    }
+    let _ = size;
+    freed >= need
+}
+
+/// LRU + 門番 (数え方と判定は GateOpts で選ぶ)
+fn lru_gate(ids: &[u32], sizes: &[u32], cap: u64, o: GateOpts, est: u64) -> Hit {
+    let mut freq = Freq::new(o, est);
+    let mut c = Lru::new(cap);
+    measure(ids, sizes, |t| {
+        let (id, size) = (ids[t], sizes[t]);
+        freq.incr(id);
+        if c.get(id) {
+            return true;
+        }
+        if size as u64 > c.cap {
+            return false;
+        }
+        let need = (c.used + size as u64).saturating_sub(c.cap);
+        let f_new = freq.get(id);
+        let ok = need == 0 || gate_admit(o, size as u64, need, f_new, c.order.values().map(|vid| (c.map[vid].0 as u64, false, freq.get(*vid))));
+        if ok {
+            c.put(id, size);
+        }
+        false
+    })
+}
+
+/// TTL キャッシュ + 門番 (数え方と判定は GateOpts で選ぶ)。追い出す順は期限の早い順
+fn ttl_gate(ids: &[u32], sizes: &[u32], cap: u64, ttl: impl Fn(usize) -> f64, o: GateOpts, est: u64) -> Hit {
+    let mut freq = Freq::new(o, est);
+    let mut map: HashMap<u32, (u32, u64)> = HashMap::new();
+    let mut order: BTreeMap<(u64, u32), ()> = BTreeMap::new();
+    let mut used = 0u64;
+    let expiry = |t: usize| (t as f64 + ttl(t).min(1e12)).ceil() as u64;
+    measure(ids, sizes, |t| {
+        let (id, size, now) = (ids[t], sizes[t], t as u64);
+        freq.incr(id);
+        if let Some(&(sz, exp)) = map.get(&id) {
+            order.remove(&(exp, id));
+            if exp >= now {
+                let e = expiry(t);
+                map.insert(id, (sz, e));
+                order.insert((e, id), ());
+                return true;
+            }
+            map.remove(&id);
+            used -= sz as u64;
+        }
+        if ttl(t) < 1.0 || size as u64 > cap {
+            return false;
+        }
+        let need = (used + size as u64).saturating_sub(cap);
+        let f_new = freq.get(id);
+        if need > 0 {
+            let victims = order.keys().map(|&(vexp, vid)| (map[&vid].0 as u64, vexp < now, freq.get(vid)));
+            if !gate_admit(o, size as u64, need, f_new, victims) {
+                return false;
+            }
+            while used + size as u64 > cap {
+                let (&(vexp, vid), _) = order.iter().next().unwrap();
+                order.remove(&(vexp, vid));
+                used -= map.remove(&vid).unwrap().0 as u64;
+            }
+        }
+        let e = expiry(t);
+        map.insert(id, (size, e));
+        order.insert((e, id), ());
+        used += size as u64;
+        false
+    })
+}
+
+/// 門番の要素を 1 つずつ moka に寄せたときのヒット率
+fn gates() {
+    let ids = read_u32(&format!("{DATA}/cache_id.u32"));
+    let sizes = read_u32(&format!("{DATA}/cache_size.u32"));
+    let meta = fs::read_to_string(format!("{DATA}/cache.json")).unwrap();
+    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').trim().parse().unwrap();
+    let mean = sizes.iter().map(|&s| s as u64).sum::<u64>() / sizes.len() as u64;
+    let est = cap / mean;
+    let configs = [
+        ("1つずつ・正確な数 (これまでの門番)", GateOpts { sum: false, aging: false, cap15: false, sketch: false }),
+        ("+ 古い人気を半分に", GateOpts { sum: false, aging: true, cap15: false, sketch: false }),
+        ("合計で比べる", GateOpts { sum: true, aging: false, cap15: false, sketch: false }),
+        ("合計 + 古い人気を半分に", GateOpts { sum: true, aging: true, cap15: false, sketch: false }),
+        ("合計 + 半分に + 上限 15", GateOpts { sum: true, aging: true, cap15: true, sketch: false }),
+        ("合計 + 半分に + スケッチ (moka 相当)", GateOpts { sum: true, aging: true, cap15: true, sketch: true }),
+    ];
+    let mut ttls: Vec<(String, Vec<f32>)> = vec![];
+    for name in ["jax-mix0.4", "jax-ohr"] {
+        if let Ok(b) = fs::metadata(format!("{DATA}/ttl/{name}.f32")) {
+            let _ = b;
+            ttls.push((name.into(), read_f32(&format!("{DATA}/ttl/{name}.f32"))));
+        }
+    }
+    println!("cache {} MB, est entries {est}", cap / 1_000_000);
+    println!("{:<40} {:>16} {}", "gate", "LRU", ttls.iter().map(|(n, _)| format!("{:>16}", format!("TTL {n}"))).collect::<String>());
+    for (name, o) in configs {
+        let l = lru_gate(&ids, &sizes, cap, o, est);
+        let mut line = format!("{name:<40} {:>16}", format!("{:.2}/{:.2}", l.ohr * 100.0, l.bhr * 100.0));
+        for (_, ttl) in &ttls {
+            let h = ttl_gate(&ids, &sizes, cap, |t| ttl[t] as f64, o, est);
+            line += &format!(" {:>16}", format!("{:.2}/{:.2}", h.ohr * 100.0, h.bhr * 100.0));
+        }
+        println!("{line}");
+    }
+}
+
 #[derive(Clone)]
 struct SizeWeighter;
 impl quick_cache::Weighter<u32, u32> for SizeWeighter {
@@ -365,7 +584,7 @@ fn simulate() {
     let ids = read_u32(&format!("{DATA}/cache_id.u32"));
     let sizes = read_u32(&format!("{DATA}/cache_size.u32"));
     let meta = fs::read_to_string(format!("{DATA}/cache.json")).unwrap();
-    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').parse().unwrap();
+    let cap: u64 = meta.split("\"capacity\":").nth(1).unwrap().trim_end_matches('}').trim().parse().unwrap();
     let x = read_f32(&format!("{DATA}/cache_X.f32"));
     let y = read_f32(&format!("{DATA}/cache_y.f32"));
     let mut rows: Vec<(String, Hit)> = vec![];
@@ -374,16 +593,32 @@ fn simulate() {
     // 特徴量 9 列目 = 過去に見たことがあるか
     rows.push(("LRU + doorkeeper (2nd hit)".into(), lru_with(&ids, &sizes, cap, |t| x[t * 11 + 9] > 0.5)));
 
-    let moka: moka::sync::Cache<u32, u32> =
-        moka::sync::Cache::builder().max_capacity(cap).weigher(|_k, v: &u32| *v).build();
-    rows.push(("moka 0.12 (TinyLFU)".into(), measure(&ids, &sizes, |t| {
-        let hit = moka.get(&ids[t]).is_some();
-        if !hit {
-            moka.insert(ids[t], sizes[t]);
-        }
-        moka.run_pending_tasks();
-        hit
-    })));
+    // moka は実行ごとに結果が少し揺れるので、MOKA_RUNS 回 (既定 1) 回して平均と幅を出す
+    let runs: usize = std::env::var("MOKA_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut mk = vec![];
+    for _ in 0..runs {
+        let moka: moka::sync::Cache<u32, u32> =
+            moka::sync::Cache::builder().max_capacity(cap).weigher(|_k, v: &u32| *v).build();
+        mk.push(measure(&ids, &sizes, |t| {
+            let hit = moka.get(&ids[t]).is_some();
+            if !hit {
+                moka.insert(ids[t], sizes[t]);
+            }
+            moka.run_pending_tasks();
+            hit
+        }));
+    }
+    let avg = |f: fn(&Hit) -> f64| mk.iter().map(f).sum::<f64>() / mk.len() as f64;
+    let span = |f: fn(&Hit) -> f64| {
+        let v: Vec<f64> = mk.iter().map(f).collect();
+        (v.iter().cloned().fold(f64::MAX, f64::min), v.iter().cloned().fold(f64::MIN, f64::max))
+    };
+    if runs > 1 {
+        let (lo, hi) = span(|h| h.ohr);
+        let (blo, bhi) = span(|h| h.bhr);
+        println!("moka over {runs} runs: OHR {:.2}-{:.2}%, BHR {:.2}-{:.2}%", lo * 100.0, hi * 100.0, blo * 100.0, bhi * 100.0);
+    }
+    rows.push(("moka 0.12 (TinyLFU)".into(), Hit { ohr: avg(|h| h.ohr), bhr: avg(|h| h.bhr) }));
 
     let mut qc = quick_cache::unsync::Cache::with_weighter(100_000, cap, SizeWeighter);
     rows.push(("quick_cache 0.7 (S3-FIFO)".into(), measure(&ids, &sizes, |t| {
@@ -415,7 +650,7 @@ fn simulate() {
     rows.push(("LRU + oracle (future)".into(), lru_with(&ids, &sizes, cap, |t| y[t] > 0.5)));
 
     // 微分可能プログラミングで学習した TTL (../jax/ttl.py、../autodiff)
-    let h0: f64 = meta.split("\"H\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    let h0: f64 = meta.split("\"H\":").nth(1).unwrap().split(',').next().unwrap().trim().parse().unwrap();
     rows.push((format!("TTL cache, constant TTL={h0}"), ttl_cache(&ids, &sizes, cap, |_| h0)));
     rows.push(("LRU + TinyLFU gate (own)".into(), lru_tinylfu(&ids, &sizes, cap)));
     if let Ok(dir) = fs::read_dir(format!("{DATA}/ttl")) {
@@ -441,6 +676,7 @@ fn main() {
         Some("dump-bloom") => dump_bloom(),
         Some("scores") => write_scores(),
         Some("sim") => simulate(),
+        Some("gates") => gates(),
         Some("run-own") => {
             bench_mlp("url", &load_bloom(), &[256, 1], 8, 64);
             bench_mlp("url", &load_bloom(), &[256, 8, 1], 8, 64);

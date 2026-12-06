@@ -1,0 +1,15 @@
+---
+config:
+  themeVariables:
+    fontSize: 18px
+  flowchart:
+    wrappingWidth: 480
+---
+%% examples/lr.ts の predict。1 章で学習したモデル
+flowchart TD
+  f1[参照回数] -->|重み +2.96| sum[重み付きの和 z]
+  f2[前回からの間隔] -->|重み -0.92| sum
+  f3[サイズ] -->|重み -9.10| sum
+  bias[バイアス +4.35] --> sum
+  sum --> sig[sigmoid で 0〜1 にする]
+  sig --> dec[0.5 以上なら入れる]

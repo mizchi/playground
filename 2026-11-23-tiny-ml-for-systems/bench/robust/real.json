@@ -1,0 +1,1094 @@
+[
+ {
+  "trace": "meta_reag",
+  "cap": 0.005,
+  "stats": {
+   "dropped_bad_size": 7327,
+   "requests": 1992673,
+   "objects": 735733,
+   "mean_size": 8724973.805032237,
+   "one_hit_ratio": 0.27171944418376726,
+   "unique_bytes": 627371215682.0
+  },
+  "rows": {
+   "LRU (admit all)": [
+    51.34,
+    92.41
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    46.47,
+    91.01
+   ],
+   "moka 0.12 (TinyLFU)": [
+    44.88,
+    2.9
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    50.67,
+    91.84
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    41.84,
+    90.01
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    50.58,
+    92.32
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    41.57,
+    90.97
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    50.82,
+    92.42
+   ],
+   "LRU + oracle (future)": [
+    49.57,
+    92.35
+   ],
+   "TTL cache, constant TTL=360": [
+    47.24,
+    84.77
+   ],
+   "LRU + TinyLFU gate (own)": [
+    33.71,
+    29.26
+   ],
+   "TTL cache, learned jax-bhr": [
+    50.15,
+    91.95
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    50.28,
+    81.64
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    50.5,
+    92.26
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    50.52,
+    84.11
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    53.13,
+    90.04
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    52.82,
+    82.67
+   ],
+   "TTL cache, learned jax-ohr": [
+    56.61,
+    57.99
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    55.25,
+    73.84
+   ]
+  },
+  "moka_span": [
+   44.58,
+   45.23,
+   2.3,
+   3.71
+  ],
+  "gates": {
+   "1つずつ・正確な数 (これまでの門番)": {
+    "lru": [
+     33.71,
+     29.26
+    ],
+    "ttl_mix0.4": [
+     52.87,
+     82.66
+    ],
+    "ttl_ohr": [
+     55.24,
+     73.15
+    ]
+   },
+   "+ 古い人気を半分に": {
+    "lru": [
+     49.66,
+     85.45
+    ],
+    "ttl_mix0.4": [
+     53.09,
+     89.1
+    ],
+    "ttl_ohr": [
+     56.03,
+     76.87
+    ]
+   },
+   "合計で比べる": {
+    "lru": [
+     38.68,
+     6.26
+    ],
+    "ttl_mix0.4": [
+     53.1,
+     79.12
+    ],
+    "ttl_ohr": [
+     55.51,
+     68.53
+    ]
+   },
+   "合計 + 古い人気を半分に": {
+    "lru": [
+     50.14,
+     79.66
+    ],
+    "ttl_mix0.4": [
+     53.26,
+     82.5
+    ],
+    "ttl_ohr": [
+     56.45,
+     65.15
+    ]
+   },
+   "合計 + 半分に + 上限 15": {
+    "lru": [
+     50.74,
+     62.94
+    ],
+    "ttl_mix0.4": [
+     53.31,
+     79.3
+    ],
+    "ttl_ohr": [
+     56.55,
+     57.61
+    ]
+   },
+   "合計 + 半分に + スケッチ (moka 相当)": {
+    "lru": [
+     49.34,
+     31.79
+    ],
+    "ttl_mix0.4": [
+     53.3,
+     78.99
+    ],
+    "ttl_ohr": [
+     56.53,
+     56.05
+    ]
+   }
+  }
+ },
+ {
+  "trace": "meta_reag",
+  "cap": 0.02,
+  "stats": {
+   "dropped_bad_size": 7327,
+   "requests": 1992673,
+   "objects": 735733,
+   "mean_size": 8724973.805032237,
+   "one_hit_ratio": 0.27171944418376726,
+   "unique_bytes": 627371215682.0
+  },
+  "rows": {
+   "LRU (admit all)": [
+    55.3,
+    94.64
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    49.8,
+    92.99
+   ],
+   "moka 0.12 (TinyLFU)": [
+    48.26,
+    15.27
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    54.76,
+    94.37
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    44.99,
+    92.52
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    54.59,
+    94.61
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    44.93,
+    93.61
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    54.63,
+    94.63
+   ],
+   "LRU + oracle (future)": [
+    53.21,
+    94.59
+   ],
+   "TTL cache, constant TTL=1438": [
+    49.85,
+    92.23
+   ],
+   "LRU + TinyLFU gate (own)": [
+    38.08,
+    39.89
+   ],
+   "TTL cache, learned jax-bhr": [
+    54.68,
+    94.78
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    54.69,
+    92.85
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    55.05,
+    94.75
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    55.02,
+    92.07
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    54.96,
+    94.73
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    54.93,
+    92.33
+   ],
+   "TTL cache, learned jax-ohr": [
+    57.57,
+    94.42
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    57.33,
+    89.99
+   ]
+  },
+  "moka_span": [
+   47.66,
+   49.34,
+   7.62,
+   28.64
+  ],
+  "gates": {
+   "1つずつ・正確な数 (これまでの門番)": {
+    "lru": [
+     38.08,
+     39.89
+    ],
+    "ttl_mix0.4": [
+     54.93,
+     92.33
+    ],
+    "ttl_ohr": [
+     57.35,
+     90.03
+    ]
+   },
+   "+ 古い人気を半分に": {
+    "lru": [
+     54.12,
+     91.15
+    ],
+    "ttl_mix0.4": [
+     54.92,
+     94.03
+    ],
+    "ttl_ohr": [
+     57.27,
+     92.0
+    ]
+   },
+   "合計で比べる": {
+    "lru": [
+     40.74,
+     10.84
+    ],
+    "ttl_mix0.4": [
+     54.93,
+     92.04
+    ],
+    "ttl_ohr": [
+     57.37,
+     88.22
+    ]
+   },
+   "合計 + 古い人気を半分に": {
+    "lru": [
+     54.29,
+     90.24
+    ],
+    "ttl_mix0.4": [
+     54.93,
+     93.51
+    ],
+    "ttl_ohr": [
+     57.35,
+     91.27
+    ]
+   },
+   "合計 + 半分に + 上限 15": {
+    "lru": [
+     54.97,
+     84.21
+    ],
+    "ttl_mix0.4": [
+     54.95,
+     92.52
+    ],
+    "ttl_ohr": [
+     57.42,
+     89.91
+    ]
+   },
+   "合計 + 半分に + スケッチ (moka 相当)": {
+    "lru": [
+     53.12,
+     34.39
+    ],
+    "ttl_mix0.4": [
+     54.94,
+     92.25
+    ],
+    "ttl_ohr": [
+     57.41,
+     88.48
+    ]
+   }
+  }
+ },
+ {
+  "trace": "wiki_2019t",
+  "cap": 0.005,
+  "stats": {
+   "dropped_bad_size": 0,
+   "requests": 2000000,
+   "objects": 877316,
+   "mean_size": 34227.486614,
+   "one_hit_ratio": 0.306168,
+   "unique_bytes": 22207399035.0
+  },
+  "rows": {
+   "LRU (admit all)": [
+    7.55,
+    9.19
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    8.0,
+    10.57
+   ],
+   "moka 0.12 (TinyLFU)": [
+    8.83,
+    9.89
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    10.26,
+    14.13
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    9.23,
+    13.14
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    10.48,
+    14.99
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    8.8,
+    12.79
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    10.4,
+    14.99
+   ],
+   "LRU + oracle (future)": [
+    13.03,
+    17.84
+   ],
+   "TTL cache, constant TTL=3244": [
+    7.33,
+    8.89
+   ],
+   "LRU + TinyLFU gate (own)": [
+    10.69,
+    15.77
+   ],
+   "TTL cache, learned jax-bhr": [
+    11.62,
+    17.36
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    11.83,
+    17.11
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    11.71,
+    17.45
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    11.84,
+    17.19
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    11.66,
+    17.3
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    11.82,
+    17.04
+   ],
+   "TTL cache, learned jax-ohr": [
+    11.6,
+    17.08
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    11.83,
+    16.84
+   ]
+  },
+  "moka_span": [
+   8.81,
+   8.85,
+   9.86,
+   9.91
+  ],
+  "gates": {
+   "1つずつ・正確な数 (これまでの門番)": {
+    "lru": [
+     10.69,
+     15.77
+    ],
+    "ttl_mix0.4": [
+     11.89,
+     17.06
+    ],
+    "ttl_ohr": [
+     11.88,
+     16.85
+    ]
+   },
+   "+ 古い人気を半分に": {
+    "lru": [
+     8.4,
+     11.25
+    ],
+    "ttl_mix0.4": [
+     12.24,
+     16.5
+    ],
+    "ttl_ohr": [
+     12.13,
+     16.09
+    ]
+   },
+   "合計で比べる": {
+    "lru": [
+     11.66,
+     14.5
+    ],
+    "ttl_mix0.4": [
+     12.37,
+     16.55
+    ],
+    "ttl_ohr": [
+     12.31,
+     16.36
+    ]
+   },
+   "合計 + 古い人気を半分に": {
+    "lru": [
+     8.39,
+     11.02
+    ],
+    "ttl_mix0.4": [
+     12.55,
+     15.57
+    ],
+    "ttl_ohr": [
+     12.37,
+     15.16
+    ]
+   },
+   "合計 + 半分に + 上限 15": {
+    "lru": [
+     8.54,
+     11.15
+    ],
+    "ttl_mix0.4": [
+     12.54,
+     15.55
+    ],
+    "ttl_ohr": [
+     12.37,
+     15.17
+    ]
+   },
+   "合計 + 半分に + スケッチ (moka 相当)": {
+    "lru": [
+     9.31,
+     11.57
+    ],
+    "ttl_mix0.4": [
+     12.6,
+     15.43
+    ],
+    "ttl_ohr": [
+     12.44,
+     15.07
+    ]
+   }
+  }
+ },
+ {
+  "trace": "wiki_2019t",
+  "cap": 0.02,
+  "stats": {
+   "dropped_bad_size": 0,
+   "requests": 2000000,
+   "objects": 877316,
+   "mean_size": 34227.486614,
+   "one_hit_ratio": 0.306168,
+   "unique_bytes": 22207399035.0
+  },
+  "rows": {
+   "LRU (admit all)": [
+    15.1,
+    19.73
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    16.33,
+    22.56
+   ],
+   "moka 0.12 (TinyLFU)": [
+    17.01,
+    21.47
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    19.48,
+    27.61
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    17.56,
+    26.13
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    17.68,
+    25.09
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    18.1,
+    27.59
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    17.5,
+    24.91
+   ],
+   "LRU + oracle (future)": [
+    22.79,
+    31.48
+   ],
+   "TTL cache, constant TTL=12976": [
+    14.19,
+    18.47
+   ],
+   "LRU + TinyLFU gate (own)": [
+    18.82,
+    27.64
+   ],
+   "TTL cache, learned jax-bhr": [
+    19.83,
+    29.1
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    20.37,
+    28.99
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    19.84,
+    29.07
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    20.39,
+    28.99
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    19.83,
+    28.96
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    20.34,
+    28.81
+   ],
+   "TTL cache, learned jax-ohr": [
+    19.82,
+    28.67
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    20.3,
+    28.53
+   ]
+  },
+  "moka_span": [
+   17.0,
+   17.03,
+   21.45,
+   21.49
+  ],
+  "gates": {
+   "1つずつ・正確な数 (これまでの門番)": {
+    "lru": [
+     18.82,
+     27.64
+    ],
+    "ttl_mix0.4": [
+     20.44,
+     28.87
+    ],
+    "ttl_ohr": [
+     20.34,
+     28.52
+    ]
+   },
+   "+ 古い人気を半分に": {
+    "lru": [
+     16.4,
+     23.39
+    ],
+    "ttl_mix0.4": [
+     20.34,
+     27.87
+    ],
+    "ttl_ohr": [
+     20.23,
+     27.52
+    ]
+   },
+   "合計で比べる": {
+    "lru": [
+     19.81,
+     25.8
+    ],
+    "ttl_mix0.4": [
+     20.99,
+     28.05
+    ],
+    "ttl_ohr": [
+     20.84,
+     27.71
+    ]
+   },
+   "合計 + 古い人気を半分に": {
+    "lru": [
+     16.46,
+     23.11
+    ],
+    "ttl_mix0.4": [
+     20.72,
+     26.66
+    ],
+    "ttl_ohr": [
+     20.49,
+     26.28
+    ]
+   },
+   "合計 + 半分に + 上限 15": {
+    "lru": [
+     16.95,
+     23.55
+    ],
+    "ttl_mix0.4": [
+     20.69,
+     26.62
+    ],
+    "ttl_ohr": [
+     20.53,
+     26.32
+    ]
+   },
+   "合計 + 半分に + スケッチ (moka 相当)": {
+    "lru": [
+     17.94,
+     24.12
+    ],
+    "ttl_mix0.4": [
+     20.76,
+     26.48
+    ],
+    "ttl_ohr": [
+     20.61,
+     26.17
+    ]
+   }
+  }
+ },
+ {
+  "trace": "twitter_c52",
+  "cap": 0.005,
+  "stats": {
+   "dropped_bad_size": 0,
+   "requests": 2000000,
+   "objects": 446548,
+   "mean_size": 246.893434,
+   "one_hit_ratio": 0.1099,
+   "unique_bytes": 93390233.0
+  },
+  "rows": {
+   "LRU (admit all)": [
+    46.01,
+    49.79
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    41.3,
+    47.28
+   ],
+   "moka 0.12 (TinyLFU)": [
+    42.65,
+    38.41
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    44.42,
+    47.14
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    37.94,
+    44.15
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    45.76,
+    49.42
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    38.58,
+    43.87
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    46.01,
+    49.79
+   ],
+   "LRU + oracle (future)": [
+    49.42,
+    53.01
+   ],
+   "TTL cache, constant TTL=1891": [
+    42.06,
+    45.59
+   ],
+   "LRU + TinyLFU gate (own)": [
+    33.4,
+    37.55
+   ],
+   "TTL cache, learned jax-bhr": [
+    41.96,
+    48.22
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    46.81,
+    46.52
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    42.28,
+    47.92
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    46.48,
+    46.16
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    42.52,
+    47.51
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    46.1,
+    45.74
+   ],
+   "TTL cache, learned jax-ohr": [
+    43.68,
+    45.99
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    44.75,
+    44.45
+   ]
+  },
+  "moka_span": [
+   42.62,
+   42.69,
+   38.35,
+   38.51
+  ],
+  "gates": {
+   "1つずつ・正確な数 (これまでの門番)": {
+    "lru": [
+     33.4,
+     37.55
+    ],
+    "ttl_mix0.4": [
+     45.91,
+     45.54
+    ],
+    "ttl_ohr": [
+     44.42,
+     44.16
+    ]
+   },
+   "+ 古い人気を半分に": {
+    "lru": [
+     37.36,
+     40.07
+    ],
+    "ttl_mix0.4": [
+     50.4,
+     48.68
+    ],
+    "ttl_ohr": [
+     50.88,
+     47.74
+    ]
+   },
+   "合計で比べる": {
+    "lru": [
+     36.04,
+     35.99
+    ],
+    "ttl_mix0.4": [
+     48.8,
+     45.79
+    ],
+    "ttl_ohr": [
+     48.38,
+     44.09
+    ]
+   },
+   "合計 + 古い人気を半分に": {
+    "lru": [
+     38.38,
+     39.24
+    ],
+    "ttl_mix0.4": [
+     51.0,
+     47.97
+    ],
+    "ttl_ohr": [
+     51.64,
+     46.79
+    ]
+   },
+   "合計 + 半分に + 上限 15": {
+    "lru": [
+     40.35,
+     39.68
+    ],
+    "ttl_mix0.4": [
+     51.07,
+     48.03
+    ],
+    "ttl_ohr": [
+     51.67,
+     46.67
+    ]
+   },
+   "合計 + 半分に + スケッチ (moka 相当)": {
+    "lru": [
+     41.51,
+     39.0
+    ],
+    "ttl_mix0.4": [
+     51.12,
+     47.78
+    ],
+    "ttl_ohr": [
+     51.76,
+     46.51
+    ]
+   }
+  }
+ },
+ {
+  "trace": "twitter_c52",
+  "cap": 0.02,
+  "stats": {
+   "dropped_bad_size": 0,
+   "requests": 2000000,
+   "objects": 446548,
+   "mean_size": 246.893434,
+   "one_hit_ratio": 0.1099,
+   "unique_bytes": 93390233.0
+  },
+  "rows": {
+   "LRU (admit all)": [
+    57.05,
+    61.05
+   ],
+   "LRU + doorkeeper (2nd hit)": [
+    51.92,
+    57.61
+   ],
+   "moka 0.12 (TinyLFU)": [
+    53.06,
+    50.38
+   ],
+   "quick_cache 0.7 (S3-FIFO)": [
+    57.58,
+    60.1
+   ],
+   "LRU + rust-own-logreg p>0.5": [
+    48.69,
+    55.14
+   ],
+   "LRU + rust-own-logreg p>0.1 (tuned)": [
+    57.02,
+    61.0
+   ],
+   "LRU + rust-own-mlp16 p>0.5": [
+    50.2,
+    55.21
+   ],
+   "LRU + rust-own-mlp16 p>0.1 (tuned)": [
+    57.05,
+    61.05
+   ],
+   "LRU + oracle (future)": [
+    59.51,
+    63.56
+   ],
+   "TTL cache, constant TTL=7565": [
+    51.92,
+    56.14
+   ],
+   "LRU + TinyLFU gate (own)": [
+    44.13,
+    49.44
+   ],
+   "TTL cache, learned jax-bhr": [
+    54.43,
+    60.37
+   ],
+   "TTL cache + freq gate, jax-bhr": [
+    58.19,
+    58.47
+   ],
+   "TTL cache, learned jax-mix0.2": [
+    54.38,
+    59.99
+   ],
+   "TTL cache + freq gate, jax-mix0.2": [
+    58.06,
+    58.22
+   ],
+   "TTL cache, learned jax-mix0.4": [
+    54.48,
+    59.82
+   ],
+   "TTL cache + freq gate, jax-mix0.4": [
+    58.06,
+    58.09
+   ],
+   "TTL cache, learned jax-ohr": [
+    54.59,
+    58.91
+   ],
+   "TTL cache + freq gate, jax-ohr": [
+    57.85,
+    57.61
+   ]
+  },
+  "moka_span": [
+   53.04,
+   53.07,
+   50.35,
+   50.4
+  ],
+  "gates": {
+   "1つずつ・正確な数 (これまでの門番)": {
+    "lru": [
+     44.13,
+     49.44
+    ],
+    "ttl_mix0.4": [
+     58.03,
+     58.05
+    ],
+    "ttl_ohr": [
+     57.65,
+     57.38
+    ]
+   },
+   "+ 古い人気を半分に": {
+    "lru": [
+     48.03,
+     51.1
+    ],
+    "ttl_mix0.4": [
+     59.89,
+     59.35
+    ],
+    "ttl_ohr": [
+     60.25,
+     58.98
+    ]
+   },
+   "合計で比べる": {
+    "lru": [
+     45.55,
+     47.16
+    ],
+    "ttl_mix0.4": [
+     59.68,
+     58.31
+    ],
+    "ttl_ohr": [
+     59.85,
+     57.46
+    ]
+   },
+   "合計 + 古い人気を半分に": {
+    "lru": [
+     49.36,
+     50.78
+    ],
+    "ttl_mix0.4": [
+     60.43,
+     59.07
+    ],
+    "ttl_ohr": [
+     60.78,
+     58.55
+    ]
+   },
+   "合計 + 半分に + 上限 15": {
+    "lru": [
+     51.16,
+     50.85
+    ],
+    "ttl_mix0.4": [
+     60.49,
+     58.99
+    ],
+    "ttl_ohr": [
+     60.83,
+     58.46
+    ]
+   },
+   "合計 + 半分に + スケッチ (moka 相当)": {
+    "lru": [
+     52.18,
+     50.62
+    ],
+    "ttl_mix0.4": [
+     60.58,
+     59.02
+    ],
+    "ttl_ohr": [
+     60.89,
+     58.44
+    ]
+   }
+  }
+ }
+]
