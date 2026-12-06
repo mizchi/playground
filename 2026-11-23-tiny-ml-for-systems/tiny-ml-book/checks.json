@@ -1,0 +1,67 @@
+{
+  "$comment": "本文に載せる出力は、ここで再実行して照合する。データは seed 固定の合成データなので、数字は毎回同じになる。グラフの spec は例のコードが計算から作り、コミット済みと一致するかを --check-spec で確かめる。",
+  "checks": [
+    {
+      "name": "quickstart",
+      "cmd": "node examples/01-quickstart.ts",
+      "expect": ["全部入れる（LRU）          ヒット率 17.4%", "ルール（2 回目から入れる） ヒット率 25.4%", "学習したモデル             ヒット率 28.3%", "  参照回数: +2.96", "  前回からの間隔: -0.92", "  サイズ: -9.10", "  定数: +4.35"]
+    },
+    {
+      "name": "by-hand",
+      "cmd": "node examples/02-by-hand.ts",
+      "expect": ["z = 4.35 + 2.96 × 0.17 + -0.92 × 0.29 + -9.10 × 0.49 = 0.11", "sigmoid(z) = 0.529 → 入れる（predict と一致: true）", "z = 4.35 + 2.96 × 0.00 + -0.92 × 0.00 + -9.10 × 0.86 = -3.44", "sigmoid(z) = 0.031 → 入れない（predict と一致: true）"]
+    },
+    {
+      "name": "predict-starter",
+      "cmd": "node examples/02-check.ts examples/02-predict.ts",
+      "expect": ["FAIL predict(w=[2,0,0], b=0, x=[1,0,0]) = 0.5000（期待 0.880797）", "3 件 FAIL"]
+    },
+    {
+      "name": "predict-answer",
+      "cmd": "node examples/02-check.ts examples/02-predict.answer.ts",
+      "expect": ["PASS predict(w=[2,0,0], b=0, x=[1,0,0]) = 0.8808（期待 0.880797）", "全部 PASS"]
+    },
+    {
+      "name": "gd",
+      "cmd": "node examples/03-gd.ts",
+      "expect": ["重み 2 の勾配: 数値で測ると 0.13025、式で計算すると 0.13025", "学習率  0.1 の損失（ステップ: 値）  0: 0.693  10: 0.661  50: 0.625  200: 0.587  500: 0.563", "学習率    3 の損失（ステップ: 値）  0: 0.693  10: 0.574  50: 0.546  200: 0.518  500: 0.506", "学習率   30 の損失（ステップ: 値）  0: 0.693  10: 2.446  50: 1.345  200: 3.066  500: 2.730"]
+    },
+    { "name": "gd-spec", "cmd": "node examples/03-gd.ts --check-spec", "expect": ["spec: figures/03-loss.vl.json is up to date"] },
+    {
+      "name": "backprop-starter",
+      "cmd": "node examples/04-gradcheck.ts examples/04-backprop.ts",
+      "expect": ["最大の相対誤差 1.00e+0", "FAIL 勾配が一致しない"]
+    },
+    {
+      "name": "backprop-answer",
+      "cmd": "node examples/04-gradcheck.ts examples/04-backprop.answer.ts",
+      "expect": ["最大の相対誤差 1.72e-9", "PASS 勾配が一致した"]
+    },
+    {
+      "name": "xor",
+      "cmd": "node examples/04-xor.ts",
+      "expect": ["ロジスティック回帰: [0,0]→0.50  [0,1]→0.50  [1,0]→0.50  [1,1]→0.50", "MLP（隠れ層 4）     : [0,0]→0.00  [0,1]→1.00  [1,0]→1.00  [1,1]→0.00", "MLP（誤りのある逆伝搬）: [0,0]→0.50  [0,1]→0.50  [1,0]→0.50  [1,1]→0.50"]
+    },
+    {
+      "name": "measure",
+      "cmd": "node examples/05-measure.ts --check-spec",
+      "expect": ["後半で「また来る」の割合: 26.7%", "正解率: 全部「来ない」と答える 73.3%、ロジスティック回帰 67.2%、MLP 73.0%", "容量 100: 全部入れる（LRU） 17.4%  ベースライン（2 回目から） 25.4%  ロジスティック回帰 28.3%  MLP 28.7%  上限（未来を見る） 36.0%", "容量 200: 全部入れる（LRU） 30.5%  ベースライン（2 回目から） 43.0%  ロジスティック回帰 43.4%  MLP 36.7%  上限（未来を見る） 48.2%", "spec: figures/05-hits.vl.json is up to date"]
+    },
+    {
+      "name": "ttl",
+      "cmd": "node examples/06-ttl.ts",
+      "expect": ["温度 0.25: なめらかにしたヒット 33.8%（学習用の前半）、本物のキャッシュのヒット率 32.9%（後半）", "学習した log(TTL) = 4.24 + 4.67×参照回数 + 0.01×前回からの間隔 + -2.20×サイズ", "比べる相手（5 章と同じ容量 100）: 全部入れる 17.4%、ベースライン 25.4%"]
+    },
+    {
+      "name": "ttl-tau",
+      "cmd": "node examples/06-ttl.ts --tau",
+      "expect": ["温度 0.02: なめらかにしたヒット 34.1%（学習用の前半）、本物のキャッシュのヒット率 32.9%（後半）", "温度 0.25: なめらかにしたヒット 33.8%（学習用の前半）、本物のキャッシュのヒット率 32.9%（後半）", "温度 2: なめらかにしたヒット 33.1%（学習用の前半）、本物のキャッシュのヒット率 31.5%（後半）", "学習した log(TTL) = 4.29 + 3.15×参照回数 + 0.60×前回からの間隔 + -1.57×サイズ"]
+    },
+    { "name": "soft-spec", "cmd": "node examples/06-chart.ts --check-spec", "expect": ["spec: figures/06-soft.vl.json is up to date"] },
+    {
+      "name": "ship",
+      "cmd": "node examples/07-ship.ts",
+      "expect": ["書き出した重み: 86 バイト", "製品側の判断が学習側と全部一致: true", "元のデータ:         ベースライン 25.4%、モデル 28.3%", "性質が変わったデータ: ベースライン 25.4%、モデル（元のまま） 22.5%", "性質が変わったデータで学習し直すと: モデル 27.0%"]
+    }
+  ]
+}

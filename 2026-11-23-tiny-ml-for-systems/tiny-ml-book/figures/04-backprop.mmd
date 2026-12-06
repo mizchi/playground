@@ -1,0 +1,15 @@
+---
+config:
+  themeVariables:
+    fontSize: 18px
+  flowchart:
+    wrappingWidth: 480
+---
+%% examples/04-backprop.answer.ts の backward。前向きに計算し、出力の誤差から後ろ向きに戻す
+flowchart TD
+  x[入力 x] -->|重み W1 を掛けて ReLU| a[隠れ層 a]
+  a -->|重み w2 を掛けて sigmoid| p[出力 p]
+  p -->|正解 y を引く| d2[出力の誤差 p − y]
+  d2 -->|隠れ層 a を掛ける| g2[w2 の勾配]
+  d2 -->|w2 で戻し、ReLU が 0 の所は消す| d1[隠れ層の誤差]
+  d1 -->|入力 x を掛ける| g1[W1 の勾配]

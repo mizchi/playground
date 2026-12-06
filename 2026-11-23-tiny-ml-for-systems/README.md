@@ -58,6 +58,7 @@ ts/    nn.ts (MLP+backprop+Adam, ~200行)  bloom.ts  urls.ts
 rust/  src/lib.rs (Mlp, int8 QuantMlp, Bloom, n-gram hashing)  src/urls.rs
        examples/learned_bloom.rs  examples/branch_predictor.rs
 explainer/  mizchi/explainer スキルで書いた速習資料 (図つき、出力は再実行して照合)
+tiny-ml-book/  機械学習を知らないプログラマ向けの学習教材 (全 7 章・演習つき、TS で再現)
 bench/      Rust (自前・perpetual) と Python (scikit-learn・LightGBM) の比較、ONNX の経路 (bench/onnx)
 MEMO.md     やったことと分かったことのまとめ (結論・性能・評価)
 DIFFPROG.md 微分可能プログラミングの手法と、各言語 (JAX・Enzyme.jl・Rust std::autodiff・TS) での使い方
@@ -67,6 +68,8 @@ ttlcache/   学習した TTL で動くキャッシュ (本番の形の試作、�
 ```
 
 図つきの解説は [explainer/README.md](explainer/README.md)。「入れてよいかをどう判定するか」に絞って、このページの実験を読み直している。
+
+機械学習に詳しくない人向けの学習教材は [tiny-ml-book/README.md](tiny-ml-book/README.md)。重み・損失・勾配・誤差逆伝搬から、ベースラインと上限で挟む測り方、ヒット率を直接最適化する方法、本番での測り直しまで、依存ゼロの TypeScript を動かしながら 7 章で学ぶ。
 
 ## 動かし方
 

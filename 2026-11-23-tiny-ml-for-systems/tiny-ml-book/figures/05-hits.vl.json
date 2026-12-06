@@ -1,0 +1,404 @@
+{
+ "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
+ "config": {
+  "font": "system-ui, -apple-system, \"Hiragino Sans\", \"Noto Sans JP\", sans-serif",
+  "axis": {
+   "labelFontSize": 13,
+   "titleFontSize": 14,
+   "grid": false
+  },
+  "title": {
+   "fontSize": 15
+  },
+  "view": {
+   "stroke": null
+  }
+ },
+ "padding": {
+  "left": 72,
+  "right": 24,
+  "top": 8,
+  "bottom": 8
+ },
+ "title": "ヒット率 — 2 本の線の間のどこか",
+ "vconcat": [
+  {
+   "title": {
+    "text": "容量 50",
+    "fontSize": 14,
+    "anchor": "start"
+   },
+   "width": 240,
+   "height": 120,
+   "data": {
+    "values": [
+     {
+      "cap": "容量 50",
+      "policy": "全部入れる（LRU）",
+      "hit": 9.7
+     },
+     {
+      "cap": "容量 50",
+      "policy": "ベースライン（2 回目から）",
+      "hit": 13.8
+     },
+     {
+      "cap": "容量 50",
+      "policy": "ロジスティック回帰",
+      "hit": 15.7
+     },
+     {
+      "cap": "容量 50",
+      "policy": "MLP",
+      "hit": 17.6
+     },
+     {
+      "cap": "容量 50",
+      "policy": "上限（未来を見る）",
+      "hit": 26.1
+     }
+    ]
+   },
+   "layer": [
+    {
+     "mark": "bar",
+     "encoding": {
+      "y": {
+       "field": "policy",
+       "type": "nominal",
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ],
+       "title": null
+      },
+      "x": {
+       "field": "hit",
+       "type": "quantitative",
+       "title": "ヒット率（%）",
+       "scale": {
+        "domain": [
+         0,
+         60
+        ]
+       }
+      },
+      "color": {
+       "field": "policy",
+       "type": "nominal",
+       "legend": null,
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ],
+       "scale": {
+        "domain": [
+         "全部入れる（LRU）",
+         "ベースライン（2 回目から）",
+         "ロジスティック回帰",
+         "MLP",
+         "上限（未来を見る）"
+        ],
+        "range": [
+         "#6e7781",
+         "#6e7781",
+         "#d1242f",
+         "#bf3989",
+         "#0969da"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "mark": {
+      "type": "text",
+      "align": "left",
+      "dx": 4,
+      "fontSize": 13
+     },
+     "encoding": {
+      "y": {
+       "field": "policy",
+       "type": "nominal",
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ]
+      },
+      "x": {
+       "field": "hit",
+       "type": "quantitative"
+      },
+      "text": {
+       "field": "hit",
+       "type": "quantitative",
+       "format": ".1f"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "title": {
+    "text": "容量 100",
+    "fontSize": 14,
+    "anchor": "start"
+   },
+   "width": 240,
+   "height": 120,
+   "data": {
+    "values": [
+     {
+      "cap": "容量 100",
+      "policy": "全部入れる（LRU）",
+      "hit": 17.4
+     },
+     {
+      "cap": "容量 100",
+      "policy": "ベースライン（2 回目から）",
+      "hit": 25.4
+     },
+     {
+      "cap": "容量 100",
+      "policy": "ロジスティック回帰",
+      "hit": 28.3
+     },
+     {
+      "cap": "容量 100",
+      "policy": "MLP",
+      "hit": 28.7
+     },
+     {
+      "cap": "容量 100",
+      "policy": "上限（未来を見る）",
+      "hit": 36
+     }
+    ]
+   },
+   "layer": [
+    {
+     "mark": "bar",
+     "encoding": {
+      "y": {
+       "field": "policy",
+       "type": "nominal",
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ],
+       "title": null
+      },
+      "x": {
+       "field": "hit",
+       "type": "quantitative",
+       "title": "ヒット率（%）",
+       "scale": {
+        "domain": [
+         0,
+         60
+        ]
+       }
+      },
+      "color": {
+       "field": "policy",
+       "type": "nominal",
+       "legend": null,
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ],
+       "scale": {
+        "domain": [
+         "全部入れる（LRU）",
+         "ベースライン（2 回目から）",
+         "ロジスティック回帰",
+         "MLP",
+         "上限（未来を見る）"
+        ],
+        "range": [
+         "#6e7781",
+         "#6e7781",
+         "#d1242f",
+         "#bf3989",
+         "#0969da"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "mark": {
+      "type": "text",
+      "align": "left",
+      "dx": 4,
+      "fontSize": 13
+     },
+     "encoding": {
+      "y": {
+       "field": "policy",
+       "type": "nominal",
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ]
+      },
+      "x": {
+       "field": "hit",
+       "type": "quantitative"
+      },
+      "text": {
+       "field": "hit",
+       "type": "quantitative",
+       "format": ".1f"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "title": {
+    "text": "容量 200",
+    "fontSize": 14,
+    "anchor": "start"
+   },
+   "width": 240,
+   "height": 120,
+   "data": {
+    "values": [
+     {
+      "cap": "容量 200",
+      "policy": "全部入れる（LRU）",
+      "hit": 30.5
+     },
+     {
+      "cap": "容量 200",
+      "policy": "ベースライン（2 回目から）",
+      "hit": 43
+     },
+     {
+      "cap": "容量 200",
+      "policy": "ロジスティック回帰",
+      "hit": 43.4
+     },
+     {
+      "cap": "容量 200",
+      "policy": "MLP",
+      "hit": 36.7
+     },
+     {
+      "cap": "容量 200",
+      "policy": "上限（未来を見る）",
+      "hit": 48.2
+     }
+    ]
+   },
+   "layer": [
+    {
+     "mark": "bar",
+     "encoding": {
+      "y": {
+       "field": "policy",
+       "type": "nominal",
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ],
+       "title": null
+      },
+      "x": {
+       "field": "hit",
+       "type": "quantitative",
+       "title": "ヒット率（%）",
+       "scale": {
+        "domain": [
+         0,
+         60
+        ]
+       }
+      },
+      "color": {
+       "field": "policy",
+       "type": "nominal",
+       "legend": null,
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ],
+       "scale": {
+        "domain": [
+         "全部入れる（LRU）",
+         "ベースライン（2 回目から）",
+         "ロジスティック回帰",
+         "MLP",
+         "上限（未来を見る）"
+        ],
+        "range": [
+         "#6e7781",
+         "#6e7781",
+         "#d1242f",
+         "#bf3989",
+         "#0969da"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "mark": {
+      "type": "text",
+      "align": "left",
+      "dx": 4,
+      "fontSize": 13
+     },
+     "encoding": {
+      "y": {
+       "field": "policy",
+       "type": "nominal",
+       "sort": [
+        "全部入れる（LRU）",
+        "ベースライン（2 回目から）",
+        "ロジスティック回帰",
+        "MLP",
+        "上限（未来を見る）"
+       ]
+      },
+      "x": {
+       "field": "hit",
+       "type": "quantitative"
+      },
+      "text": {
+       "field": "hit",
+       "type": "quantitative",
+       "format": ".1f"
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

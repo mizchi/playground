@@ -8,6 +8,7 @@
 | 計測の生データと再現手順 | `bench/README.md`、`bench/onnx/README.md`、`templates/RESULT.md` |
 | すぐ使える雛形（TS・Rust・Python・Julia） | `templates/README.md` |
 | 図つきの解説（`mizchi/explainer` スキル、検証済み） | `explainer/README.md` |
+| 機械学習を知らないプログラマ向けの学習教材（`explainer-book` スキル、全 7 章・演習つき、検証済み） | `tiny-ml-book/README.md` |
 | 微分可能プログラミングの手法と、各言語での使い方 | `DIFFPROG.md` |
 | 本番の形の試作（学習した TTL のキャッシュ） | `ttlcache/README.md` |
 

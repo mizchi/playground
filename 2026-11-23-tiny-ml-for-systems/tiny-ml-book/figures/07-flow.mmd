@@ -1,0 +1,16 @@
+---
+config:
+  themeVariables:
+    fontSize: 18px
+  flowchart:
+    wrappingWidth: 480
+---
+%% 7 章: 学習と製品の分担。examples/07-ship.ts
+flowchart TD
+  log[過去のリクエストのログ] --> train[学習（どの言語でもよい）]
+  train --> json[重みの JSON（86 バイト）]
+  json --> prod[製品の判断（数行の計算）]
+  req[今のリクエスト] --> prod
+  prod -->|入れる| cache[キャッシュ]
+  prod -->|入れない| miss[遅くなるだけ]
+  cache -.->|定期的に測り直す| log
