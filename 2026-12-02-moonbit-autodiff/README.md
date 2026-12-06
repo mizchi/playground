@@ -2,6 +2,8 @@
 
 関数に属性を付けると、その導関数が**ソース変換で**生成される仕組みを MoonBit で作る実験。
 
+概要・この方式にした理由・再現手順は [OVERVIEW.md](OVERVIEW.md) にまとめてある。
+
 ```moonbit
 #autodiff.forward(d_f_dx, Dual, Const, Dual)
 #autodiff.reverse(d_f, Active, Active, Active)
