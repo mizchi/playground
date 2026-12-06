@@ -17,6 +17,8 @@ const mlp = (x: number[]) => forward(net, x).p;
 
 // 1. 正解率の落とし穴: 「また来る」は全体の 3 割弱しかない
 const pos = future.filter((r) => r.y === 1).length / future.length;
+const posPast = past.filter((r) => r.y === 1).length / past.length;
+console.log(`前半で「また来る」の割合: ${(posPast * 100).toFixed(1)}%（前半の正解率: 全部「来ない」 ${(accuracy(() => 0, past) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, past) * 100).toFixed(1)}%）`);
 console.log(`後半で「また来る」の割合: ${(pos * 100).toFixed(1)}%`);
 console.log(`正解率: 全部「来ない」と答える ${(accuracy(() => 0, future) * 100).toFixed(1)}%、ロジスティック回帰 ${(accuracy(lr, future) * 100).toFixed(1)}%、MLP ${(accuracy(mlp, future) * 100).toFixed(1)}%`);
 

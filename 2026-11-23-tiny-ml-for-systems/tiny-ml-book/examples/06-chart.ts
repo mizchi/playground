@@ -6,9 +6,9 @@ const values: { d: number; curve: string; v: number }[] = [];
 for (let i = -60; i <= 60; i++) {
   const d = i / 20; // log TTL − log 次までの間隔
   values.push({ d, curve: "段差（本当のヒット）", v: d >= 0 ? 1 : 0 });
-  for (const tau of [0.1, 0.25, 1]) values.push({ d, curve: `温度 ${tau}`, v: +(1 / (1 + Math.exp(-d / tau))).toFixed(4) });
+  for (const tau of [0.02, 0.25, 2]) values.push({ d, curve: `温度 ${tau}`, v: +(1 / (1 + Math.exp(-d / tau))).toFixed(4) });
 }
-const curves = ["段差（本当のヒット）", "温度 0.1", "温度 0.25", "温度 1"];
+const curves = ["段差（本当のヒット）", "温度 0.02", "温度 0.25", "温度 2"];
 const spec = {
   $schema: "https://vega.github.io/schema/vega-lite/v6.json",
   config: { font: 'system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif', axis: { labelFontSize: 13, titleFontSize: 14 }, legend: { labelFontSize: 13, titleFontSize: 13, orient: "bottom", columns: 1 }, title: { fontSize: 15 } },
