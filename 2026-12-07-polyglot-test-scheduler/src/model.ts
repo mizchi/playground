@@ -1,0 +1,106 @@
+// Core data model. Everything the planner sees is plain data, so the scheduler
+// is independent of any particular language or runner.
+
+export type AdapterName = 'vitest' | 'playwright' | 'e2e' | 'pytest' | 'go';
+
+/** A long-lived dependency that is expensive to start: a browser, a dev server, a simulator. */
+export interface ServiceSpec {
+  name: string;
+  kind: 'browser' | 'static' | 'command';
+  /** browser: Chromium binary. Falls back to $PTS_CHROMIUM. */
+  executablePath?: string;
+  /** static: directory to serve. */
+  dir?: string;
+  /** command: argv, cwd, and a regex whose named groups become template variables. */
+  command?: string[];
+  cwd?: string;
+  ready?: string;
+  /** Env exported to suites that use the service. `{GROUP}` expands from the ready regex. */
+  exports?: Record<string, string>;
+}
+
+/** A shared resource with limited capacity: an API rate limit, a device farm, a DB. */
+export interface ResourceSpec {
+  name: string;
+  capacity: number;
+}
+
+export interface SuiteSpec {
+  name: string;
+  adapter: AdapterName;
+  /** Directory the runner is invoked in, relative to the config file. */
+  cwd: string;
+  /** Services the suite needs before it can start. */
+  services?: string[];
+  /** Resources the suite holds while it runs. `per-worker` consumes k units, `per-batch` one. */
+  resources?: Record<string, 'per-worker' | 'per-batch'>;
+  /** Upper bound of the runner's own parallelism. 1 means the runner is sequential. */
+  maxWorkers?: number;
+  /** Whether several invocations on disjoint units may run at the same time. Default true. */
+  splittable?: boolean;
+  /** What the runner does when nobody tells it how many workers to use. */
+  defaultWorkers?: number;
+  env?: Record<string, string>;
+}
+
+export interface Config {
+  cores: number;
+  suites: SuiteSpec[];
+  services: ServiceSpec[];
+  resources?: ResourceSpec[];
+}
+
+/** One schedulable unit of work: a test file, or a package in Go. */
+export interface Unit {
+  suite: string;
+  path: string;
+}
+
+export const unitId = (u: Unit) => `${u.suite}:${u.path}`;
+
+/** Duration estimates the planner works from. All in milliseconds. */
+export interface Estimates {
+  unitMs(u: Unit): number;
+  /** Fixed cost of one runner invocation: process start, config, transform, worker spawn. */
+  overheadMs(suite: string): number;
+  serviceStartMs(service: string): number;
+}
+
+/** One runner invocation over a subset of units with k workers. */
+export interface Batch {
+  id: string;
+  suite: string;
+  units: Unit[];
+  workers: number;
+  estMs: number;
+}
+
+export type Strategy = 'sequential' | 'parallel' | 'optimized';
+
+export interface Plan {
+  strategy: Strategy;
+  cores: number;
+  /** Admission cap in workers: the executor never runs batches asking for more than this at once. */
+  admitCores: number;
+  /** Execution order. `optimized` uses list scheduling over this order. */
+  batches: Batch[];
+  /** Simulated schedule from the estimates. */
+  schedule: ScheduledBatch[];
+  estMakespanMs: number;
+  lowerBound: LowerBound;
+}
+
+export interface ScheduledBatch {
+  batch: Batch;
+  startMs: number;
+  endMs: number;
+}
+
+export interface LowerBound {
+  ms: number;
+  /** Which bound binds: total work over cores, or one suite that cannot finish sooner. */
+  binding: 'area' | 'longest-suite';
+  areaMs: number;
+  longestSuiteMs: number;
+  longestSuite: string;
+}
