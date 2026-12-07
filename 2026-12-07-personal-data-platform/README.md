@@ -39,7 +39,8 @@ scripts/
   engine_swap.py      DuckDB と PyIceberg で同じ答えになるかの確認
   mcp_smoke.py        MCP サーバを stdio (または HTTP) でつないでツールを呼ぶ
   migrate.sh          移行: 元ファイルを上げる → 取り込み直す → doc → lint → 答えを比べる
-  drill/              運用の練習 (12 月の 1 か月)。run.py、gen_dummy.py (ダミーデータ)、changes/*.patch (context の変更)
+  drill/              運用の練習 (12 月の 1 か月)。run.py、gen_dummy.py (ダミーデータ)、changes/*.patch (context の変更)、
+                      image_check.py (context を焼き込んだイメージを確かめる)
   compare_backends.py metric と検証済みのクエリを 2 つの backend で実行して比べる
   emulator/           RustFS と Iceberg の REST カタログを手元で起動する (up.sh / down.sh)
   aws/s3tables_setup.py  S3 Tables のテーブルバケットと raw のバケットを作る (未実行)
@@ -47,7 +48,8 @@ Dockerfile          pdp mcp --http のイメージ (Cloudflare Containers 用)
 cloudflare/         Worker (認証、cron、コンテナへの中継)
 examples/
   bundle.md           pdp bundle の出力例
-  drill-log.txt       scripts/drill/run.py の出力
+  drill-log.txt       scripts/drill/run.py --pdp docker の出力
+  image-check.txt     scripts/drill/image_check.py の出力
 ```
 
 `inbox/` (元ファイル)、`warehouse/` (Iceberg のデータとカタログ)、`.emulator/` (エミュレータのバイナリとデータ)、`.drill/` (運用の練習の作業場所) は生成物なので git に入れていない。
@@ -76,7 +78,7 @@ cd 2026-12-07-personal-data-platform
 uv run pdp ingest                                   # inbox/ の新しいファイルを取り込む (検査で止まったら終了コード 1)
 uv run pdp check ~/Downloads/money_2026-12.csv      # 取り込まずに検査だけする
 uv run pdp forget money_2026-12.csv                 # 入れたファイルの行を外す
-uv run pdp ingest --reprocess                       # パイプラインを直したあと、古いパイプラインの分を入れ直す
+uv run pdp ingest --reprocess                       # パイプラインを直したあと、違う版で入った分を入れ直す
 uv run pdp history finance.transactions             # 取り込みの履歴 (スナップショット)
 uv run pdp catalog                                  # テーブルの一覧
 uv run pdp metric spending_jpy --by month --sql     # metric を集計 (生成した SQL も出す)
@@ -199,10 +201,12 @@ warn  datasets.transactions.fields.category: 説明のない値がある: ポイ
 | ヘルスケアアプリの更新で、体重が `66.2kg` になった | 送った場で 422「weight_kg: 全部 NULL になった (これまでは 53%)」。パイプラインを直して送り直し |
 | 家計簿アプリの更新で、日付が `2026-12-01` になった | 送った場で 422「変換できない」。両方の形式を読むように直した |
 | 途中のエクスポートと、名前の違う取り直しを両方送った | 422「主キーの 27 件が money_2026-12.csv と重なる」。`pdp forget` で前のファイルを外した |
-| パイプラインを直した | 取り込みと lint が「11 ファイルが古いパイプラインで入っている」。`--reprocess` で 22 ファイルを入れ直した |
+| パイプラインを直した | 取り込みと lint が「11 ファイルが、いまのパイプラインと違う版で入っている」。`--reprocess` で 22 ファイルを入れ直した |
 | 新しいカテゴリ「医療」 | 送った場と lint で注意。context に説明を足した |
 | カレンダーを足した (件名に人の名前) | 件名を secret にした。エージェントは VIEW でもカタログ直接でも元ファイルでも読めない |
 | 12 月の貯蓄率が 0.666 に跳ねた | 内訳を見ると賞与。context の「収入 = 給与」を直し、貯蓄率と収入にだけ添える caveat を足した |
+
+同じことを、`pdp` を Docker のコンテナ (Cloudflare Containers に載せるイメージ) で動かしてもやった (`--pdp docker`)。出力は同じだった。context を焼き込んだイメージでも確かめた。古い context のまま新しいデータに当てても、新しいテーブルはエージェントに見せず、cron は何も変えず、lint が 4 件知らせた。
 
 詳しくは [OPERATIONS.md](OPERATIONS.md)。エージェントの役は台本で、LLM は動かしていない。
 

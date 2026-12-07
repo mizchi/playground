@@ -10,7 +10,17 @@
 uv run python scripts/drill/run.py
 ```
 
-`scripts/drill/run.py` は各ステップに期待する結果を書いてあり、全部そのとおりになった (想定と違ったこと 0 件)。出力の全体は [examples/drill-log.txt](examples/drill-log.txt)。数字は乱数の種を固定しているので、何度実行しても同じになる。
+`pdp` を Docker のコンテナ (Cloudflare Containers に載せるのと同じイメージ) で動かすなら:
+
+```bash
+docker build -t pdp:dev .
+```
+
+```bash
+uv run python scripts/drill/run.py --pdp docker
+```
+
+`scripts/drill/run.py` は各ステップに期待する結果を書いてあり (29 項目)、手元のプロセスでもコンテナでも全部そのとおりになった (想定と違ったこと 0 件)。2 つの出力は、どこで動かしたかの 1 行を除いて同じだった。出力の全体 (コンテナの回) は [examples/drill-log.txt](examples/drill-log.txt)。数字は乱数の種を固定しているので、何度実行しても同じになる。
 
 ## 何を使ったか
 
@@ -18,7 +28,7 @@ uv run python scripts/drill/run.py
 |---|---|---|
 | スマホ | `httpx` で `PUT /inbox/<name>` | iOS のショートカットや `curl` |
 | 入口 | `wrangler dev` の Worker (`cloudflare/`) | Cloudflare Workers |
-| コンテナ | 手元の `pdp mcp --http --allow-ingest` | Cloudflare Containers (`Dockerfile`) |
+| コンテナ | 手元の `pdp mcp --http --allow-ingest` か、そのイメージ (`docker run`) | Cloudflare Containers (`Dockerfile`) |
 | State | エミュレータ (RustFS + Iceberg の REST カタログ) | S3 Tables か Basin Catalog + R2 |
 | PC での作業 | `pdp forget`、`pdp lint` など (CLI) | 同じ |
 | context の変更 | `scripts/drill/changes/*.patch` を順に当てる | PR (人かエージェントが出す) |
@@ -26,7 +36,7 @@ uv run python scripts/drill/run.py
 
 ダミーデータは `scripts/drill/gen_dummy.py` が作る。1〜11 月は今までの合成データ (`scripts/gen_synthetic.py`) をそのまま使い、12 月分とカレンダーを足した。運用で起きそうな癖を、わざと入れてある (ファイルの冒頭に書いた)。
 
-コンテキストとパイプラインは `.drill/home/` のコピーを使う (`PDP_HOME`)。リポジトリの `context/` は 11 月までのデータに合わせたままにしてある。
+コンテキストとパイプラインは `.drill/home/` のコピーを使う (`PDP_HOME`)。コンテナのときは、これを読み取り専用でマウントする (本番ではイメージに焼き込み、直したらデプロイし直す。焼き込んだ形は下の「コンテナのイメージで確かめる」)。リポジトリの `context/` は 11 月までのデータに合わせたままにしてある。
 
 ## 起きたことと、基盤がしたこと
 
@@ -84,9 +94,9 @@ PC で前のファイルを外して (`pdp forget money_2026-12.csv` で 27 行�
 
 ```
 finance.transactions: money_2026-12_full.csv を追記 (92 行)
-finance.transactions: 11 ファイルが古い finance.transactions.sql で入っている (pdp ingest --reprocess で入れ直す)
+finance.transactions: 11 ファイルが、いまの finance.transactions.sql と違う版で入っている (直したのなら --reprocess で入れ直す)
 health.daily: health_2026-12.csv を追記 (31 行)
-health.daily: 11 ファイルが古い health.daily.sql で入っている (pdp ingest --reprocess で入れ直す)
+health.daily: 11 ファイルが、いまの health.daily.sql と違う版で入っている (直したのなら --reprocess で入れ直す)
 ```
 
 lint も同じことと、12/10 に出ていた「医療」の件を warn で出した。
@@ -144,6 +154,44 @@ $ pdp history finance.transactions (12 月の分)
 
 ほかに、入れ直し (reprocess) が 22 スナップショットある。最後に、もう一度取り込んでも何も変わらなかった (外したファイルも入らない)。
 
+## コンテナのイメージで確かめる (context を焼き込んだ形)
+
+練習のあとのエミュレータ (12 月分とカレンダーが入っている) に、マウントなしのイメージをそのまま当てた。本番と同じく、context とパイプラインはイメージの中のものを使う。
+
+```bash
+uv run python scripts/drill/image_check.py pdp:dev
+```
+
+```bash
+uv run python scripts/drill/image_check.py pdp:drill
+```
+
+`pdp:dev` はリポジトリの context (11 月まで) を焼き込んだもの、つまり「context を直したのにデプロイし忘れた」状態。`pdp:drill` は練習の最後の context を焼き込んだもの、つまり「デプロイした」状態。結果の全体は [examples/image-check.txt](examples/image-check.txt)。
+
+| 確かめたこと | `pdp:dev` (デプロイし忘れ) | `pdp:drill` (デプロイ済み) |
+|---|---|---|
+| 起動 | 1.6 秒 | 1.6 秒 |
+| `get_context` のデータセット | transactions, daily | transactions, daily, events |
+| `calendar.events` の件数 | 読めないテーブル | 514 |
+| `calendar.events` の件名 | 読めないテーブル | 列がない (secret) |
+| `PUT health_2026-12.csv` | 422 (古いパイプラインでは体重が全部 NULL) | 200 (同じ中身がもう入っている) |
+| `PUT calendar_2026.csv` | 422 (パイプラインがない) | 200 (同じ中身がもう入っている) |
+| `POST /ingest` (cron) | 何も変えない | 何も変えない |
+| `pdp lint` (コンテナの中) | warn 4 件 | error 0、warn 0 |
+
+デプロイし忘れたイメージの lint は、次の 4 件を出した。
+
+```
+warn  datasets.transactions.fields.category: 説明のない値がある: 医療
+warn  catalog: テーブル calendar.events が context にない。エージェントには見せない (context/model.yaml に足す)
+warn  pipelines/finance.transactions.sql: 12 ファイルが、いまのパイプラインと違う版で入っている (...)
+warn  pipelines/health.daily.sql: 12 ファイルが、いまのパイプラインと違う版で入っている (...)
+```
+
+**古いイメージが動いていても、State は壊れない。** cron の取り込みは何も入れず、古いパイプラインでは読めないファイルは検査で止まる。
+
+この確認を組み立てているときに、穴に気づいて先に塞いだ。それまでは、context にないテーブルを、エージェントがそのまま読めた。そのままだと、デプロイし忘れたイメージからは、カレンダーの件名が secret と知らされないまま見えてしまう (実際に漏れるところは見ていない。試す前に直した)。いまは、context に書いていないテーブルはエージェントに見せない (説明のないデータは、何が入っているかわからないので出さない)。lint も「context にないテーブル」を warn にする。
+
 ## 回してみて足したもの
 
 最初の設計になかったもので、この練習で足したもの:
@@ -153,12 +201,13 @@ $ pdp history finance.transactions (12 月の分)
 | 取り込む前の検査 (`pdp check`、アップロード時): 主キーの重複と重なり、時刻の列の NULL、列がまるごと NULL になった、NULL が増えた、context にない値 | 形式の変更が、黙って NULL や二重計上になる |
 | アップロードをコンテナで受けて、検査に通ったものだけ raw に置く。Worker は R2 に触らない | 送ったその場で、だめな理由がわかるようにしたかった |
 | `pdp forget <file>`: 入れたファイルの行を外す。外したことも State に残る | ファイル名の違う取り直し |
-| `pdp ingest --reprocess`: 古いパイプラインで入ったファイルを入れ直す。lint も知らせる | パイプラインを直すと、過去の分と食い違う |
+| `pdp ingest --reprocess`: いまのパイプラインと違う版で入ったファイルを入れ直す。lint も知らせる | パイプラインを直すと、過去の分と食い違う |
 | 1 つのファイルが失敗しても、ほかは進める | 1 つの形式変更で、全部の取り込みが止まっていた |
 | `pdp history <table>`: スナップショットの履歴 | 何が起きたかを追いたい |
-| lint: 主キーの重複、古いパイプライン、取り込む前のデータセット | 重複は lint でも見つけられなかった |
+| lint: 主キーの重複、パイプラインの版の違い、取り込む前のデータセット、context にないテーブル | 重複は lint でも見つけられなかった。デプロイし忘れも見つけたい |
 | `sensitivity: secret` (データセットと列): エージェントの VIEW から外す。エージェントの SQL は、読めるテーブルを名前で絞る (DuckDB の構文木で確かめる) | 件名に人の名前が入るデータを足したい。設計では「未実装」だった |
 | caveat の `metrics:` | 賞与の注意を、支出にまで添えたくない |
+| context にないテーブルは、エージェントに見せない | デプロイし忘れたイメージだと、カレンダーの件名が見えてしまう (試す前に気づいた) |
 
 途中で見つかって直したバグ:
 
@@ -172,11 +221,13 @@ $ pdp history finance.transactions (12 月の分)
 - **「同じ明細が 2 回入る」は、ファイル単位の冪等性では防げない。** 主キーで見る必要がある。context の `primary_key` が、ここで初めて効いた
 - **context の誤りは、lint より分析で見つかる。** 「収入 = 給与」は、データと矛盾しない (カテゴリは同じ「収入」)。数字がおかしいと思って内訳を見たときに見つかる。分析した側が caveat を足して戻す流れが要る
 - **secret は VIEW から外すだけでは足りない。** エージェントの SQL がカタログ (`lake.*`) や元ファイルを直接読めると漏れる。読めるテーブルを名前で絞るのが要る
+- **見せるものは、context に書いたものだけにする。** context とデータは別々に変わる (context はデプロイで、データは取り込みで)。ずれたときに、説明のないデータが出てしまわないようにする
 
 ## 確かめていないこと
 
 - エージェントは台本で、LLM は動かしていない。どのツールを呼ぶかは決めてあり、確かめたのは、その経路と返事
-- Cloudflare Containers での実行。コンテナの代わりに手元の `pdp` を動かした (コードは同じ)。新しいコードで Docker イメージを作り直してはいない
+- Cloudflare Containers での実行。同じイメージを手元の Docker (`--network host`) で動かしただけ。Containers のインスタンスに 1.55 GB のイメージが載るか、起動にかかる時間 (手元では 1.6 秒) は確かめていない
+- 古いイメージで `POST /ingest?reprocess=1` を呼んだとき。検査で止まるはずのものは止まるが、通るものは古いパイプラインで入れ直される
 - S3 Tables と Basin Catalog の本物。State はエミュレータ
 - 同時に 2 つ送ったときの競合。コンテナの中では 1 つずつ処理するようにした (ロック) が、コンテナが 2 つになる構成は考えていない
 - 大きいデータ。検査は、いまのテーブルを丸ごと読んで比べている。自分用の規模なら足りる

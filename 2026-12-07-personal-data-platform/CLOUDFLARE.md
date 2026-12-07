@@ -129,12 +129,14 @@ Cloudflare のアカウントは使っていない。手元で確かめたのは
 | Worker の型 | `npx tsc --noEmit` | エラーなし |
 | 認証 | `wrangler dev` に、トークンなしと違うトークンで `/mcp` | どちらも 401 |
 | MCP の中継 | `wrangler dev` → コンテナ (`docker run`) → RustFS + REST カタログ | ツール 3 つが動き、集計がローカルと同じ |
+| 1 か月の運用 | `scripts/drill/run.py --pdp docker` (Worker → コンテナ → エミュレータ) | 29 項目が期待どおり。手元のプロセスで動かしたときと同じ出力 |
+| デプロイし忘れ | 古い context を焼き込んだイメージを、新しいデータに当てる (`scripts/drill/image_check.py`) | 新しいテーブルはエージェントに見せない。cron は何も変えない。lint が 4 件知らせる |
 | 元ファイルの受け取り | `PUT /inbox/...` → コンテナの検査 → raw (RustFS) | 通るものは置かれ、形式が変わったものは 422 で置かれない ([OPERATIONS.md](OPERATIONS.md))。`..%2Fetc%2Fpasswd` は 400 |
 | cron | `wrangler dev --test-scheduled` で scheduled を起動 | コンテナの `/ingest` が 200 |
 | 取り込みから MCP まで | 12 月の 1 か月をダミーデータで回した ([OPERATIONS.md](OPERATIONS.md)) | 想定どおり (0 件の食い違い) |
-| コンテナのイメージ | `docker build` (1.55 GB) と `docker run` | 起動し、`pdp mcp --http` が動いた |
+| コンテナのイメージ | `docker build` (1.55 GB。依存はキャッシュが効き、コードと context だけ変えたときは 15 秒) と `docker run` | 1.6 秒で起動し、`pdp mcp --http` が動いた |
 
-手元ではコンテナの代わりに、`.dev.vars` か `--var` の `PDP_ORIGIN` で、手元の `pdp mcp --http` (か `docker run --network host` のコンテナ) に渡している。`docker run` で試したのは、アップロードの検査を足す前のコード。
+手元ではコンテナの代わりに、`.dev.vars` か `--var` の `PDP_ORIGIN` で、手元の `pdp mcp --http` か、`docker run --network host` のコンテナに渡している。
 
 ## 確かめていないこと
 

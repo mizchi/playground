@@ -104,6 +104,10 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
             except Exception as e:  # noqa: BLE001
                 err(mw, f"実行できない: {e}")
 
+    described = {ds["source"] for ds in ctx.datasets}
+    for name in sorted(set(physical) - described):
+        warn("catalog", f"テーブル {name} が context にない。エージェントには見せない (context/model.yaml に足す)")
+
     for p in ingest.pipelines(ctx):
         if p.table not in physical:
             continue
@@ -112,8 +116,8 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
         if stale:
             warn(
                 f"pipelines/{p.path.name}",
-                f"{len(stale)} ファイルが古いパイプラインで入っている ({', '.join(stale[:3])}{' など' if len(stale) > 3 else ''})。"
-                "pdp ingest --reprocess で入れ直す",
+                f"{len(stale)} ファイルが、いまのパイプラインと違う版で入っている ({', '.join(stale[:3])}{' など' if len(stale) > 3 else ''})。"
+                "パイプラインを直したのなら pdp ingest --reprocess で入れ直す。動いているもの (コンテナ) が古いなら、先にデプロイする",
             )
         if p.dataset is None:
             err(f"pipelines/{p.path.name}", f"context/model.yaml に {p.table} のデータセットがない")

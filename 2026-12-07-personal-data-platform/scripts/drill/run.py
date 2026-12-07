@@ -3,15 +3,20 @@
     ./scripts/emulator/up.sh        # 初回 (RustFS と REST カタログを落とす)
     uv run python scripts/drill/run.py
 
+    docker build -t pdp:dev .       # コンテナで試すとき (Cloudflare Containers と同じイメージ)
+    uv run python scripts/drill/run.py --pdp docker
+
 エミュレータのデータは消して作り直す。使うもの:
 - エミュレータ (RustFS + Iceberg REST カタログ) を State の置き場所に (S3 Tables / Basin Catalog の代わり)
-- `pdp mcp --http --allow-ingest` を手元で (Cloudflare Containers の代わり)
+- `pdp mcp --http --allow-ingest` を手元のプロセスか (既定)、Docker のコンテナで (--pdp docker)。Cloudflare Containers の代わり。
+  コンテナのときは、.drill/home/ (patch を当てていくコンテキスト) を読み取り専用でマウントする
 - `wrangler dev` の Worker を入口に (スマホからのアップロード、cron、MCP の中継)
 - コンテキストとパイプラインは .drill/home/ のコピーを使い、scripts/drill/changes/*.patch を順に当てる (PR の代わり)
 
 各ステップに期待する結果を書いてあり、違えば最後に一覧を出して終了コード 1 で終わる。
 """
 
+import argparse
 import asyncio
 import json
 import os
@@ -33,6 +38,7 @@ HOME = WORK / "home"
 PHONE = WORK / "phone"
 CHANGES = ROOT / "scripts" / "drill" / "changes"
 PDP_PORT, WORKER_PORT = 8765, 8787
+IMAGE, CONTAINER = "pdp:dev", "pdp-drill"
 WORKER = f"http://127.0.0.1:{WORKER_PORT}"
 TOKEN = secrets.token_urlsafe(24)
 ENV = {**os.environ, "PDP_PROFILE": "emulator", "PDP_HOME": str(HOME), "UV_NO_PROGRESS": "1"}
@@ -129,7 +135,27 @@ def wait_http(url: str, seconds: int = 90) -> None:
     raise RuntimeError(f"起動しない: {url}")
 
 
-def setup() -> list[subprocess.Popen]:
+def start_pdp(mode: str, log) -> subprocess.Popen:
+    if mode == "local":
+        cmd = [sys.executable, "-m", "pdp", "mcp", "--http", f"127.0.0.1:{PDP_PORT}", "--allow-ingest"]
+        return subprocess.Popen(cmd, env=ENV, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True, check=False)
+    image = subprocess.run(
+        ["docker", "image", "inspect", IMAGE, "--format", "{{.Id}} {{.Size}}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    print(f"コンテナ {CONTAINER}: イメージ {IMAGE} ({image[0][7:19]}、{int(image[1]) / 1e9:.2f} GB)")
+    cmd = [
+        "docker", "run", "--rm", "--name", CONTAINER, "--network", "host",
+        "-e", "PDP_PROFILE=emulator", "-e", "PDP_HOME=/drill", "-v", f"{HOME}:/drill:ro",
+        IMAGE, ".venv/bin/python", "-m", "pdp", "mcp", "--http", f"127.0.0.1:{PDP_PORT}", "--allow-ingest",
+    ]  # fmt: skip
+    return subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+
+
+def setup(mode: str) -> list[subprocess.Popen]:
     scene("準備: エミュレータを空にして、11 月までのデータを入れる")
     if not (ROOT / "inbox" / "money_2026-11.csv").exists():
         subprocess.run([sys.executable, "scripts/gen_synthetic.py", "inbox"], cwd=ROOT, check=True)
@@ -150,13 +176,7 @@ def setup() -> list[subprocess.Popen]:
     pdp("catalog")
 
     log = (WORK / "pdp-http.log").open("w")
-    server = subprocess.Popen(
-        [sys.executable, "-m", "pdp", "mcp", "--http", f"127.0.0.1:{PDP_PORT}", "--allow-ingest"],
-        env=ENV,
-        cwd=ROOT,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )
+    server = start_pdp(mode, log)
     wait_http(f"http://127.0.0.1:{PDP_PORT}/healthz")
     wlog = (WORK / "wrangler.log").open("w")
     worker = subprocess.Popen(
@@ -170,7 +190,8 @@ def setup() -> list[subprocess.Popen]:
         start_new_session=True,
     )  # fmt: skip
     wait_http(f"{WORKER}/healthz")
-    say("Worker (wrangler dev) → 手元の pdp mcp --http → エミュレータ、とつないだ。")
+    where = "Docker のコンテナの pdp mcp --http" if mode == "docker" else "手元の pdp mcp --http"
+    say(f"Worker (wrangler dev) → {where} → エミュレータ、とつないだ。")
     return [server, worker]
 
 
@@ -321,9 +342,12 @@ def drill() -> None:
 
 
 def main() -> int:
+    a = argparse.ArgumentParser()
+    a.add_argument("--pdp", choices=["local", "docker"], default="local", help="pdp mcp --http をどこで動かすか")
+    mode = a.parse_args().pdp
     procs = []
     try:
-        procs = setup()
+        procs = setup(mode)
         drill()
     finally:
         for p in procs:
@@ -331,6 +355,8 @@ def main() -> int:
                 os.killpg(p.pid, 15) if p.args[0] == "npx" else p.terminate()
             except ProcessLookupError:
                 pass
+        if mode == "docker":
+            subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True, check=False)
         subprocess.run(["scripts/emulator/down.sh"], cwd=ROOT, capture_output=True, check=False)
     print(f"\n想定と違ったこと: {len(surprises)} 件")
     for s in surprises:

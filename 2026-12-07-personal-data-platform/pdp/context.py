@@ -114,26 +114,35 @@ def install_views(con, ctx: Context) -> None:
             con.execute(f"CREATE OR REPLACE VIEW model.{ds['name']} AS {view_sql(ctx, ds)}")
 
 
-def hidden(ctx: Context) -> dict[str, list[str] | None]:
-    """エージェントに見せないもの: {テーブル名: 見せない列}。データセットごと secret なら None。"""
+def _secret_columns(ds: dict) -> list[str]:
+    return [f["name"] for f in ds["fields"] if f.get("sensitivity") == "secret"]
+
+
+def hidden(ctx: Context, cat) -> dict[str, list[str] | None]:
+    """エージェントに見せないもの: {テーブル名: 見せない列}。None ならテーブルごと見せない。
+
+    context にないテーブルも見せない (説明のないデータは、何が入っているかわからないので出さない)。
+    """
+    sources = {ds["source"]: ds for ds in ctx.datasets}
     out = {}
-    for ds in ctx.datasets:
-        if ds.get("sensitivity") == "secret":
-            out[ds["source"]] = None
-        elif cols := [f["name"] for f in ds["fields"] if f.get("sensitivity") == "secret"]:
-            out[ds["source"]] = cols
+    for name in table_names(cat):
+        ds = sources.get(name)
+        if ds is None or ds.get("sensitivity") == "secret":
+            out[name] = None
+        elif cols := _secret_columns(ds):
+            out[name] = cols
     return out
 
 
 def for_agent(ctx: Context) -> Context:
     """エージェント用のコンテキスト。secret のデータセットを除き、secret の列は「見せない」とだけ書く。"""
-    hide = hidden(ctx)
     model = copy.deepcopy(ctx.model)
-    model["datasets"] = [ds for ds in model["datasets"] if hide.get(ds["source"], []) is not None]
+    model["datasets"] = [ds for ds in model["datasets"] if ds.get("sensitivity") != "secret"]
     names = {ds["name"] for ds in model["datasets"]}
     for ds in model["datasets"]:
+        secret = _secret_columns(ds)
         for f in ds["fields"]:
-            if f["name"] in (hide.get(ds["source"]) or []) and "(secret:" not in f["description"]:
+            if f["name"] in secret and "(secret:" not in f["description"]:
                 f["description"] = f"{f['description'].strip()} (secret: エージェントには見せない。SQL でも読めない)"
                 f.pop("values", None)
     model["relationships"] = [r for r in model.get("relationships", []) if r["from"] in names and r["to"] in names]
@@ -146,9 +155,8 @@ def for_agent(ctx: Context) -> Context:
 
 
 def agent_relations(ctx: Context, cat) -> set[str]:
-    """エージェントの SQL が読んでよい名前: model.<dataset> と、secret でないテーブルの VIEW。"""
-    hide = hidden(ctx)
-    tables = {n for n in table_names(cat) if not (n in hide and hide[n] is None)}
+    """エージェントの SQL が読んでよい名前: context にあって secret でないデータセットの、model.<dataset> とテーブルの VIEW。"""
+    tables = {ds["source"] for ds in ctx.datasets if ds.get("sensitivity") != "secret"} & set(table_names(cat))
     return tables | {f"model.{ds['name']}" for ds in ctx.datasets if ds["source"] in tables}
 
 
@@ -162,7 +170,7 @@ def open_session(sandbox: bool = False, agent: bool = False):
     b = backend()
     cat = catalog(b)
     if agent:
-        hide = hidden(ctx)
+        hide = hidden(ctx, cat)
         ctx = for_agent(ctx)
         con = engine(cat, b, hide=hide)
     else:

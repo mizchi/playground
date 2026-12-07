@@ -309,7 +309,7 @@ def ingest(log=print, reprocess: bool = False) -> Result:
         if stale:
             result.stale[p.table] = stale
             log(
-                f"{p.table}: {len(stale)} ファイルが古い {p.path.name} で入っている (pdp ingest --reprocess で入れ直す)"
+                f"{p.table}: {len(stale)} ファイルが、いまの {p.path.name} と違う版で入っている (直したのなら --reprocess で入れ直す)"
             )
     return result
 
