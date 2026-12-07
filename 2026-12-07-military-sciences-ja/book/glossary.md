@@ -217,7 +217,6 @@
 
 | 用語 | 原語 | 出てくる章 |
 |---|---|---|
-| 力 | power | — |
 | 相互構成 | mutual constitution | [26](ch26.md) |
 | 偶有性 | contingency | [27](ch27.md) |
 | 系譜学 | genealogy | [27](ch27.md) |

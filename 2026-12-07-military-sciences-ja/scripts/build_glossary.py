@@ -74,6 +74,8 @@ def bold_terms(texts):
             ja = (m.group(1) or m.group(3)).strip()
             en = (m.group(2) or m.group(4)).strip()
             key = ja
+            if len(strip_paren(ja)) < 2:  # 「力」のような1字の語は本文のどこにでも当たるので載せない
+                continue
             if key not in seen:
                 seen[key] = (ja, en, n)
     return list(seen.values())
