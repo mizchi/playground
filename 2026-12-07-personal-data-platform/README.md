@@ -2,7 +2,7 @@
 
 自分用のデータ分析基盤の設計と、ローカルで動く最小の試作。
 
-「足回りは DuckDB、S3、Iceberg でよい。主戦場はその上のコンテキスト層」「データ基盤の競争は Engine から State へ移る」という議論を、自分用の基盤に当てはめるとどうなるかを考えた。設計の理由と、これから決めることは [DESIGN.md](DESIGN.md) に書いた。
+「足回りは DuckDB、S3、Iceberg でよい。主戦場はその上のコンテキスト層」「データ基盤の競争は Engine から State へ移る」という議論を、自分用の基盤に当てはめるとどうなるかを考えた。設計の理由と、これから決めることは [DESIGN.md](DESIGN.md) に書いた。S3 Tables に移す手順は [MIGRATION.md](MIGRATION.md)、Cloudflare (R2 と Basin Catalog) で組むパターンは [CLOUDFLARE.md](CLOUDFLARE.md)。
 
 ## まとめ
 
@@ -10,6 +10,7 @@
 - **コンテキスト層は、書いたことが集計に効く形にする。** caveat の除外は VIEW になり、metric は SQL になり、注意は結果に添えて返る。同じものが LLM 向けの Markdown (`pdp bundle`) と MCP のツールになる
 - **lint で、コンテキストが古くなったのを実データから見つける。** 新しいカテゴリが出てきた、列が消えた、caveat が何にも当たらなくなった、を検出する
 - 合成データで試すと、コンテキストなしの素朴な SQL は 2026-06 の支出を **2.4 倍** に数えた (624,630 円。正しくは 259,700 円)。睡眠の日付の意味を 1 日取り違えると、「睡眠が短い日は外食が倍になる」という傾向が見えなくなった
+- **移すときは、テーブルではなく元ファイルを移して取り込み直す。** 手元のエミュレータ (S3 互換の RustFS + Iceberg の REST カタログ) に移し、metric と検証済みのクエリ 20 件がローカルとすべて一致した。S3 Tables と Cloudflare の本物では試していない
 
 ## 構成
 
@@ -21,22 +22,31 @@ context/            コンテキスト層 (正。git で管理する)
   queries/*.sql       検証済みのクエリ (問いと SQL)
 pipelines/*.sql     元ファイル → テーブルの変換 (<namespace>.<table>.sql)
 pdp/                CLI と MCP サーバ
-  lake.py             カタログ (PyIceberg の SQLite) と DuckDB。S3 に移すときはここだけ替える
+  lake.py             backend (local / rest / s3tables / basin) ごとのカタログ、DuckDB、sandbox、raw の場所。移すときはここだけ替わる
   ingest.py           取り込み (1 ファイル = 1 スナップショット、冪等、置き換え可)
   context.py          context の読み込み、model.* の VIEW、metric のコンパイル、doc の書き写し
   lint.py             context と実データの食い違いの検査
   bundle.py           LLM に渡す Markdown
-  mcp_server.py       get_context / query_metric / run_sql (読み取り専用)
+  mcp_server.py       get_context / query_metric / run_sql (読み取り専用)。stdio と HTTP
+profiles/           backend の設定 (PDP_PROFILE=<name> で読む。秘密は入れない)
+  emulator.env        手元のエミュレータ
+  s3tables.env.example, basin.env.example
 scripts/
   gen_synthetic.py    合成データ (家計簿アプリとヘルスケアアプリの月次 CSV)
   demo.sh             通しのデモ
   drift_demo.sh       コンテキストが古くなるのを lint が見つけるデモ
   engine_swap.py      DuckDB と PyIceberg で同じ答えになるかの確認
-  mcp_smoke.py        MCP サーバを stdio で起動してツールを呼ぶ
+  mcp_smoke.py        MCP サーバを stdio (または HTTP) でつないでツールを呼ぶ
+  migrate.sh          移行: 元ファイルを上げる → 取り込み直す → doc → lint → 答えを比べる
+  compare_backends.py metric と検証済みのクエリを 2 つの backend で実行して比べる
+  emulator/           RustFS と Iceberg の REST カタログを手元で起動する (up.sh / down.sh)
+  aws/s3tables_setup.py  S3 Tables のテーブルバケットと raw のバケットを作る (未実行)
+Dockerfile          pdp mcp --http のイメージ (Cloudflare Containers 用)
+cloudflare/         Worker (認証、元ファイルの受け取り、cron、MCP の中継)
 examples/bundle.md  pdp bundle の出力例
 ```
 
-`inbox/` (元ファイル) と `warehouse/` (Iceberg のデータとカタログ) は生成物なので git に入れていない。
+`inbox/` (元ファイル)、`warehouse/` (Iceberg のデータとカタログ)、`.emulator/` (エミュレータのバイナリとデータ) は生成物なので git に入れていない。
 
 ## 動かし方
 
@@ -74,6 +84,30 @@ Claude Code から MCP サーバとして使う:
 ```bash
 claude mcp add pdp -- uv run --directory "$PWD" pdp mcp
 ```
+
+### backend を替える (エミュレータに移す)
+
+Java (17 以上。試したのは 21) と Maven も要る。RustFS のバイナリと Iceberg の jar を `.emulator/` に落として起動する (Docker は使わない)。
+
+```bash
+./scripts/emulator/up.sh
+```
+
+```bash
+./scripts/migrate.sh emulator
+```
+
+以降は `PDP_PROFILE=emulator` を付けると、どのコマンドもエミュレータを読む。
+
+```bash
+PDP_PROFILE=emulator uv run pdp metric spending_jpy --by month
+```
+
+```bash
+./scripts/emulator/down.sh
+```
+
+データは `.emulator/` に残る。消すときは `rm -rf .emulator/rustfs-data .emulator/rest-catalog/catalog.db`。S3 Tables と Cloudflare に移すときは、同じ `migrate.sh` に `s3tables` か `basin` を渡す ([MIGRATION.md](MIGRATION.md)、[CLOUDFLARE.md](CLOUDFLARE.md))。
 
 ## 結果
 
@@ -136,9 +170,25 @@ warn  datasets.transactions.fields.category: 説明のない値がある: ポイ
 
 `scripts/mcp_smoke.py` で、MCP サーバを stdio で起動し、エージェントと同じ経路でツールを呼んだ。`query_metric` は SQL、結果、添えるべき caveats、除外した caveats を返す。`run_sql` は COPY と、warehouse の外のファイルを読む SQL を拒否した。
 
+### 移行 (ローカル → エミュレータ)
+
+`./scripts/migrate.sh emulator` で、元ファイル 22 個を RustFS の raw (`s3://raw/inbox/`) に上げ、REST カタログのテーブルに取り込み直した。2 回目は何も上がらず、何も入らなかった。
+
+| 確かめたこと | 結果 |
+|---|---|
+| テーブルの行数 2 件、metric 8 個 × (全期間、月別)、検証済みのクエリ 2 個、計 20 件 | ローカルとすべて一致 |
+| 集計 20 件にかかった時間 | ローカル 0.10 秒、エミュレータ 0.34 秒 |
+| lint | エラーも警告もなし |
+| `engine_swap.py` (DuckDB と PyIceberg) | エミュレータ上でも一致 |
+| MCP (stdio と HTTP) | 同じ答え。raw のバケットと手元のファイルを読む SQL は拒否 |
+
+### Cloudflare の Worker (手元)
+
+`wrangler dev` の Worker → 手元で動かしたコンテナ (`docker run`) → エミュレータ、とつないだ。トークンなしと違うトークンは 401。`PUT /inbox/money_2026-12.csv` で元ファイルを R2 (手元の miniflare) に置けた。cron がコンテナの `/ingest` を呼び、MCP の `query_metric` で 12 月の支出 (2,480 円) が返った。詳しくは [CLOUDFLARE.md](CLOUDFLARE.md)。
+
 ## 注意
 
-- ローカルでしか動かしていない。S3 Tables に移す手順は DESIGN.md に書いたが、試していない
+- S3 Tables と Cloudflare (Basin Catalog、Containers) の本物では動かしていない。AWS の認証情報と Cloudflare のアカウントを使わなかったので、共通部分 (Iceberg の REST カタログ + S3 互換ストレージ) を RustFS と REST カタログのテスト用サーバで試しただけ。認証 (SigV4、API トークン)、カタログからの鍵の発行、マネージドな手入れは確かめていない
 - データは合成。実データの癖はもっと多いはずで、caveats がどこまで増えるかはわからない
 - `context/model.yaml` の形は Apache Ossie (旧 Open Semantic Interchange) に寄せただけで、準拠はしていない
-- 使ったもの: DuckDB 2.0.1 (iceberg 拡張)、PyIceberg 0.12.0、MCP Python SDK 2.3.0
+- 使ったもの: DuckDB 2.0.1 (iceberg、httpfs 拡張)、PyIceberg 0.12.0、MCP Python SDK 2.3.0、RustFS 1.0.7、Iceberg 1.12.0 (`RESTCatalogServer`)、wrangler 4.171.0、`@cloudflare/containers` 0.3.7

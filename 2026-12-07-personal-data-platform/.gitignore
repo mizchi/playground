@@ -3,3 +3,7 @@ __pycache__/
 # 生成物。scripts/demo.sh で作り直せる
 inbox/
 warehouse/
+.emulator/
+# 自分の環境の設定 (example からコピーしたもの)
+profiles/s3tables.env
+profiles/basin.env

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from .lake import ROOT, catalog, engine, lock_down
+from .lake import ROOT, backend, catalog, engine, lock_down
 
 CONTEXT = ROOT / "context"
 GRAINS = ("day", "week", "month", "quarter", "year")
@@ -113,11 +113,12 @@ def install_views(con, ctx: Context) -> None:
 def open_session(sandbox: bool = False):
     """(context, DuckDB 接続, カタログ) を返す。接続には生テーブルと model.* の VIEW がある。"""
     ctx = load()
-    cat = catalog()
-    con = engine(cat)
+    b = backend()
+    cat = catalog(b)
+    con = engine(cat, b)
     install_views(con, ctx)
     if sandbox:
-        lock_down(con)
+        lock_down(con, cat, b)
     return ctx, con, cat
 
 

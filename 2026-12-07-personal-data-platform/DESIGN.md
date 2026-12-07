@@ -62,9 +62,9 @@ git を正にする理由:
 |---|---|---|
 | ストレージ | ローカルのファイル | S3 (または R2) |
 | テーブル形式 | Iceberg (PyIceberg で書く) | 同じ |
-| カタログ | PyIceberg の SQLite カタログ | S3 Tables (REST カタログ) |
+| カタログ | PyIceberg の SQLite カタログ | S3 Tables か Basin Catalog (どちらも Iceberg の REST カタログ) |
 | エンジン | DuckDB 2.0 の iceberg 拡張 | DuckDB の `ATTACH ... (TYPE iceberg)`、大きいときは Athena (DuckDB) |
-| 取り込み | `pdp ingest` (DuckDB で CSV を整え、PyIceberg で追記) | 同じものを手元か GitHub Actions の cron で |
+| 取り込み | `pdp ingest` (DuckDB で CSV を整え、PyIceberg で追記) | 同じもの。元ファイルはバケットの raw に置き、手元か cron (GitHub Actions、Cloudflare の Worker) で回す |
 | コンテキスト | `context/` と `pdp` (lint、metric、bundle、MCP) | 同じ |
 
 ## コンテキスト層 (主戦場)
@@ -133,10 +133,10 @@ Iceberg にするのは、性能のためではなく、スナップショット
 ### カタログ
 
 - **Amazon S3 Tables**: マネージドな Iceberg と REST カタログ。compaction も任せられる。手元の DuckDB からは REST カタログで、Athena からは Glue Data Catalog と統合して読む
-- **Cloudflare R2 Data Catalog**: R2 は転送料がかからない。ただ、個人の規模なら S3 も無料枠 (月 100 GB の転送) に収まることが多いので、決め手にはなりにくい
-- **自前の REST カタログ** (Lakekeeper、Apache Polaris): 自由度は高いが運用がいる
+- **Cloudflare Basin Catalog** (2026-10 に R2 Data Catalog から改名): データは R2 に置く。R2 は転送料がかからず、Worker と Containers で入口まで Cloudflare の中に作れる ([CLOUDFLARE.md](CLOUDFLARE.md))。ただ、個人の規模なら S3 も無料枠 (月 100 GB の転送) に収まることが多いので、転送料は決め手にはなりにくい
+- **自前の REST カタログ** (Lakekeeper、Apache Polaris): 自由度は高いが運用がいる。手元で試すだけなら、Iceberg の REST カタログのテスト用サーバと RustFS で足りた ([MIGRATION.md](MIGRATION.md))
 
-迷ったら S3 Tables にする。Athena (DuckDB) を使う道が一番素直で、運用するものがない。
+どれも Iceberg の REST カタログなので、`pdp` から見た差は認証 (SigV4 かトークンか) と、元ファイルを置く場所だけ。迷ったら S3 Tables にする。Athena (DuckDB) を使う道が一番素直で、運用するものがない。入口 (MCP) まで含めてサーバを持たずに済ませたいなら Cloudflare にする。
 
 ### エンジン
 
@@ -157,34 +157,14 @@ dlt のような取り込みツールも候補になる。ただ、自分用な�
 - データセットに `sensitivity` (personal / private / secret) を付けた。secret はエージェントに見せない (未実装)
 - バケットは暗号化する。手元のキャッシュは暗号化されたディスクに置く
 
-## S3 に移すとき (未検証)
+## クラウドに移すとき
 
-この PoC はローカルでしか動かしていない。移すときの差し替えは 2 か所の予定。
+手順と試した結果は [MIGRATION.md](MIGRATION.md) (S3 Tables) と [CLOUDFLARE.md](CLOUDFLARE.md) (Basin Catalog + R2) に書いた。要点:
 
-`lake.catalog()` を REST カタログにする (PyIceberg から S3 Tables へ):
-
-```python
-from pyiceberg.catalog import load_catalog
-
-cat = load_catalog(
-    "s3tables",
-    type="rest",
-    uri="https://s3tables.<region>.amazonaws.com/iceberg",
-    warehouse="arn:aws:s3tables:<region>:<account>:bucket/<bucket>",
-    **{"rest.sigv4-enabled": "true", "rest.signing-name": "s3tables", "rest.signing-region": "<region>"},
-)
-```
-
-`lake.engine()` の VIEW を ATTACH にする (DuckDB から S3 Tables へ):
-
-```sql
-INSTALL aws; INSTALL httpfs; INSTALL iceberg;
-CREATE SECRET (TYPE s3, PROVIDER credential_chain);
-ATTACH 'arn:aws:s3tables:<region>:<account>:bucket/<bucket>' AS lake (TYPE iceberg, ENDPOINT_TYPE s3_tables);
--- 以降は lake.finance.transactions
-```
-
-DuckDB は REST カタログ経由で Iceberg に書き込める (1.4 から)。取り込みを DuckDB だけで書くこともできる。
+- **テーブルは移さず、元ファイルを移して取り込み直す。** 元ファイル、パイプライン、context があれば State は作り直せる。だから元ファイルもバケットの raw に置く
+- **差し替えるのは `pdp/lake.py` の backend だけ。** `PDP_PROFILE=<name>` で `profiles/<name>.env` を読み、カタログ (PyIceberg)、DuckDB の ATTACH、sandbox で読んでよい場所、raw の置き場所を決める。ほかのコードはテーブル名しか知らない
+- **答えが同じかを確かめてから切り替える。** `scripts/compare_backends.py` が、すべての metric と検証済みのクエリを移行元と移行先で実行して比べる
+- 手元のエミュレータ (RustFS + Iceberg の REST カタログ) では 20 件すべて一致した。S3 Tables と Basin Catalog の本物では試していない (認証とアカウントがなかった)
 
 ## 段階
 

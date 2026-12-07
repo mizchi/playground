@@ -98,3 +98,39 @@ def run_sql(sql: str, max_rows: int = 200) -> dict[str, Any]:
     """SELECT を 1 文だけ実行する。テーブルは model.<dataset> を使う (caveats の除外が当たっている)。"""
     _, con, _ = context.open_session(sandbox=True)
     return _rows(lake.run_select(con, sql), max_rows)
+
+
+def serve_http(host: str, port: int, allow_ingest: bool = False) -> None:
+    """MCP を streamable HTTP で出す。Cloudflare Containers など、Worker の後ろで動かすとき用。
+
+    認証はしない。前に立つもの (Worker + Cloudflare Access など) が受け持つ前提で、直接インターネットに出さない。
+    allow_ingest なら POST /ingest で取り込みを走らせる (Worker の cron から呼ぶ)。MCP のツールにはしない。
+    """
+    import anyio
+    from mcp.server.transport_security import TransportSecuritySettings
+    from starlette.responses import JSONResponse
+
+    from . import ingest
+
+    async def healthz(_request):
+        return JSONResponse({"ok": True, "backend": lake.backend().name})
+
+    server.custom_route("/healthz", methods=["GET"])(healthz)
+
+    if allow_ingest:
+
+        async def run_ingest(_request):
+            log: list[str] = []
+            n = await anyio.to_thread.run_sync(lambda: ingest.ingest(log=log.append))
+            return JSONResponse({"ingested_files": n, "log": log})
+
+        server.custom_route("/ingest", methods=["POST"])(run_ingest)
+
+    server.run(
+        "streamable-http",
+        host=host,
+        port=port,
+        stateless_http=True,  # コンテナは止まったり入れ替わったりするので、セッションを持たない
+        json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )

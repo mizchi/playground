@@ -1,0 +1,10 @@
+.venv
+.emulator
+inbox
+warehouse
+examples
+cloudflare
+scripts
+**/__pycache__
+profiles/*.env
+!profiles/emulator.env

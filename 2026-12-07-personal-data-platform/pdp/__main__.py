@@ -1,6 +1,7 @@
 """pdp: 自分用データ基盤の CLI。`uv run python -m pdp <command>`。"""
 
 import argparse
+import json
 import sys
 
 from . import bundle, context, ingest, lake, lint
@@ -16,7 +17,9 @@ def _print_caveats(c: context.Compiled) -> None:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="pdp")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("ingest", help="inbox/ の新しいファイルを Iceberg に取り込む")
+    sub.add_parser("backend", help="いまの backend の設定 (秘密は伏せる)")
+    sub.add_parser("push-raw", help="ローカルの inbox/ を backend の raw_root (s3:// / r2://) に上げる")
+    sub.add_parser("ingest", help="raw_root の inbox/ の新しいファイルを Iceberg に取り込む")
     sub.add_parser("catalog", help="テーブルの一覧 (行数、スナップショット、最終取り込み)")
     pm = sub.add_parser("metric", help="metric を集計する")
     pm.add_argument("name")
@@ -31,17 +34,30 @@ def main(argv=None) -> int:
     sub.add_parser("sync-docs", help="context の説明を Iceberg の列の doc に書き写す")
     pb = sub.add_parser("bundle", help="LLM に渡すコンテキストを Markdown で出す")
     pb.add_argument("-o", "--output")
-    sub.add_parser("mcp", help="MCP サーバ (stdio) を起動する")
+    pmcp = sub.add_parser("mcp", help="MCP サーバを起動する (既定は stdio)")
+    pmcp.add_argument("--http", metavar="HOST:PORT", help="streamable HTTP で出す (例: 0.0.0.0:8080)")
+    pmcp.add_argument("--allow-ingest", action="store_true", help="--http のとき POST /ingest を有効にする")
     a = p.parse_args(argv)
 
+    if a.cmd == "backend":
+        print(json.dumps(lake.backend().describe(), ensure_ascii=False, indent=2))
+        return 0
+    if a.cmd == "push-raw":
+        n = lake.push_raw()
+        print(f"{n} ファイルを上げた" if n else "上げるものはない")
+        return 0
     if a.cmd == "ingest":
         n = ingest.ingest()
         print(f"{n} ファイルを取り込んだ" if n else "新しいファイルはない")
         return 0
     if a.cmd == "mcp":
-        from .mcp_server import server
+        from . import mcp_server
 
-        server.run("stdio")
+        if a.http:
+            host, port = a.http.rsplit(":", 1)
+            mcp_server.serve_http(host, int(port), allow_ingest=a.allow_ingest)
+        else:
+            mcp_server.server.run("stdio")
         return 0
 
     ctx, con, cat = context.open_session(sandbox=a.cmd == "sql")

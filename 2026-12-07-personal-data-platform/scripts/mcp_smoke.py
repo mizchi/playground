@@ -1,12 +1,20 @@
-"""MCP サーバを stdio で起動し、エージェントと同じ経路でツールを呼んでみる。"""
+"""エージェントと同じ経路で MCP のツールを呼んでみる。
+
+uv run python scripts/mcp_smoke.py                          # MCP サーバを stdio で起動して呼ぶ
+uv run python scripts/mcp_smoke.py http://127.0.0.1:8787/mcp # HTTP の MCP サーバ (Worker の後ろなど) を呼ぶ
+                                                            # MCP_TOKEN があれば Authorization: Bearer で送る
+"""
 
 import asyncio
 import json
+import os
 import pathlib
 import sys
 
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -16,8 +24,13 @@ def text(result) -> str:
 
 
 async def main():
-    params = StdioServerParameters(command=sys.executable, args=["-m", "pdp", "mcp"], cwd=str(ROOT))
-    async with Client(params) as client:
+    if len(sys.argv) > 1:
+        token = os.environ.get("MCP_TOKEN")
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        target = streamable_http_client(sys.argv[1], http_client=create_mcp_http_client(headers=headers))
+    else:
+        target = StdioServerParameters(command=sys.executable, args=["-m", "pdp", "mcp"], cwd=str(ROOT))
+    async with Client(target) as client:
         tools = await client.list_tools()
         print("tools:", ", ".join(t.name for t in tools.tools))
 
