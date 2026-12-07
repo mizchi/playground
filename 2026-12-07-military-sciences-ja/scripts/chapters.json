@@ -1,0 +1,861 @@
+{
+ "parts": [
+  {
+   "num": 1,
+   "roman": "I",
+   "title_ja": "序論",
+   "title_en": "Introduction",
+   "chapters": [
+    1
+   ]
+  },
+  {
+   "num": 2,
+   "roman": "II",
+   "title_ja": "軍事科学の哲学",
+   "title_en": "Philosophy of Military Sciences",
+   "chapters": [
+    2
+   ]
+  },
+  {
+   "num": 3,
+   "roman": "III",
+   "title_ja": "軍事作戦",
+   "title_en": "Military Operations",
+   "chapters": [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ]
+  },
+  {
+   "num": 4,
+   "roman": "IV",
+   "title_ja": "軍事史",
+   "title_en": "Military History",
+   "chapters": [
+    11,
+    12,
+    13,
+    14
+   ]
+  },
+  {
+   "num": 5,
+   "roman": "V",
+   "title_ja": "軍と社会",
+   "title_en": "Military and Society",
+   "chapters": [
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22
+   ]
+  },
+  {
+   "num": 6,
+   "roman": "VI",
+   "title_ja": "国際関係と軍",
+   "title_en": "International Relations and the Military",
+   "chapters": [
+    23,
+    24,
+    25,
+    26,
+    27
+   ]
+  },
+  {
+   "num": 7,
+   "roman": "VII",
+   "title_ja": "軍事行動科学",
+   "title_en": "Military Behavioral Sciences",
+   "chapters": [
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36
+   ]
+  },
+  {
+   "num": 8,
+   "roman": "VIII",
+   "title_ja": "軍事リーダーシップ",
+   "title_en": "Military Leadership",
+   "chapters": [
+    37,
+    38,
+    39,
+    40
+   ]
+  },
+  {
+   "num": 9,
+   "roman": "IX",
+   "title_ja": "軍の管理・経済・兵站",
+   "title_en": "Military Management, Economics, and Logistics",
+   "chapters": [
+    41,
+    42,
+    43,
+    44,
+    45,
+    46
+   ]
+  },
+  {
+   "num": 10,
+   "roman": "X",
+   "title_ja": "ミリタリーデザイン",
+   "title_en": "Military Design",
+   "chapters": [
+    47,
+    48,
+    49,
+    50
+   ]
+  }
+ ],
+ "chapters": [
+  {
+   "num": 1,
+   "part": 1,
+   "title_en": "Military Sciences: The Field",
+   "title_ja": "軍事科学という分野",
+   "authors": "Anders McD Sookermany",
+   "affiliations_en": [
+    "Command and Staff College, Norwegian Defence University College, Oslo, Norway"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_120",
+   "source_file": "html/470784_1_En_120_Chapter.xhtml",
+   "body_words": 8232
+  },
+  {
+   "num": 2,
+   "part": 2,
+   "title_en": "Philosophy of Military Sciences",
+   "title_ja": "軍事科学の哲学",
+   "authors": "Anders McD Sookermany",
+   "affiliations_en": [
+    "Command and Staff College, Norwegian Defence University College, Oslo, Norway"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_1",
+   "source_file": "html/470784_1_En_1_Chapter.xhtml",
+   "body_words": 8370
+  },
+  {
+   "num": 3,
+   "part": 3,
+   "title_en": "Military Operations",
+   "title_ja": "軍事作戦",
+   "authors": "Harald Høiback",
+   "affiliations_en": [
+    "Norwegian Armed Forces Museums, Oslo, Norway"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_15",
+   "source_file": "html/470784_1_En_15_Chapter.xhtml",
+   "body_words": 8147
+  },
+  {
+   "num": 4,
+   "part": 3,
+   "title_en": "Concept of Sea Power",
+   "title_ja": "シーパワーの概念",
+   "authors": "Torsten Albrecht, Konstantinos Tsetsos, Philipp Grunwald",
+   "affiliations_en": [
+    "Bundeswehr University, Hamburg, Germany",
+    "Political Science Institute, Bundeswehr University Munich, Neubiberg, Germany",
+    "Bundeswehr University Munich, Neubiberg, Germany"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_17",
+   "source_file": "html/470784_1_En_17_Chapter.xhtml",
+   "body_words": 7648
+  },
+  {
+   "num": 5,
+   "part": 3,
+   "title_en": "Postmodern Air Power and the Western Way of War",
+   "title_ja": "ポストモダンの航空戦力と西洋流の戦争方法",
+   "authors": "Frans Osinga",
+   "affiliations_en": [
+    "Netherlands Defence Academy, Breda and Leiden University, Leiden, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_18",
+   "source_file": "html/470784_1_En_18_Chapter.xhtml",
+   "body_words": 7797
+  },
+  {
+   "num": 6,
+   "part": 3,
+   "title_en": "Military Operations in Cyberspace",
+   "title_ja": "サイバー空間における軍事作戦",
+   "authors": "Aaron Brantly, Max Smeets",
+   "affiliations_en": [
+    "Department of Political Science, Virginia Tech, Blacksburg, VA, USA",
+    "Center for Security Studies, ETH Zurich, Zurich, Switzerland"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_19",
+   "source_file": "html/470784_1_En_19_Chapter.xhtml",
+   "body_words": 5861
+  },
+  {
+   "num": 7,
+   "part": 3,
+   "title_en": "Intelligence in Military Missions: Between Theory and Practice",
+   "title_ja": "軍事任務におけるインテリジェンス——理論と実践のあいだ",
+   "authors": "Sebastiaan Rietjens",
+   "affiliations_en": [
+    "Netherlands Defence Academy, Breda, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_96",
+   "source_file": "html/470784_1_En_96_Chapter.xhtml",
+   "body_words": 6918
+  },
+  {
+   "num": 8,
+   "part": 3,
+   "title_en": "Evolution of Joint Warfare",
+   "title_ja": "統合戦の発展",
+   "authors": "Edward R. Lucas, Thomas A. Crosbie",
+   "affiliations_en": [
+    "Centre for Joint Operations, Institute for Military Operations, Royal Danish Defence College, Copenhagen, Denmark"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_21",
+   "source_file": "html/470784_1_En_21_Chapter.xhtml",
+   "body_words": 4322
+  },
+  {
+   "num": 9,
+   "part": 3,
+   "title_en": "Operations in Irregular Warfare",
+   "title_ja": "非正規戦における作戦",
+   "authors": "Martijn Kitzen",
+   "affiliations_en": [
+    "Netherlands Defence Academy, Breda, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_81",
+   "source_file": "html/470784_1_En_81_Chapter.xhtml",
+   "body_words": 8645
+  },
+  {
+   "num": 10,
+   "part": 3,
+   "title_en": "Small Militaries and Operational Art: A Strange but Beneficial Pairing",
+   "title_ja": "小規模な軍と作戦術——奇妙だが有益な組み合わせ",
+   "authors": "Aaron P. Jackson",
+   "affiliations_en": [
+    "Australian Department of Defence, Adelaide, SA, Australia"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_117",
+   "source_file": "html/470784_1_En_117_Chapter.xhtml",
+   "body_words": 8077
+  },
+  {
+   "num": 11,
+   "part": 4,
+   "title_en": "Military History: An Introduction",
+   "title_ja": "軍事史入門",
+   "authors": "Niels Bo Poulsen",
+   "affiliations_en": [
+    "Institute of Strategy and War Studies, Royal Danish Defence College, Copenhagen, Denmark"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_24",
+   "source_file": "html/470784_1_En_24_Chapter.xhtml",
+   "body_words": 6166
+  },
+  {
+   "num": 12,
+   "part": 4,
+   "title_en": "“New” Military History",
+   "title_ja": "「新しい」軍事史",
+   "authors": "Jan Hoffenaar",
+   "affiliations_en": [
+    "Netherlands Institute of Military History (MOD), The Hague, Netherlands",
+    "University of Utrecht, Utrecht, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_87",
+   "source_file": "html/470784_1_En_87_Chapter.xhtml",
+   "body_words": 5262
+  },
+  {
+   "num": 13,
+   "part": 4,
+   "title_en": "Military History and Military Theory",
+   "title_ja": "軍事史と軍事理論",
+   "authors": "Fredrik Eriksson",
+   "affiliations_en": [
+    "Military History Division, Swedish Defence University, Stockholm, Sweden"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_90",
+   "source_file": "html/470784_1_En_90_Chapter.xhtml",
+   "body_words": 6555
+  },
+  {
+   "num": 14,
+   "part": 4,
+   "title_en": "Military History and Collective Identity",
+   "title_ja": "軍事史と集団的アイデンティティ",
+   "authors": "Carmen-Sorina Rijnoveanu",
+   "affiliations_en": [
+    "Institute for Political Studies of Defense and Military History, Bucharest, Romania"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_92",
+   "source_file": "html/470784_1_En_92_Chapter.xhtml",
+   "body_words": 8862
+  },
+  {
+   "num": 15,
+   "part": 5,
+   "title_en": "Dynamic Intersection of Military and Society",
+   "title_ja": "軍と社会のダイナミックな交差",
+   "authors": "Patricia M. Shields",
+   "affiliations_en": [
+    "Department of Political Science, Texas State University, San Marcos, TX, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_31",
+   "source_file": "html/470784_1_En_31_Chapter.xhtml",
+   "body_words": 7084
+  },
+  {
+   "num": 16,
+   "part": 5,
+   "title_en": "Civil-Military Relations: What Is the State of the Field",
+   "title_ja": "政軍関係——研究はいまどこにあるか",
+   "authors": "David Pion-Berlin, Danijela Dudley",
+   "affiliations_en": [
+    "University of California, Riverside, CA, USA",
+    "San Jose State University, San Jose, CA, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_37",
+   "source_file": "html/470784_1_En_37_Chapter.xhtml",
+   "body_words": 8306
+  },
+  {
+   "num": 17,
+   "part": 5,
+   "title_en": "Military Women: Changes in Representation and Experiences",
+   "title_ja": "女性軍人——数の変化と経験の変化",
+   "authors": "Brenda L. Moore",
+   "affiliations_en": [
+    "Department of Sociology, University at Buffalo, SUNY, Buffalo, NY, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_80",
+   "source_file": "html/470784_1_En_80_Chapter.xhtml",
+   "body_words": 8580
+  },
+  {
+   "num": 18,
+   "part": 5,
+   "title_en": "Reservists and Veterans: Viewed from Within and Without",
+   "title_ja": "予備役と退役軍人——内側から、外側から",
+   "authors": "James Griffith, Vince Connelly, Sergio Catignani, Eva Johansson",
+   "affiliations_en": [
+    "National Center for Veterans Studies, University of Utah, Salt Lake, UT, USA",
+    "Psychology, Health and Professional Development, Oxford-Brookes University, Oxford, UK",
+    "Department of Politics, Exeter University, Exeter, UK",
+    "Department of Security, Strategy and Leadership, Swedish Defence University, Karlstad, Sweden"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_34",
+   "source_file": "html/470784_1_En_34_Chapter.xhtml",
+   "body_words": 8518
+  },
+  {
+   "num": 19,
+   "part": 5,
+   "title_en": "Popular Culture and the Military",
+   "title_ja": "大衆文化と軍",
+   "authors": "Morten G. Ender, Brian J. Reed, Jacob Paul Absalon",
+   "affiliations_en": [
+    "Department of Behavioral Sciences and Leadership, United States Military Academy, West Point, NY, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_36",
+   "source_file": "html/470784_1_En_36_Chapter.xhtml",
+   "body_words": 6404
+  },
+  {
+   "num": 20,
+   "part": 5,
+   "title_en": "Military Families: Topography of a Field",
+   "title_ja": "軍人家族——研究分野の見取り図",
+   "authors": "Sofia K. Ledberg, Chiara Ruffa",
+   "affiliations_en": [
+    "Swedish Defence University, Stockholm, Sweden",
+    "Uppsala University, Uppsala, Sweden"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_35",
+   "source_file": "html/470784_1_En_35_Chapter.xhtml",
+   "body_words": 5469
+  },
+  {
+   "num": 21,
+   "part": 5,
+   "title_en": "Military and Religion",
+   "title_ja": "軍と宗教",
+   "authors": "Yagil Levy",
+   "affiliations_en": [
+    "Department of Sociology, Political Science and Communication, The Open University of Israel, Ra’anana, Israel"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_32",
+   "source_file": "html/470784_1_En_32_Chapter.xhtml",
+   "body_words": 6199
+  },
+  {
+   "num": 22,
+   "part": 5,
+   "title_en": "The Roles of Military and Civilian Forces in Domestic Security",
+   "title_ja": "国内の安全保障における軍と文民組織の役割",
+   "authors": "Rasmus Dahlberg, Anja Dalgaard-Nielsen",
+   "affiliations_en": [
+    "Institute for the Study of Military History, Culture and War, Royal Danish Defence College, Copenhagen, Denmark",
+    "Institute for Strategy, Royal Danish Defence College, Copenhagen, Denmark"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_33",
+   "source_file": "html/470784_1_En_33_Chapter.xhtml",
+   "body_words": 4768
+  },
+  {
+   "num": 23,
+   "part": 6,
+   "title_en": "International Relations and Military Sciences",
+   "title_ja": "国際関係論と軍事科学",
+   "authors": "Carsten F. Roennfeldt",
+   "affiliations_en": [
+    "Norwegian Defence University College/Norwegian Military Academy, Oslo, Norway"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_39",
+   "source_file": "html/470784_1_En_39_Chapter.xhtml",
+   "body_words": 6834
+  },
+  {
+   "num": 24,
+   "part": 6,
+   "title_en": "Realist International Theory and the Military",
+   "title_ja": "現実主義の国際理論と軍",
+   "authors": "Brian C. Schmidt",
+   "affiliations_en": [
+    "Department of Political Science, Carleton University, Ottawa, ON, Canada"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_103",
+   "source_file": "html/470784_1_En_103_Chapter.xhtml",
+   "body_words": 6727
+  },
+  {
+   "num": 25,
+   "part": 6,
+   "title_en": "Liberal International Relations Theory and the Military",
+   "title_ja": "自由主義の国際関係論と軍",
+   "authors": "Scott A. Silverstone",
+   "affiliations_en": [
+    "United States Military Academy at West Point, West Point, NY, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_104",
+   "source_file": "html/470784_1_En_104_Chapter.xhtml",
+   "body_words": 8033
+  },
+  {
+   "num": 26,
+   "part": 6,
+   "title_en": "Social Constructivist International Relations and the Military",
+   "title_ja": "社会構成主義の国際関係論と軍",
+   "authors": "Christine Agius",
+   "affiliations_en": [
+    "Department of Humanities and Social Sciences, Swinburne University of Technology, Melbourne, VIC, Australia"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_105",
+   "source_file": "html/470784_1_En_105_Chapter.xhtml",
+   "body_words": 6183
+  },
+  {
+   "num": 27,
+   "part": 6,
+   "title_en": "Poststructuralism in International Relations: Discourse and the Military",
+   "title_ja": "国際関係論におけるポスト構造主義——言説と軍",
+   "authors": "Mario Baumann",
+   "affiliations_en": [
+    "Brussels School of International Studies, University of Kent, Brussels, Belgium"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_38",
+   "source_file": "html/470784_1_En_38_Chapter.xhtml",
+   "body_words": 7174
+  },
+  {
+   "num": 28,
+   "part": 7,
+   "title_en": "Military Behavioral Sciences: An Introduction",
+   "title_ja": "軍事行動科学入門",
+   "authors": "Irina Goldenberg",
+   "affiliations_en": [
+    "Director Research Operational and Organizational Analysis, Director General Military Personnel Research and Analysis, Department of National Defence, Nepean, ON, Canada"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_54",
+   "source_file": "html/470784_1_En_54_Chapter.xhtml",
+   "body_words": 5605
+  },
+  {
+   "num": 29,
+   "part": 7,
+   "title_en": "History and Development of Military Psychology",
+   "title_ja": "軍事心理学の歴史と発展",
+   "authors": "George R. Mastroianni",
+   "affiliations_en": [
+    "United States Air Force Academy, Colorado Springs, CO, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_55",
+   "source_file": "html/470784_1_En_55_Chapter.xhtml",
+   "body_words": 6109
+  },
+  {
+   "num": 30,
+   "part": 7,
+   "title_en": "Anthropology of the Military",
+   "title_ja": "軍の人類学",
+   "authors": "Maren Tomforde, Eyal Ben-Ari",
+   "affiliations_en": [
+    "Faculty of Policy, Strategy and Social Sciences, Command and Staff College of the German Armed Forces, Ratzeburg, Germany",
+    "Kinneret Center for Society, Security and Peace, Kinneret Academic College, Mevasseret-Zion, Israel"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_82",
+   "source_file": "html/470784_1_En_82_Chapter.xhtml",
+   "body_words": 4102
+  },
+  {
+   "num": 31,
+   "part": 7,
+   "title_en": "Behavioral Economics in Military Personnel Research and Policy",
+   "title_ja": "軍の人事研究と政策における行動経済学",
+   "authors": "Benjamin Sylvester, Damian O’Keefe, Steve Gooch, Eugenia Kalantzis",
+   "affiliations_en": [
+    "Ottawa, ON, Canada",
+    "Director General Military Personnel Research and Analysis, Department of National Defence, Ottawa, ON, Canada"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_83",
+   "source_file": "html/470784_1_En_83_Chapter.xhtml",
+   "body_words": 4148
+  },
+  {
+   "num": 32,
+   "part": 7,
+   "title_en": "Military Workforce Analytics",
+   "title_ja": "軍の人員データ分析",
+   "authors": "Michelle C. Straver",
+   "affiliations_en": [
+    "Director General Military Personnel Research and Analysis, Department of National Defence, Ottawa, Canada"
+   ],
+   "copyright": "© Crown 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_84",
+   "source_file": "html/470784_1_En_84_Chapter.xhtml",
+   "body_words": 6703
+  },
+  {
+   "num": 33,
+   "part": 7,
+   "title_en": "Sociology of the Military",
+   "title_ja": "軍事社会学",
+   "authors": "Delphine Resteigne",
+   "affiliations_en": [
+    "Chair of Sociology, Royal Military Academy, Brussels, Belgium"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_86",
+   "source_file": "html/470784_1_En_86_Chapter.xhtml",
+   "body_words": 5515
+  },
+  {
+   "num": 34,
+   "part": 7,
+   "title_en": "Empirical Research on Military Ethical Behavior",
+   "title_ja": "軍における倫理的行動の実証研究",
+   "authors": "Deanna L. Messervey, Erinn C. Squires",
+   "affiliations_en": [
+    "Department of National Defence, Ottawa, ON, Canada"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_58",
+   "source_file": "html/470784_1_En_58_Chapter.xhtml",
+   "body_words": 5711
+  },
+  {
+   "num": 35,
+   "part": 7,
+   "title_en": "Training-Related Stress and Performance in the Military",
+   "title_ja": "訓練に伴うストレスとパフォーマンス",
+   "authors": "Oshin Vartanian, Cathy Boscarino, Jerzy Jarmasz, Vlad Zotov",
+   "affiliations_en": [
+    "Defence Research and Development Canada, Toronto Research Centre, Toronto, ON, Canada",
+    "University of Toronto, Toronto, ON, Canada"
+   ],
+   "copyright": "© Her Majesty the Queen in Right of Canada 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_60",
+   "source_file": "html/470784_1_En_60_Chapter.xhtml",
+   "body_words": 7488
+  },
+  {
+   "num": 36,
+   "part": 7,
+   "title_en": "Environmental Stress in Military Settings",
+   "title_ja": "軍事環境における環境ストレス",
+   "authors": "Wendy Sullivan-Kwantes, Matthew Cramer, Fethi Bouak, Leonard Goodman",
+   "affiliations_en": [
+    "Defence Research and Development Canada, Toronto Research Centre, Toronto, ON, Canada"
+   ],
+   "copyright": "© Crown 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_107",
+   "source_file": "html/470784_1_En_107_Chapter.xhtml",
+   "body_words": 8794
+  },
+  {
+   "num": 37,
+   "part": 8,
+   "title_en": "Military Leadership: Concepts and Theoretical Approaches",
+   "title_ja": "軍事リーダーシップ——概念と理論的アプローチ",
+   "authors": "Franz Kernic, Martin Elbe, Gregor Richter",
+   "affiliations_en": [
+    "Military Academy at ETH Zürich, Zürich, Switzerland",
+    "Center of Military History and Social Sciences of the Bundeswehr, Potsdam, Germany"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_61",
+   "source_file": "html/470784_1_En_61_Chapter.xhtml",
+   "body_words": 8481
+  },
+  {
+   "num": 38,
+   "part": 8,
+   "title_en": "Military Leadership and Ethics",
+   "title_ja": "軍事リーダーシップと倫理",
+   "authors": "Peter Olsthoorn",
+   "affiliations_en": [
+    "Human Resource Management and Leadership at the Faculty of Military Sciences, Netherlands Defence Academy, Breda, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_65",
+   "source_file": "html/470784_1_En_65_Chapter.xhtml",
+   "body_words": 5728
+  },
+  {
+   "num": 39,
+   "part": 8,
+   "title_en": "Military Leadership and Resilience",
+   "title_ja": "軍事リーダーシップとレジリエンス",
+   "authors": "Danny Boga",
+   "affiliations_en": [
+    "Australian Army, Canberra, ACT, Australia"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_101",
+   "source_file": "html/470784_1_En_101_Chapter.xhtml",
+   "body_words": 7318
+  },
+  {
+   "num": 40,
+   "part": 8,
+   "title_en": "Character Strengths and Its Utility for Military Leadership: A View from Positive Psychology",
+   "title_ja": "人格的強みと軍事リーダーシップ——ポジティブ心理学からの視点",
+   "authors": "Alejandro César Cosentino, Alejandro Castro Solano",
+   "affiliations_en": [
+    "Colegio Militar de la Nación [Military College of the Nation], Centro de Investigaciones Sociales y Humanas para la Defensa (CISOHDEF) [Center for Social and Human Research for Defence], Facultad del Ejército [Faculty of Army], Universidad de la Defensa Nacional [National Defence University], Buenos Aires, Argentina",
+    "Facultad de Ciencias Sociales [Faculty of Social Sciences], Departamento de Psicología [Department of Psychology], Universidad de Palermo, Buenos Aires, Argentina",
+    "Consejo Nacional de Investigaciones Científicas y Técnicas (CONICET) [National Council of Scientific and Technics Research], Buenos Aires, Argentina"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_102",
+   "source_file": "html/470784_1_En_102_Chapter.xhtml",
+   "body_words": 4816
+  },
+  {
+   "num": 41,
+   "part": 9,
+   "title_en": "Economics, Logistics, and (Human Resources) Management in Military Sciences",
+   "title_ja": "軍事科学における経済学・兵站・（人的資源）管理",
+   "authors": "Joseph Soeters",
+   "affiliations_en": [
+    "Department of Organization Studies, School of Social and Behavioural Studies, Tilburg University, Tilburg, The Netherlands",
+    "Emeritus professor of organizational sociology at the Netherlands Defense Academy and Tilburg University, Vught, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_67",
+   "source_file": "html/470784_1_En_67_Chapter.xhtml",
+   "body_words": 6871
+  },
+  {
+   "num": 42,
+   "part": 9,
+   "title_en": "Military Spending and the Burden Sharing Debate",
+   "title_ja": "国防費と負担分担をめぐる論争",
+   "authors": "Cind Du Bois",
+   "affiliations_en": [
+    "Royal Military Academy, Brussels, Belgium"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_70",
+   "source_file": "html/470784_1_En_70_Chapter.xhtml",
+   "body_words": 5192
+  },
+  {
+   "num": 43,
+   "part": 9,
+   "title_en": "Foundational Concepts of Military Logistics",
+   "title_ja": "軍事兵站の基礎概念",
+   "authors": "Paul C. van Fenema, Ton van Kampen",
+   "affiliations_en": [
+    "Netherlands Defence Academy, Breda, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_71",
+   "source_file": "html/470784_1_En_71_Chapter.xhtml",
+   "body_words": 8629
+  },
+  {
+   "num": 44,
+   "part": 9,
+   "title_en": "Hybrid Organizing in the Military Domain",
+   "title_ja": "軍事領域における混成組織",
+   "authors": "Joseph Soeters",
+   "affiliations_en": [
+    "Department of Organization Studies, School of Social and Behavioural Studies, Tilburg University, Tilburg, The Netherlands",
+    "Emeritus professor of organizational sociology at the Netherlands Defense Academy and Tilburg University, Vught, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_79",
+   "source_file": "html/470784_1_En_79_Chapter.xhtml",
+   "body_words": 6536
+  },
+  {
+   "num": 45,
+   "part": 9,
+   "title_en": "Rationality and Irrationality in Military Organizations",
+   "title_ja": "軍事組織における合理性と非合理性",
+   "authors": "Joseph Soeters",
+   "affiliations_en": [
+    "Department of Organization Studies, School of Social and Behavioural Studies, Tilburg University, Tilburg, The Netherlands",
+    "Emeritus Professor of Organizational Sociology at the Netherlands Defense Academy and Tilburg University, Vught, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_69",
+   "source_file": "html/470784_1_En_69_Chapter.xhtml",
+   "body_words": 7208
+  },
+  {
+   "num": 46,
+   "part": 9,
+   "title_en": "Human Resource Management for Military Organizations: Challenges and Trends",
+   "title_ja": "軍事組織の人的資源管理——課題と動向",
+   "authors": "Tessa op den Buijs, Peter Olsthoorn",
+   "affiliations_en": [
+    "Human Resource Management and Leadership at the Faculty of Military Sciences, Netherlands Defence Academy, Breda, The Netherlands"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_68",
+   "source_file": "html/470784_1_En_68_Chapter.xhtml",
+   "body_words": 9993
+  },
+  {
+   "num": 47,
+   "part": 10,
+   "title_en": "Evolution of Military Design",
+   "title_ja": "ミリタリーデザインの発展",
+   "authors": "Jason Trew, Ben Zweibelson, Daniel Riggs",
+   "affiliations_en": [
+    "Air University, U.S. Air Force, Maxwell Air Force Base, Montgomery, AL, USA",
+    "United States Space Command, Colorado Springs, CO, USA",
+    "United States Army John F. Kennedy Special Warfare Center and Schools, Fort Liberty, NC, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_118",
+   "source_file": "html/470784_1_En_118_Chapter.xhtml",
+   "body_words": 7079
+  },
+  {
+   "num": 48,
+   "part": 10,
+   "title_en": "Military Design Pioneers: The Israeli Case of Systemic Operational Design",
+   "title_ja": "ミリタリーデザインの先駆者——イスラエルのシステミック・オペレーショナル・デザイン",
+   "authors": "Ofra Graicer, Oliver Jones",
+   "affiliations_en": [
+    "Israel Defence Forces, Tel Aviv, Israel",
+    "Archipelago of Design, Hamilton, ON, Canada"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_109",
+   "source_file": "html/470784_1_En_109_Chapter.xhtml",
+   "body_words": 9108
+  },
+  {
+   "num": 49,
+   "part": 10,
+   "title_en": "Military Design in European Defense Forces: An Evolving Niche",
+   "title_ja": "欧州の国防軍におけるミリタリーデザイン——広がりつつあるニッチ",
+   "authors": "Therese Heltberg, Andreas Hagedorn Krogh, Karena Kyne",
+   "affiliations_en": [
+    "Royal Danish Defence College, Copenhagen, Denmark",
+    "Archipelago of Design, AOD, Ottawa, Canada"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_113",
+   "source_file": "html/470784_1_En_113_Chapter.xhtml",
+   "body_words": 6971
+  },
+  {
+   "num": 50,
+   "part": 10,
+   "title_en": "Roots of Military Design",
+   "title_ja": "ミリタリーデザインの源流",
+   "authors": "Jason Trew, Ben Zweibelson, Daniel Riggs",
+   "affiliations_en": [
+    "Air University, U.S. Air Force, Maxwell Air Force Base, Montgomery, AL, USA",
+    "United States Space Command, Colorado Springs, CO, USA",
+    "United States Army John F. Kennedy Special Warfare Center and Schools, Fort Liberty, NC, USA"
+   ],
+   "copyright": "© The Author(s) 2026",
+   "doi": "https://doi.org/10.1007/978-3-030-27279-1_47",
+   "source_file": "html/470784_1_En_47_Chapter.xhtml",
+   "body_words": 7079
+  }
+ ]
+}
