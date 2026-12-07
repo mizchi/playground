@@ -98,9 +98,11 @@ export interface ScheduledBatch {
 
 export interface LowerBound {
   ms: number;
-  /** Which bound binds: total work over cores, or one suite that cannot finish sooner. */
-  binding: 'area' | 'longest-suite';
+  /** Which bound binds: total work over cores, one suite that cannot finish sooner, or a resource's capacity. */
+  binding: 'area' | 'longest-suite' | 'resource';
   areaMs: number;
   longestSuiteMs: number;
   longestSuite: string;
+  resourceMs: number;
+  resource: string;
 }

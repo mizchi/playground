@@ -8,6 +8,7 @@
 
 参考にした前例: Bazel の Test Encyclopedia（終了コード、env、JUnit XML による言語非依存の契約）、Buck2 の外部テストランナー（TPX）、CTest の `COST`（履歴で長い順に流す LPT）、Nx の Atomizer、Knapsack Pro、Shopify の ci-queue、vitest-pool-fastforks と VMVM（隔離コストの削減）。
 Playwright 1.6x と npm `e2e` について確かめた機能は [notes/playwright-and-e2e.md](notes/playwright-and-e2e.md) にまとめた。
+症状ごとの打ち手と、既存ツールの対応する機能、実践例のシミュレーションは [notes/patterns.md](notes/patterns.md) にまとめた。
 
 ## 構成
 
@@ -23,6 +24,8 @@ src/
   cli.ts        discover / plan / run / analyze / bench
 fixtures/       各ランナーのサンプル（gen.mjs で生成。CPU を使う仕事量が決まっている）
 probes/         ブラウザ共有などを確かめた使い捨てのスクリプト
+examples/       実践例のシミュレーション（1 台、複数台、makespan 以外の目的）。ランナーは動かさない
+notes/          Playwright / e2e の機能メモと、パターン集
 test/           プランナーの単体テスト（node:test）
 pts.config.json サンプルの構成（4コア、5 suite、2 service）
 ```
@@ -46,9 +49,10 @@ pts.config.json サンプルの構成（4コア、5 suite、2 service）
   - 投入上限 = C: 古典的なリストスケジューリング（rigid、過剰投入しない）
   - 投入上限 = ∞: 全部同時に起動して OS に任せる（`a & b & c & wait`）
 - **目的**: makespan を最小化し、同点ならコア時間を小さくする
-- **下界**: `LB = max(面積下界, 最長 suite の下界)`
+- **下界**: `LB = max(面積下界, 最長 suite の下界, 資源の下界)`
   - 面積下界: `Σ(a + Σd) / C`
-  - 最長 suite の下界: `release + a + max(最長 unit, Σd / 使えるスロット数)`
+  - 最長 suite の下界: `release + a + max(最長 unit, Σd / 使えるスロット数)`。スロット数は資源の容量でも頭打ちになる
+  - 資源の下界: 資源ごとに `利用者が資源を握る時間の合計 / 容量`（`per-worker` なら `a + Σd`、`per-batch` なら `a + Σd / k の上限`）
   - 見積もりとの差（gap）を出す。差が小さければ、これ以上の改善は分割か固定コストの削減でしか得られない
 - **探索**: suite ごとの (m, k) を座標降下で選ぶ。評価は、優先度規則（LPT / 面積 / release）× 投入上限（1, 1.5, 2, ∞ × C）の全組み合わせのシミュレーションの最良値
 - **履歴**: CTest の `COST` と同じ考え方で、unit ごとの EWMA（新しい観測の重み 0.5）。見たことのない unit には同じ suite の中央値を使う
@@ -91,6 +95,9 @@ node src/cli.ts run --strategy optimized        # 実行して履歴を更新。
 node src/cli.ts analyze                         # suite ごとの a, b とオーバーヘッドの割合
 node src/cli.ts bench --reps 3                  # README の実験
 npm test                                        # プランナーの単体テスト
+node examples/single-machine.ts                 # 実践例（notes/patterns.md の表）
+node examples/multi-machine.ts
+node examples/objectives.ts
 ```
 
 `--strategy` は `sequential`（`a && b && c`）、`parallel`（全部同時）、`optimized`。

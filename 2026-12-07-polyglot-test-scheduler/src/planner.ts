@@ -188,8 +188,17 @@ const area = (s: ScheduledBatch[]) => sum(s.map((x) => (x.endMs - x.startMs) * x
  *    is the cheapest shape), and there are C cores;
  *  - longest suite: a suite cannot finish before its services are up, plus O,
  *    plus max(its longest unit, its work spread over every slot it can use).
+ *    Slots are the cores, or k_max if the suite cannot be split, and never
+ *    more than its resources allow (a per-worker resource of capacity c
+ *    admits c workers, a per-batch one c batches of k_max workers);
+ *  - resource: a resource of capacity c is held for at least O + sum(d)
+ *    worker-ms by a per-worker suite (k workers for O + sum(d)/k), and for
+ *    at least O + sum(d)/k_max ms by a per-batch suite, so its users need
+ *    their summed holding time over c.
  */
 export function lowerBound(ctx: PlanContext): LowerBound {
+  const caps = new Map((ctx.config.resources ?? []).map((r) => [r.name, r.capacity]));
+  const held = new Map<string, number>();
   let areaWork = 0;
   let longestSuiteMs = 0;
   let longestSuite = '';
@@ -197,18 +206,33 @@ export function lowerBound(ctx: PlanContext): LowerBound {
     const ds = (ctx.units.get(s.name) ?? []).map((u) => ctx.est.unitMs(u));
     if (ds.length === 0) continue;
     const o = ctx.est.overheadMs(s.name);
+    const kMax = maxWorkers(ctx, s);
     areaWork += o + sum(ds);
-    const slots = s.splittable === false ? maxWorkers(ctx, s) : ctx.config.cores;
+    let slots = s.splittable === false ? kMax : ctx.config.cores;
+    for (const [r, mode] of Object.entries(s.resources ?? {})) {
+      const cap = caps.get(r) ?? Infinity;
+      slots = Math.min(slots, mode === 'per-worker' ? cap : cap * kMax);
+      held.set(r, (held.get(r) ?? 0) + (mode === 'per-worker' ? o + sum(ds) : o + sum(ds) / kMax));
+    }
     const lb = releaseMs(ctx, s) + o + Math.max(Math.max(...ds), sum(ds) / slots);
     if (lb > longestSuiteMs) [longestSuiteMs, longestSuite] = [lb, s.name];
   }
+  let resourceMs = 0;
+  let resource = '';
+  for (const [r, t] of held) {
+    const ms = t / (caps.get(r) ?? Infinity);
+    if (ms > resourceMs) [resourceMs, resource] = [ms, r];
+  }
   const areaMs = areaWork / ctx.config.cores;
+  const ms = Math.max(areaMs, longestSuiteMs, resourceMs);
   return {
-    ms: Math.max(areaMs, longestSuiteMs),
-    binding: areaMs >= longestSuiteMs ? 'area' : 'longest-suite',
+    ms,
+    binding: ms === areaMs ? 'area' : ms === longestSuiteMs ? 'longest-suite' : 'resource',
     areaMs,
     longestSuiteMs,
     longestSuite,
+    resourceMs,
+    resource,
   };
 }
 

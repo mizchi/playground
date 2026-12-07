@@ -87,7 +87,7 @@ export function summarizePlan(plan: Plan & { search?: { shapes: Record<string, {
   const lb = plan.lowerBound;
   const lines = [
     `strategy ${plan.strategy}: estimated ${s1(plan.estMakespanMs)} on ${plan.cores} cores`,
-    `lower bound ${s1(lb.ms)} (${lb.binding}: area ${s1(lb.areaMs)}, longest suite ${lb.longestSuite} ${s1(lb.longestSuiteMs)})`,
+    `lower bound ${s1(lb.ms)} (${lb.binding}: area ${s1(lb.areaMs)}, longest suite ${lb.longestSuite} ${s1(lb.longestSuiteMs)}${lb.resource ? `, resource ${lb.resource} ${s1(lb.resourceMs)}` : ''})`,
     `gap to lower bound ${(((plan.estMakespanMs - lb.ms) / lb.ms) * 100).toFixed(1)}%`,
   ];
   if (plan.search) {

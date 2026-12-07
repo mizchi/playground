@@ -80,6 +80,22 @@ test('a per-worker resource caps concurrency across suites', () => {
     assert.ok(held <= 2, `held ${held}`);
   }
   assert.equal(opt.estMakespanMs, 4000);
+  // 8 unit-seconds through a capacity of 2: the bound sees the resource, not just the 8 cores
+  assert.equal(opt.lowerBound.ms, 4000);
+  assert.equal(opt.lowerBound.binding, 'resource');
+});
+
+test('a per-batch resource of capacity 1 serialises the suite, and the bound knows it', () => {
+  const config: Config = {
+    cores: 4,
+    services: [],
+    resources: [{ name: 'postgres', capacity: 1 }],
+    suites: [{ name: 'int', adapter: 'pytest', cwd: '.', maxWorkers: 1, resources: { postgres: 'per-batch' } }],
+  };
+  const ctx = ctxOf(config, { int: Array(4).fill(1000) }, { int: 100 });
+  const opt = planOptimized(ctx);
+  assert.equal(opt.estMakespanMs, 4100); // splitting only pays O again: one database, one batch at a time
+  assert.equal(opt.lowerBound.ms, 4100);
 });
 
 test('optimized never loses to the naive strategies and respects the lower bound', () => {
