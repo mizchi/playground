@@ -13,6 +13,7 @@
 - 各部の扉（`book/partNN.md`）と各章（`book/chNN.md`）
 - [用語集](book/glossary.md)
 - [スキル集と原著の食い違い](notes/skills-discrepancies.md)
+- [スキル集への Issue の下書き](notes/issue-draft.md)
 
 各章は「あらまし → 本文（抄訳）→ 要点 → セキュリティ実務への手がかり（類推）」の形にそろえてある。手がかりの節だけは原著の内容ではなく、訳者による類推である。
 
@@ -47,7 +48,7 @@ python3 scripts/build_glossary.py
 - `scripts/check.py` の結果は、全章でエラー0、分量の警告0。数値の警告は65件残っているが、各訳者がすべて原文と突き合わせた。残したのは、原文が語で書いている数（nineteenth century → 19世紀、1.3 million → 130万人など）か、訳注に書いた数である。
 - 原文の誤りや矛盾とみられる箇所が見つかった章には、訳注を合計23か所入れた。たとえば、コソボでの作戦の終了日（第5章）、核兵器禁止条約の採択年（第26章）、国連憲章第51条の位置（第25章）である。
 - EPUB からの抽出で、セル内に段落を含む表4つが空になる不具合があった。`extract.py` に代わりの変換を足して直し、訳にも反映した。
-- 手がかりの節を書くためにスキル集と原著を突き合わせたところ、意味が変わっている記述が二十数件、留保が落ちて断定が強くなっている記述が20件ほど見つかった。[notes/skills-discrepancies.md](notes/skills-discrepancies.md) にまとめた。
+- 手がかりの節を書くためにスキル集と原著を突き合わせたところ、意味が変わっている記述が21件、留保が落ちて断定が強くなっている記述が20件ほど見つかった。[notes/skills-discrepancies.md](notes/skills-discrepancies.md) にまとめた。スキル集の作者に知らせる Issue の下書きを [notes/issue-draft.md](notes/issue-draft.md) に置いた（まだ投稿していない）。
 
 ### 進め方の記録
 
