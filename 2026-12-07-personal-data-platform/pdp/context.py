@@ -7,6 +7,7 @@ context/ が正 (source of truth) で、git で管理する。ここから作る
 - LLM に渡す Markdown (bundle.py)
 """
 
+import copy
 import datetime as dt
 import pathlib
 import re
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from .lake import ROOT, backend, catalog, engine, lock_down
+from .lake import ROOT, backend, catalog, engine, lock_down, table_names
 
 CONTEXT = ROOT / "context"
 GRAINS = ("day", "week", "month", "quarter", "year")
@@ -105,19 +106,69 @@ def view_sql(ctx: Context, ds: dict) -> str:
 
 
 def install_views(con, ctx: Context) -> None:
+    """model.<dataset> の VIEW を作る。テーブルがまだないデータセット (取り込む前) は飛ばす (pdp lint が知らせる)。"""
     con.execute("CREATE SCHEMA IF NOT EXISTS model")
+    have = {f"{s}.{v}" for s, v in con.sql("SELECT schema_name, view_name FROM duckdb_views()").fetchall()}
     for ds in ctx.datasets:
-        con.execute(f"CREATE OR REPLACE VIEW model.{ds['name']} AS {view_sql(ctx, ds)}")
+        if ds["source"] in have:
+            con.execute(f"CREATE OR REPLACE VIEW model.{ds['name']} AS {view_sql(ctx, ds)}")
 
 
-def open_session(sandbox: bool = False):
-    """(context, DuckDB 接続, カタログ) を返す。接続には生テーブルと model.* の VIEW がある。"""
+def hidden(ctx: Context) -> dict[str, list[str] | None]:
+    """エージェントに見せないもの: {テーブル名: 見せない列}。データセットごと secret なら None。"""
+    out = {}
+    for ds in ctx.datasets:
+        if ds.get("sensitivity") == "secret":
+            out[ds["source"]] = None
+        elif cols := [f["name"] for f in ds["fields"] if f.get("sensitivity") == "secret"]:
+            out[ds["source"]] = cols
+    return out
+
+
+def for_agent(ctx: Context) -> Context:
+    """エージェント用のコンテキスト。secret のデータセットを除き、secret の列は「見せない」とだけ書く。"""
+    hide = hidden(ctx)
+    model = copy.deepcopy(ctx.model)
+    model["datasets"] = [ds for ds in model["datasets"] if hide.get(ds["source"], []) is not None]
+    names = {ds["name"] for ds in model["datasets"]}
+    for ds in model["datasets"]:
+        for f in ds["fields"]:
+            if f["name"] in (hide.get(ds["source"]) or []) and "(secret:" not in f["description"]:
+                f["description"] = f"{f['description'].strip()} (secret: エージェントには見せない。SQL でも読めない)"
+                f.pop("values", None)
+    model["relationships"] = [r for r in model.get("relationships", []) if r["from"] in names and r["to"] in names]
+    return Context(
+        model=model,
+        caveats=[c for c in ctx.caveats if c["dataset"] in names],
+        glossary=ctx.glossary,
+        queries=ctx.queries,
+    )
+
+
+def agent_relations(ctx: Context, cat) -> set[str]:
+    """エージェントの SQL が読んでよい名前: model.<dataset> と、secret でないテーブルの VIEW。"""
+    hide = hidden(ctx)
+    tables = {n for n in table_names(cat) if not (n in hide and hide[n] is None)}
+    return tables | {f"model.{ds['name']}" for ds in ctx.datasets if ds["source"] in tables}
+
+
+def open_session(sandbox: bool = False, agent: bool = False):
+    """(context, DuckDB 接続, カタログ) を返す。接続には生テーブルと model.* の VIEW がある。
+
+    agent なら、secret のデータセットと列を VIEW から除き、sandbox もかける。返す context もエージェント用。
+    エージェントの SQL は lake.run_select(con, sql, allowed=agent_relations(ctx, cat)) で実行する。
+    """
     ctx = load()
     b = backend()
     cat = catalog(b)
-    con = engine(cat, b)
+    if agent:
+        hide = hidden(ctx)
+        ctx = for_agent(ctx)
+        con = engine(cat, b, hide=hide)
+    else:
+        con = engine(cat, b)
     install_views(con, ctx)
-    if sandbox:
+    if sandbox or agent:
         lock_down(con, cat, b)
     return ctx, con, cat
 
@@ -182,6 +233,8 @@ def compile_metric(ctx: Context, name: str, by=(), start=None, end=None, where: 
     out = Compiled(metric=name, sql=sql)
     for c in ctx.caveats_for(ds["name"]):
         if not _overlaps(c, start, end):
+            continue
+        if c["action"] == "warn" and c.get("metrics") and name not in c["metrics"]:
             continue
         if c["action"] == "exclude":
             out.excluded.append(c)

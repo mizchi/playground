@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import pathlib
 import sys
 
 from . import bundle, context, ingest, lake, lint
@@ -19,7 +20,14 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("backend", help="いまの backend の設定 (秘密は伏せる)")
     sub.add_parser("push-raw", help="ローカルの inbox/ を backend の raw_root (s3:// / r2://) に上げる")
-    sub.add_parser("ingest", help="raw_root の inbox/ の新しいファイルを Iceberg に取り込む")
+    pi = sub.add_parser("ingest", help="raw_root の inbox/ の新しいファイルを Iceberg に取り込む")
+    pi.add_argument("--reprocess", action="store_true", help="古いパイプラインで入ったファイルも入れ直す")
+    pc = sub.add_parser("check", help="元ファイルを取り込まずに検査する (アップロードと同じ検査)")
+    pc.add_argument("files", nargs="+")
+    pf = sub.add_parser("forget", help="入れた元ファイルの行をテーブルから外す")
+    pf.add_argument("file", help="元ファイルの名前 (例: money_2026-12.csv)")
+    ph = sub.add_parser("history", help="テーブルの取り込みの履歴")
+    ph.add_argument("table")
     sub.add_parser("catalog", help="テーブルの一覧 (行数、スナップショット、最終取り込み)")
     pm = sub.add_parser("metric", help="metric を集計する")
     pm.add_argument("name")
@@ -47,8 +55,26 @@ def main(argv=None) -> int:
         print(f"{n} ファイルを上げた" if n else "上げるものはない")
         return 0
     if a.cmd == "ingest":
-        n = ingest.ingest()
-        print(f"{n} ファイルを取り込んだ" if n else "新しいファイルはない")
+        r = ingest.ingest(reprocess=a.reprocess)
+        print(f"{len(r.ingested)} ファイルを取り込んだ" if r.ingested else "新しいファイルはない")
+        if r.failed:
+            print(f"{len(r.failed)} ファイルは入れなかった: {', '.join(f for f, _ in r.failed)}")
+        return 1 if r.failed else 0
+    if a.cmd == "check":
+        bad = 0
+        for path in a.files:
+            path = pathlib.Path(path)
+            r = ingest.check_upload(path.name, path.read_bytes())
+            period = " 〜 ".join(r.get("period") or []) or "-"
+            print(f"{path.name}: {r.get('table')} に {r.get('rows', 0)} 行 (期間 {period})")
+            for e in r["errors"]:
+                print(f"  error {e}")
+            for w in r.get("warnings", []):
+                print(f"  warn  {w}")
+            bad += bool(r["errors"])
+        return 1 if bad else 0
+    if a.cmd == "forget":
+        ingest.forget(a.file)
         return 0
     if a.cmd == "mcp":
         from . import mcp_server
@@ -61,7 +87,13 @@ def main(argv=None) -> int:
         return 0
 
     ctx, con, cat = context.open_session(sandbox=a.cmd == "sql")
-    if a.cmd == "catalog":
+    if a.cmd == "history":
+        for h in lake.history(cat, a.table):
+            what = f"外した {h['forget_file']}" if h["forget_file"] else (h["source_file"] or "")
+            if h["reason"]:
+                what += f" ({h['reason']})"
+            print(f"{h['time']}  {h['operation']:9} +{h['added']:<4} -{h['deleted']:<4} 計 {h['total']:<5} {what}")
+    elif a.cmd == "catalog":
         for name in lake.table_names(cat):
             t = lake.table_info(cat, name)
             print(

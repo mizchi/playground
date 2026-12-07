@@ -36,6 +36,9 @@ def render(ctx: Context, con, cat) -> str:
         "## データセット",
     ]
     for ds in ctx.datasets:
+        if not cat.table_exists(ds["source"]):
+            lines += ["", f"### `model.{ds['name']}`", "", f"(まだ取り込んでいない。`{ds['source']}` がない)"]
+            continue
         t = table_info(cat, ds["source"])
         tf = ctx.time_field(ds)
         lo, hi, n = con.sql(f"SELECT MIN({tf}), MAX({tf}), COUNT(*) FROM model.{ds['name']}").fetchall()[0]
@@ -82,6 +85,7 @@ def render(ctx: Context, con, cat) -> str:
         span = f"{start} 〜 {end or ''}"
         how = "model の VIEW で除外済み" if c["action"] == "exclude" else "答えに添える"
         cols = f"、列 {', '.join(c['fields'])}" if c.get("fields") else ""
+        cols += f"、metric {', '.join(c['metrics'])}" if c.get("metrics") else ""
         lines.append(f"- **{c['id']}** ({c['dataset']}{cols}、{span}、{how}): {oneline(c['note'])}")
 
     lines += ["", ctx.glossary.strip().replace("# 用語", "## 用語", 1), "", "## 検証済みのクエリ"]

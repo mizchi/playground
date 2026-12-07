@@ -8,3 +8,4 @@ scripts
 **/__pycache__
 profiles/*.env
 !profiles/emulator.env
+.drill

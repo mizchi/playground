@@ -7,8 +7,11 @@
 import re
 from dataclasses import dataclass
 
+from . import ingest
 from .context import Context, compile_metric, period, view_sql
 from .lake import run_select, table_info, table_names
+
+SENSITIVITY = ("personal", "private", "secret")
 
 
 @dataclass
@@ -69,6 +72,23 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
             if name not in fields and not name.startswith("_"):
                 warn(w, f"列 {name} に説明がない")
 
+        pk = ds.get("primary_key") or []
+        if pk and all(k in cols for k in pk):
+            keys = ", ".join(pk)
+            dup = con.sql(
+                f"SELECT COUNT(*) FROM (SELECT {keys} FROM {ds['source']} GROUP BY ALL HAVING COUNT(*) > 1)"
+            ).fetchall()[0][0]
+            if dup:
+                err(w, f"主キー ({keys}) が重なっている行が {dup} 組ある (同じ明細を 2 つのファイルから入れていないか)")
+        elif pk:
+            err(w, f"primary_key の列がテーブルにない: {', '.join(k for k in pk if k not in cols)}")
+        for f in [ds, *ds["fields"]]:
+            if f.get("sensitivity") and f["sensitivity"] not in SENSITIVITY:
+                err(
+                    w if f is ds else f"{w}.fields.{f['name']}",
+                    f"sensitivity は {' / '.join(SENSITIVITY)}: {f['sensitivity']}",
+                )
+
         try:
             con.sql(f"SELECT * FROM ({view_sql(ctx, ds)}) LIMIT 0").fetchall()
         except Exception as e:  # noqa: BLE001
@@ -84,6 +104,20 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
             except Exception as e:  # noqa: BLE001
                 err(mw, f"実行できない: {e}")
 
+    for p in ingest.pipelines(ctx):
+        if p.table not in physical:
+            continue
+        files, _ = ingest.file_state(cat.load_table(p.table))
+        stale = sorted(f for f, s in files.items() if s["pipeline_sha"] != p.sha)
+        if stale:
+            warn(
+                f"pipelines/{p.path.name}",
+                f"{len(stale)} ファイルが古いパイプラインで入っている ({', '.join(stale[:3])}{' など' if len(stale) > 3 else ''})。"
+                "pdp ingest --reprocess で入れ直す",
+            )
+        if p.dataset is None:
+            err(f"pipelines/{p.path.name}", f"context/model.yaml に {p.table} のデータセットがない")
+
     ds_names = {ds["name"] for ds in ctx.datasets}
     for c in ctx.caveats:
         cw = f"caveats.{c['id']}"
@@ -91,11 +125,18 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
             err(cw, f"データセット {c['dataset']} がない")
             continue
         ds = ctx.dataset(c["dataset"])
+        if ds["source"] not in physical:
+            continue
         if c["action"] not in ("exclude", "warn"):
             err(cw, f"action は exclude か warn: {c['action']}")
         for f in c.get("fields", []):
             if f not in {x["name"] for x in ds["fields"]}:
                 err(cw, f"列 {f} がない")
+        for m in c.get("metrics", []):
+            if m not in {x["name"] for x in ds.get("metrics", [])}:
+                err(cw, f"{ds['name']} に metric {m} がない")
+        if c.get("metrics") and c["action"] == "exclude":
+            err(cw, "metrics で絞れるのは warn だけ (exclude は model の VIEW に当たる)")
         start, end = period(c)
         if end and end < start:
             err(cw, "period の to が from より前")
@@ -120,6 +161,8 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
             a, b = ctx.dataset(r["from"]), ctx.dataset(r["to"])
         except KeyError as e:
             err(rw, str(e))
+            continue
+        if a["source"] not in physical or b["source"] not in physical:
             continue
         on = " AND ".join(f"a.{x} = b.{y}" for x, y in zip(r["from_columns"], r["to_columns"]))
         total, matched = con.sql(

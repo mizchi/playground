@@ -1,6 +1,7 @@
 # 期間つきの注意。データを見て気づいたことを、気づいた日と一緒に残す。
 # action: exclude なら metric の集計から自動で除く。warn なら結果に添えて返す。
 # fields を書くと、その列を使う metric にだけ添える (省略するとそのデータセットの全 metric)。
+# metrics を書くと、その metric にだけ添える (warn のときだけ。exclude は VIEW に当たるので全 metric に効く)。
 caveats:
   - id: card-switch-duplicates
     dataset: transactions

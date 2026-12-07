@@ -8,22 +8,28 @@ Cloudflare は 2026-10-01 に、データまわりの製品を Basin という�
 ## 構成
 
 ```
- スマホ / PC                         Cloudflare
-┌──────────────┐  PUT /inbox/x.csv  ┌────────────────────┐  R2 binding   ┌──────────────────────────┐
-│ ショートカット  │ ─────────────────▶ │ Worker              │ ────────────▶ │ R2 バケット pdp            │
-│ curl          │                    │ - Bearer 認証        │               │   inbox/  元ファイル       │
-└──────────────┘                    │ - cron (毎日)        │               │   <Iceberg のデータ>      │
-┌──────────────┐  POST /mcp         │ - /mcp を中継         │               └──────────────────────────┘
-│ Claude Code   │ ─────────────────▶ │                     │                          ▲
-│ (どこからでも)  │                    └────────┬───────────┘                          │ Iceberg REST
-└──────────────┘                              │ Durable Object                        │ (API トークン)
-                                              ▼                               ┌──────────────────┐
-                                    ┌────────────────────┐                    │ Basin Catalog     │
-                                    │ Container           │ ─────────────────▶ │ (旧 R2 Data       │
-                                    │ pdp mcp --http      │                    │  Catalog)         │
-                                    │ DuckDB + context/   │                    │ compaction などは  │
-                                    └────────────────────┘                    │ 自動              │
-                                                                              └──────────────────┘
+ スマホ / PC                          Cloudflare
+┌──────────────┐  PUT /inbox/x.csv   ┌────────────────────┐
+│ ショートカット │ ──────────────────▶ │ Worker              │
+│ curl          │ ◀── 200 / 422 ───── │ - Bearer 認証        │
+└──────────────┘     (検査の結果)     │ - cron (毎日)        │
+┌──────────────┐  POST /mcp          │ - コンテナに中継      │
+│ Claude Code   │ ──────────────────▶ │ - State に触らない    │
+│ (どこからでも)  │                     └────────┬───────────┘
+└──────────────┘                               │ Durable Object
+                                               ▼
+                                     ┌────────────────────┐  Iceberg REST   ┌──────────────────┐
+                                     │ Container           │ ─────────────▶ │ Basin Catalog     │
+                                     │ pdp mcp --http      │  (API トークン)  │ (旧 R2 Data       │
+                                     │ - 元ファイルの検査   │                 │  Catalog)         │
+                                     │ - 取り込み          │                 │ compaction などは  │
+                                     │ - DuckDB + context/ │                 │ 自動              │
+                                     └─────────┬──────────┘                 └────────┬─────────┘
+                                               │ S3 API (元ファイル)                   │
+                                               ▼                                     ▼
+                                     ┌────────────────────────────────────────────────────────┐
+                                     │ R2 バケット pdp:  inbox/ (元ファイル)  +  Iceberg のデータ  │
+                                     └────────────────────────────────────────────────────────┘
   手元: uv run pdp ... (PDP_PROFILE=basin) も、同じカタログを直接読む。R2 は転送料がかからない
 ```
 
@@ -32,15 +38,15 @@ Cloudflare は 2026-10-01 に、データまわりの製品を Basin という�
 | データ | R2 (Iceberg の Parquet) | — |
 | カタログ | Basin Catalog (Iceberg REST、API トークン) | `pdp/lake.py` の `basin` |
 | 元ファイル | 同じ R2 バケットの `inbox/` | `PDP_RAW=r2://pdp` |
-| 入口 | Worker (認証、アップロード、cron、MCP の中継) | `cloudflare/src/index.ts` |
-| エンジン | Container の中の DuckDB (`pdp mcp --http`) | `Dockerfile` |
+| 入口 | Worker (認証、cron、コンテナへの中継) | `cloudflare/src/index.ts` |
+| 検査、取り込み、エンジン | Container の中の `pdp mcp --http --allow-ingest` (DuckDB) | `Dockerfile` |
 | 意味 (コンテキスト) | git の `context/`。イメージに焼き込む | `context/` |
 | 手元からの分析 | DuckDB (`PDP_PROFILE=basin uv run pdp ...`) | `profiles/basin.env.example` |
 
 ### 流れ
 
-- **元ファイルを入れる**: `PUT /inbox/money_2026-12.csv` (Bearer トークンつき)。Worker が R2 の `inbox/` に置く。スマホのショートカットや、手元の `curl` から送れる。手元にファイルがあるなら `PDP_PROFILE=basin uv run pdp push-raw` でもよい
-- **取り込む**: Worker の cron が毎日コンテナの `POST /ingest` を呼び、コンテナが `pdp ingest` を走らせる。R2 の `inbox/` を読み、Basin Catalog のテーブルに追記する。今すぐなら `POST /ingest`
+- **元ファイルを入れる**: `PUT /inbox/money_2026-12.csv` (Bearer トークンつき)。Worker がコンテナに渡し、コンテナがパイプラインで変換してみて検査する (主キーの重なり、列がまるごと NULL になった、など)。通れば R2 の `inbox/` に置いて 200、通らなければ置かずに 422 と理由を返す。スマホのショートカットや、手元の `curl` から送れる。手元にファイルがあるなら `PDP_PROFILE=basin uv run pdp check <file>` で同じ検査をしてから `pdp push-raw` でもよい
+- **取り込む**: Worker の cron が毎日コンテナの `POST /ingest` を呼び、コンテナが `pdp ingest` を走らせる。R2 の `inbox/` を読み、Basin Catalog のテーブルに追記する。今すぐなら `POST /ingest`。パイプラインを直したあとは `POST /ingest?reprocess=1`
 - **聞く**: Claude Code などから `https://<自分のドメイン>/mcp` に MCP でつなぐ。Worker が認証してコンテナに渡し、コンテナの `pdp` が `model.*` の VIEW、metric、caveats を使って答える。ローカルの MCP と同じツール (`get_context`、`query_metric`、`run_sql`)
 - **コンテキストを直す**: `context/` を git で直し、`pdp lint` を通してから `wrangler deploy` する。イメージに焼き込むので、デプロイされている意味と git の履歴が揃う
 
@@ -57,9 +63,10 @@ Basin SQL が向くのは、ダッシュボードやスマホからの単発の�
 ## 置き方の決めごと
 
 - **バケットは 1 つ**: Basin Catalog を有効にしたバケット `pdp` に、Iceberg のデータと `inbox/` の両方を置く。分けたければ `PDP_RAW_BUCKET` で別にできる
-- **秘密は 3 種類**: Worker の `MCP_TOKEN` (入口)、`PDP_BASIN_TOKEN` (カタログ。R2 と Basin Catalog の権限)、`PDP_R2_ACCESS_KEY` / `PDP_R2_SECRET_KEY` (コンテナが `r2://pdp/inbox/` を読むための S3 API の鍵)。どれも `wrangler secret put` で入れる
+- **秘密は 3 種類**: Worker の `MCP_TOKEN` (入口)、`PDP_BASIN_TOKEN` (カタログ。R2 と Basin Catalog の権限)、`PDP_R2_ACCESS_KEY` / `PDP_R2_SECRET_KEY` (コンテナが `r2://pdp/inbox/` を読み書きするための S3 API の鍵)。どれも `wrangler secret put` で入れる
 - **入口は自分のドメインだけ**: `workers_dev: false`。Cloudflare Access を前に置くなら、Access が OAuth を受け持てる (Cloudflare の [MCP サーバを Access で守る手順](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/secure-mcp-servers/))。この Worker は Bearer トークンだけを見ている。Access の JWT の検証は書いていない
-- **書き込みはコンテナの中だけ**: MCP のツールは読み取り専用のまま。取り込み (`/ingest`) は MCP のツールにせず、Worker の cron と、認証つきの `POST /ingest` からだけ呼ぶ
+- **State に触るのはコンテナだけ**: Worker は R2 のバインディングを持たず、認証して中継するだけ。書き込み (`PUT /inbox`、`POST /ingest`) は MCP のツールにせず、Worker の cron と、認証つきのリクエストからだけ呼ぶ。MCP のツールは読み取り専用で、`sensitivity: secret` のデータセットと列はエージェントに見せない
+- **外すのは手元から**: 間違えて入れたファイルを外す (`pdp forget`) のは、手元の CLI から。HTTP には出していない
 
 ## 組み立て方
 
@@ -122,12 +129,12 @@ Cloudflare のアカウントは使っていない。手元で確かめたのは
 | Worker の型 | `npx tsc --noEmit` | エラーなし |
 | 認証 | `wrangler dev` に、トークンなしと違うトークンで `/mcp` | どちらも 401 |
 | MCP の中継 | `wrangler dev` → コンテナ (`docker run`) → RustFS + REST カタログ | ツール 3 つが動き、集計がローカルと同じ |
-| 元ファイルの受け取り | `PUT /inbox/money_2026-12.csv` | ローカルの R2 (miniflare) に入った。`..%2Fetc%2Fpasswd` は 400 |
+| 元ファイルの受け取り | `PUT /inbox/...` → コンテナの検査 → raw (RustFS) | 通るものは置かれ、形式が変わったものは 422 で置かれない ([OPERATIONS.md](OPERATIONS.md))。`..%2Fetc%2Fpasswd` は 400 |
 | cron | `wrangler dev --test-scheduled` で scheduled を起動 | コンテナの `/ingest` が 200 |
-| 取り込みから MCP まで | 12 月の CSV を raw に置き、Worker の `/ingest` を呼び、MCP の `query_metric` | 12 月の支出 2,480 円が返った |
+| 取り込みから MCP まで | 12 月の 1 か月をダミーデータで回した ([OPERATIONS.md](OPERATIONS.md)) | 想定どおり (0 件の食い違い) |
 | コンテナのイメージ | `docker build` (1.55 GB) と `docker run` | 起動し、`pdp mcp --http` が動いた |
 
-手元ではコンテナの代わりに、`.dev.vars` の `PDP_ORIGIN` で、手元で動かしたコンテナ (`docker run --network host`) に渡している。
+手元ではコンテナの代わりに、`.dev.vars` か `--var` の `PDP_ORIGIN` で、手元の `pdp mcp --http` (か `docker run --network host` のコンテナ) に渡している。`docker run` で試したのは、アップロードの検査を足す前のコード。
 
 ## 確かめていないこと
 

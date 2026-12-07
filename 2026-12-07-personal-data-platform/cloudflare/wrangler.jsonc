@@ -1,5 +1,6 @@
 // pdp を Cloudflare で動かす。Worker が入口 (認証、元ファイルの受け取り、cron) で、
-// 集計はコンテナの中の pdp (DuckDB + Basin Catalog) がやる。データは R2。
+// 元ファイルの検査と保存、取り込み、集計はコンテナの中の pdp (DuckDB + Basin Catalog) がやる。データは R2。
+// Worker は R2 に触らないので、R2 のバインディングは持たない (元ファイルは R2 の S3 API でコンテナが置く)。
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pdp",
@@ -9,9 +10,6 @@
   "observability": { "enabled": true },
   // 手元の wrangler dev ではコンテナを立てず、.dev.vars の PDP_ORIGIN (手元の pdp mcp --http) に渡す
   "dev": { "enable_containers": false },
-
-  // 元ファイルを置く R2 バケット。Basin Catalog を有効にしたバケットと同じでよい (inbox/ 以下に置く)
-  "r2_buckets": [{ "binding": "RAW", "bucket_name": "pdp" }],
 
   // 毎日 03:17 (JST) に取り込む
   "triggers": { "crons": ["17 18 * * *"] },
@@ -32,7 +30,7 @@
   // 秘密でない設定。秘密は wrangler secret put で:
   //   MCP_TOKEN          MCP クライアントと元ファイルのアップロードに使う Bearer トークン
   //   PDP_BASIN_TOKEN    Basin Catalog の API トークン
-  //   PDP_R2_ACCESS_KEY  R2 の S3 API の鍵 (コンテナが r2://pdp/inbox/ を読む)
+  //   PDP_R2_ACCESS_KEY  R2 の S3 API の鍵 (コンテナが r2://pdp/inbox/ を読み書きする)
   //   PDP_R2_SECRET_KEY
   "vars": {
     "PDP_BASIN_CATALOG_URI": "<wrangler basin catalog enable pdp の Catalog URI>",

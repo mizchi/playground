@@ -2,12 +2,14 @@
  * pdp の入口になる Worker。
  *
  *   POST/GET/DELETE /mcp   MCP (streamable HTTP)。コンテナの pdp にそのまま渡す
- *   PUT /inbox/<name>      元ファイル (CSV など) を R2 の inbox/ に置く。iOS のショートカットなどから送る
- *   POST /ingest           取り込みを今すぐ走らせる
+ *   PUT /inbox/<name>      元ファイル (CSV など) を送る。コンテナが検査して、通れば R2 の inbox/ に置く。
+ *                          通らなければ 422 と理由が返る (iOS のショートカットなどで、送った場で分かる)
+ *   POST /ingest           取り込みを今すぐ走らせる (?reprocess=1 で古いパイプラインの分も)
  *   GET /healthz           Worker が動いているか (認証なし、中身は返さない)
  *   cron                   毎日、取り込みを走らせる
  *
  * /healthz 以外は Authorization: Bearer <MCP_TOKEN> が要る。
+ * Worker は State (R2 と Basin Catalog) に触らない。読み書きはすべてコンテナの pdp がやる。
  * 開発中は PDP_ORIGIN (例: http://127.0.0.1:8765) を .dev.vars に書くと、コンテナの代わりに手元の
  * `pdp mcp --http` に渡す。
  */
@@ -15,7 +17,6 @@ import { Container, getContainer } from "@cloudflare/containers";
 
 export interface Env {
   PDP: DurableObjectNamespace<PdpContainer>;
-  RAW: R2Bucket;
   MCP_TOKEN: string;
   PDP_BASIN_CATALOG_URI: string;
   PDP_BASIN_WAREHOUSE: string;
@@ -95,14 +96,13 @@ export default {
       return toPdp(request, env, "/mcp");
     }
     if (url.pathname === "/ingest" && request.method === "POST") {
-      return toPdp(request, env, "/ingest");
+      return toPdp(request, env, "/ingest" + url.search);
     }
     const m = url.pathname.match(/^\/inbox\/([^/]+)$/);
     if (m && request.method === "PUT") {
       const name = decodeURIComponent(m[1]);
       if (!INBOX_NAME.test(name)) return json({ error: "file name must look like money_2026-12.csv" }, 400);
-      const obj = await env.RAW.put(`inbox/${name}`, request.body);
-      return json({ key: obj?.key, size: obj?.size, etag: obj?.etag });
+      return toPdp(request, env, `/inbox/${encodeURIComponent(name)}`);
     }
     return json({ error: "not found" }, 404);
   },

@@ -1,0 +1,102 @@
+--- a/context/glossary.md
++++ b/context/glossary.md
+@@ -6,4 +6,5 @@
+ - **振替**: 自分の口座の間でお金を動かしただけのもの。`is_transfer = true`。
+ - **固定費**: 家賃 (`住居`) とサブスク (`サブスク`)。
+ - **変動費**: 支出のうち固定費以外。
++- **予定が多い日**: 仕事の予定 (`calendar = '仕事'`) が 3 件以上の日。件名は secret なので、件数と長さだけで見る。
+ - **前の晩の睡眠**: `model.daily` の `sleep_minutes`。その日の朝に目覚めた分なので、日付はずらさずに使う。
+--- a/context/model.yaml
++++ b/context/model.yaml
+@@ -114,6 +114,41 @@
+         description: 記録がある日数。
+         expression: { sql: "COUNT(*)" }
+ 
++  - name: events
++    source: calendar.events
++    description: カレンダーの予定。カレンダーアプリのエクスポート (1 年分を 1 ファイル) から取り込む。
++    grain: 1 行 = 1 件の予定。終日の予定は入れない
++    primary_key: [event_id]
++    sensitivity: private
++    pipeline: pipelines/calendar.events.sql
++    fields:
++      - name: event_id
++        description: カレンダーアプリの予定の UID。
++      - name: event_date
++        description: 予定の日。
++        dimension: { is_time: true }
++      - name: start_time
++        description: 開始時刻。
++      - name: duration_minutes
++        description: 予定の長さ (分)。
++        unit: minute
++      - name: title
++        description: 件名。人の名前が入る。数えるときは calendar を使う。
++        sensitivity: secret
++      - name: calendar
++        description: どのカレンダーの予定か。
++        values:
++          仕事: 仕事の予定 (会議、1on1、会食)
++          私用: 私用の予定
++    metrics:
++      - name: event_count
++        description: 予定の件数。
++        expression: { sql: "COUNT(*)" }
++      - name: work_hours_in_meetings
++        description: 仕事の予定に使った時間 (時間)。
++        expression: { sql: "ROUND(SUM(duration_minutes) / 60.0, 1)" }
++        filter: "calendar = '仕事'"
++
+ relationships:
+   - name: transactions_on_day
+     from: transactions
+@@ -123,3 +158,10 @@
+     description: >-
+       取引の日の健康記録。記録がない日があるので LEFT JOIN にする。
+       「前の晩の睡眠」と「その日の支出」は同じ日付で結べる (day の睡眠は前の晩の分)。
++  - name: events_on_day
++    from: events
++    from_columns: [event_date]
++    to: daily
++    to_columns: [day]
++    description: >-
++      予定の日の健康記録。予定がない日は events に行がないので、日ごとに数えるときは daily から LEFT JOIN する。
+--- a/context/queries/busy_days_eating_out.sql
++++ b/context/queries/busy_days_eating_out.sql
+@@ -0,0 +1,23 @@
++-- question: 仕事の予定が多い日は、外食が増えるか
++-- verified: 2026-12-31
++-- note: 健康記録がある日だけを数える (予定も外食もない日を含めるため、daily から結ぶ)。予定の件名は使わない
++WITH work AS (
++    SELECT event_date AS day, COUNT(*) AS n
++    FROM model.events
++    WHERE calendar = '仕事'
++    GROUP BY ALL
++), eat_out AS (
++    SELECT txn_date AS day, COUNT(*) AS n
++    FROM model.transactions
++    WHERE category = '外食'
++    GROUP BY ALL
++)
++SELECT
++    CASE WHEN COALESCE(w.n, 0) >= 3 THEN '3 件以上' ELSE '2 件以下' END AS work_events,
++    COUNT(*) AS days,
++    ROUND(AVG(COALESCE(e.n, 0)), 2) AS eat_out_per_day
++FROM model.daily AS d
++LEFT JOIN work AS w USING (day)
++LEFT JOIN eat_out AS e USING (day)
++GROUP BY ALL
++ORDER BY ALL
+--- a/pipelines/calendar.events.sql
++++ b/pipelines/calendar.events.sql
+@@ -0,0 +1,10 @@
++-- source: inbox/calendar_*.csv
++-- カレンダーアプリのエクスポート (1 年分を 1 ファイル)。件名は secret (context/model.yaml)。
++SELECT
++    "UID"                                                    AS event_id,
++    "日付"::DATE                                             AS event_date,
++    "開始"::TIME                                             AS start_time,
++    date_diff('minute', "開始"::TIME, "終了"::TIME)          AS duration_minutes,
++    "件名"                                                   AS title,
++    "カレンダー"                                             AS calendar
++FROM read_csv($source_file, header = true, all_varchar = true)

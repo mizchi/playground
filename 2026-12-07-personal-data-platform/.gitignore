@@ -7,3 +7,4 @@ warehouse/
 # 自分の環境の設定 (example からコピーしたもの)
 profiles/s3tables.env
 profiles/basin.env
+.drill/

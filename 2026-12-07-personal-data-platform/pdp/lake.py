@@ -10,9 +10,13 @@
 設定は環境変数 `PDP_*`。`PDP_PROFILE=<name>` なら `profiles/<name>.env` を先に読む (既にある環境変数が勝つ)。
 profile には秘密を書かない。鍵は環境変数か、AWS なら通常の認証情報 (AWS_PROFILE など) から渡す。
 ほかのコードはテーブル名 (`finance.transactions`) しか知らない。
+
+`PDP_HOME` を指定すると、context/、pipelines/、inbox/、warehouse/ をそこから読む (既定はこのリポジトリ)。
+運用の練習 (scripts/drill/) のように、コードはそのままで、別のコンテキストで動かすとき用。
 """
 
 import datetime as dt
+import json
 import os
 import pathlib
 from dataclasses import dataclass, field
@@ -20,7 +24,8 @@ from dataclasses import dataclass, field
 import duckdb
 from pyiceberg.catalog import load_catalog
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+CODE = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(os.environ.get("PDP_HOME") or CODE).resolve()
 WAREHOUSE = ROOT / "warehouse"
 
 
@@ -28,7 +33,7 @@ def _load_profile() -> None:
     name = os.environ.get("PDP_PROFILE")
     if not name:
         return
-    for line in (ROOT / "profiles" / f"{name}.env").read_text().splitlines():
+    for line in (CODE / "profiles" / f"{name}.env").read_text().splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             key, value = line.split("=", 1)
@@ -214,19 +219,27 @@ def duck(b: Backend | None = None) -> duckdb.DuckDBPyConnection:
     return con
 
 
-def engine(cat=None, b: Backend | None = None) -> duckdb.DuckDBPyConnection:
-    """カタログにあるテーブルを、`namespace.table` の名前で引ける DuckDB 接続を返す。"""
+def engine(cat=None, b: Backend | None = None, hide: dict[str, list[str] | None] | None = None):
+    """カタログにあるテーブルを、`namespace.table` の名前で引ける DuckDB 接続を返す。
+
+    hide は {テーブル名: 見せない列}。列が None なら、そのテーブルの VIEW を作らない (エージェント用の接続で使う)。
+    """
     b = b or backend()
     cat = cat or catalog(b)
+    hide = hide or {}
     con = duck(b)
     for name in table_names(cat):
+        if name in hide and hide[name] is None:
+            continue
         ns, tbl = name.split(".")
         if b.attached:
             src = f'lake."{ns}"."{tbl}"'
         else:
             src = f"iceberg_scan({_q(cat.load_table(name).metadata_location.removeprefix('file://'))})"
+        cols = ", ".join(f'"{c}"' for c in hide.get(name) or [])
+        star = f"* EXCLUDE ({cols})" if cols else "*"
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{ns}"')
-        con.execute(f'CREATE VIEW "{ns}"."{tbl}" AS SELECT * FROM {src}')
+        con.execute(f'CREATE VIEW "{ns}"."{tbl}" AS SELECT {star} FROM {src}')
     return con
 
 
@@ -247,6 +260,29 @@ def lock_down(con: duckdb.DuckDBPyConnection, cat=None, b: Backend | None = None
     con.execute("SET lock_configuration = true")
 
 
+def _raw_bucket(b: Backend):
+    import boto3
+
+    if "://" not in b.raw_root or not b.raw_s3:
+        raise ValueError(f"raw_root がオブジェクトストレージではない: {b.raw_root} (PDP_RAW=s3://<bucket> を設定する)")
+    bucket, _, prefix = b.raw_root.split("://", 1)[1].partition("/")
+    return boto3.client("s3", **b.raw_s3), bucket, prefix.strip("/")
+
+
+def put_raw(name: str, body: bytes, b: Backend | None = None) -> str:
+    """元ファイルを 1 つ、raw_root の inbox/ に置く。置いた場所を返す。"""
+    b = b or backend()
+    if "://" not in b.raw_root:
+        path = pathlib.Path(b.raw_root) / "inbox" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return str(path)
+    s3, bucket, prefix = _raw_bucket(b)
+    key = "/".join(x for x in (prefix, "inbox", name) if x)
+    s3.put_object(Bucket=bucket, Key=key, Body=body)
+    return f"{b.raw_root.rstrip('/')}/inbox/{name}"
+
+
 def push_raw(b: Backend | None = None, log=print) -> int:
     """ローカルの inbox/ を、backend の raw_root (s3://<bucket> か r2://<bucket>) の inbox/ に上げる。
 
@@ -254,16 +290,11 @@ def push_raw(b: Backend | None = None, log=print) -> int:
     """
     import hashlib
 
-    import boto3
-
     b = b or backend()
-    if "://" not in b.raw_root or not b.raw_s3:
-        raise ValueError(f"raw_root がオブジェクトストレージではない: {b.raw_root} (PDP_RAW=s3://<bucket> を設定する)")
-    bucket, _, prefix = b.raw_root.split("://", 1)[1].partition("/")
-    s3 = boto3.client("s3", **b.raw_s3)
+    s3, bucket, prefix = _raw_bucket(b)
     pushed = 0
     for f in sorted((ROOT / "inbox").glob("*")):
-        key = "/".join(x for x in (prefix.strip("/"), "inbox", f.name) if x)
+        key = "/".join(x for x in (prefix, "inbox", f.name) if x)
         body = f.read_bytes()
         try:
             etag = s3.head_object(Bucket=bucket, Key=key)["ETag"].strip('"')
@@ -277,12 +308,79 @@ def push_raw(b: Backend | None = None, log=print) -> int:
     return pushed
 
 
-def run_select(con: duckdb.DuckDBPyConnection, sql: str):
-    """SELECT 文を 1 つだけ実行する。それ以外 (COPY, ATTACH, SET, 複数文など) は拒否する。"""
+SAFE_TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
+
+
+def relations(con: duckdb.DuckDBPyConnection, sql: str) -> list[str]:
+    """SQL が読むテーブルと表関数を、DuckDB の構文木 (json_serialize_sql) から集める。CTE の名前は除く。"""
+    tree = json.loads(con.sql("SELECT json_serialize_sql($sql)", params={"sql": sql}).fetchall()[0][0])
+    if tree.get("error"):
+        raise ValueError(f"この形の SQL は使えない (SELECT で書く): {tree.get('error_message', '')}")
+    ctes, found = set(), []
+
+    def walk(x):
+        if isinstance(x, dict):
+            for item in (x.get("cte_map") or {}).get("map", []):
+                ctes.add(item["key"])
+            if x.get("type") == "BASE_TABLE":
+                found.append(".".join(p for p in (x.get("catalog_name"), x.get("schema_name"), x["table_name"]) if p))
+            elif x.get("type") == "TABLE_FUNCTION":
+                fn = (x.get("function") or {}).get("function_name", "?")
+                found.append(f"{fn}()")
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(tree)
+    return [r for r in found if r not in ctes]
+
+
+def run_select(con: duckdb.DuckDBPyConnection, sql: str, allowed: set[str] | None = None):
+    """SELECT 文を 1 つだけ実行する。それ以外 (COPY, ATTACH, SET, 複数文など) は拒否する。
+
+    allowed を渡すと、読んでよいテーブル (VIEW) をその名前だけに絞る (エージェント用)。
+    lake.<ns>.<table> (カタログを直接) や、ファイルを読む表関数は、名前が allowed になければ拒否する。
+    """
     stmts = con.extract_statements(sql)
     if len(stmts) != 1 or stmts[0].type != duckdb.StatementType.SELECT:
         raise ValueError("SELECT 文を 1 つだけ渡してください")
+    if allowed is not None:
+        bad = [r for r in relations(con, sql) if r not in allowed and r.removesuffix("()") not in SAFE_TABLE_FUNCTIONS]
+        if bad:
+            raise ValueError(f"読めないテーブル: {', '.join(bad)} (使えるのは {', '.join(sorted(allowed))})")
     return con.sql(sql)
+
+
+def lineage(t) -> list:
+    """いまのスナップショットに至るスナップショットを、古い順に返す (巻き戻した枝は含めない)。"""
+    chain, snap = [], t.current_snapshot()
+    while snap:
+        chain.append(snap)
+        snap = t.snapshot_by_id(snap.parent_snapshot_id) if snap.parent_snapshot_id else None
+    return chain[::-1]
+
+
+def history(cat, name: str) -> list[dict]:
+    """テーブルの取り込みの履歴。どのスナップショットが、どの元ファイルで、何行足したか消したか。"""
+    out = []
+    for s in lineage(cat.load_table(name)):
+        sm = s.summary
+        out.append(
+            {
+                "snapshot_id": s.snapshot_id,
+                "time": dt.datetime.fromtimestamp(s.timestamp_ms / 1000).isoformat(timespec="seconds"),
+                "operation": sm.operation.value if sm else "?",
+                "added": int(sm.get("added-records") or 0) if sm else 0,
+                "deleted": int(sm.get("deleted-records") or 0) if sm else 0,
+                "total": int(sm.get("total-records") or 0) if sm else 0,
+                "source_file": sm.get("pdp.source_file") if sm else None,
+                "forget_file": sm.get("pdp.forget_file") if sm else None,
+                "reason": sm.get("pdp.reason") if sm else None,
+            }
+        )
+    return out
 
 
 def table_info(cat, name: str) -> dict:

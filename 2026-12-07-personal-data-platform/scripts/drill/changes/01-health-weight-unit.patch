@@ -1,0 +1,14 @@
+--- a/pipelines/health.daily.sql
++++ b/pipelines/health.daily.sql
+@@ -1,9 +1,10 @@
+ -- source: inbox/health_*.csv
+ -- ヘルスケアアプリの日次エクスポート。体重は測らなかった日は空文字なので NULL にする。
++-- 2026-12 のアプリの更新から、体重が "66.2kg" のように単位つきで出る。どちらの形式でも読む。
+ SELECT
+     "date"::DATE                                AS day,
+     "steps"::INTEGER                            AS steps,
+     "sleep_min"::INTEGER                        AS sleep_minutes,
+-    TRY_CAST(NULLIF("weight_kg", '') AS DOUBLE) AS weight_kg,
++    TRY_CAST(NULLIF(regexp_replace("weight_kg", '\s*kg$', ''), '') AS DOUBLE) AS weight_kg,
+     "source"                                    AS device
+ FROM read_csv($source_file, header = true, all_varchar = true)
