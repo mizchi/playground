@@ -1,0 +1,32 @@
+# 期間つきの注意。データを見て気づいたことを、気づいた日と一緒に残す。
+# action: exclude なら metric の集計から自動で除く。warn なら結果に添えて返す。
+# fields を書くと、その列を使う metric にだけ添える (省略するとそのデータセットの全 metric)。
+caveats:
+  - id: card-switch-duplicates
+    dataset: transactions
+    period: { from: 2026-06-01, to: 2026-06-14 }
+    action: exclude
+    exclude_where: "account = 'card_old'"
+    note: >-
+      カードを切り替えたとき、家計簿アプリで旧カードを連携し直したら、新カードの明細が旧カードにも入った。
+      この期間の旧カードの行は重複なので除く。
+    noticed: 2026-07-12
+
+  - id: steps-device-change
+    dataset: daily
+    period: { from: 2026-06-01 }
+    action: warn
+    fields: [steps]
+    note: >-
+      歩数計を band_v1 から watch_v2 に替えた。watch_v2 は同じ歩き方でも 1 割ほど多く出る。
+      2026-06-01 をまたいで歩数を比べるときは割り引いて読む。
+    noticed: 2026-06-20
+
+  - id: not-worn-trip
+    dataset: daily
+    period: { from: 2026-08-10, to: 2026-08-16 }
+    action: warn
+    note: >-
+      旅行中で歩数計を着けておらず、この期間は行がない (0 歩ではない)。
+      平均は記録がある日だけで取っているので、期間の合計を日数で割った値とは違う。
+    noticed: 2026-08-20

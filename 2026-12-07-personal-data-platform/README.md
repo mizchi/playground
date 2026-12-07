@@ -1,0 +1,144 @@
+# personal-data-platform
+
+自分用のデータ分析基盤の設計と、ローカルで動く最小の試作。
+
+「足回りは DuckDB、S3、Iceberg でよい。主戦場はその上のコンテキスト層」「データ基盤の競争は Engine から State へ移る」という議論を、自分用の基盤に当てはめるとどうなるかを考えた。設計の理由と、これから決めることは [DESIGN.md](DESIGN.md) に書いた。
+
+## まとめ
+
+- **State は全部自分で持ち、エンジンは使い捨てにする。** データとスナップショットは Iceberg に、意味・注意・用語・検証済みのクエリは git のテキスト (`context/`) に置く。エンジン (いまは DuckDB) は、テーブル名しか知らない
+- **コンテキスト層は、書いたことが集計に効く形にする。** caveat の除外は VIEW になり、metric は SQL になり、注意は結果に添えて返る。同じものが LLM 向けの Markdown (`pdp bundle`) と MCP のツールになる
+- **lint で、コンテキストが古くなったのを実データから見つける。** 新しいカテゴリが出てきた、列が消えた、caveat が何にも当たらなくなった、を検出する
+- 合成データで試すと、コンテキストなしの素朴な SQL は 2026-06 の支出を **2.4 倍** に数えた (624,630 円。正しくは 259,700 円)。睡眠の日付の意味を 1 日取り違えると、「睡眠が短い日は外食が倍になる」という傾向が見えなくなった
+
+## 構成
+
+```
+context/            コンテキスト層 (正。git で管理する)
+  model.yaml          データセット、列、値の意味、metric、関係 (Apache Ossie 風)
+  caveats.yaml        期間つきの注意 (exclude: 集計から除く / warn: 答えに添える)
+  glossary.md         用語
+  queries/*.sql       検証済みのクエリ (問いと SQL)
+pipelines/*.sql     元ファイル → テーブルの変換 (<namespace>.<table>.sql)
+pdp/                CLI と MCP サーバ
+  lake.py             カタログ (PyIceberg の SQLite) と DuckDB。S3 に移すときはここだけ替える
+  ingest.py           取り込み (1 ファイル = 1 スナップショット、冪等、置き換え可)
+  context.py          context の読み込み、model.* の VIEW、metric のコンパイル、doc の書き写し
+  lint.py             context と実データの食い違いの検査
+  bundle.py           LLM に渡す Markdown
+  mcp_server.py       get_context / query_metric / run_sql (読み取り専用)
+scripts/
+  gen_synthetic.py    合成データ (家計簿アプリとヘルスケアアプリの月次 CSV)
+  demo.sh             通しのデモ
+  drift_demo.sh       コンテキストが古くなるのを lint が見つけるデモ
+  engine_swap.py      DuckDB と PyIceberg で同じ答えになるかの確認
+  mcp_smoke.py        MCP サーバを stdio で起動してツールを呼ぶ
+examples/bundle.md  pdp bundle の出力例
+```
+
+`inbox/` (元ファイル) と `warehouse/` (Iceberg のデータとカタログ) は生成物なので git に入れていない。
+
+## 動かし方
+
+Python 3.13 と [uv](https://docs.astral.sh/uv/) が要る。初回は DuckDB の iceberg 拡張をダウンロードする。
+
+```bash
+cd 2026-12-07-personal-data-platform
+```
+
+```bash
+./scripts/demo.sh
+```
+
+```bash
+./scripts/drift_demo.sh
+```
+
+`drift_demo.sh` は warehouse にデータを足すので、戻すときは `demo.sh` をもう一度実行する。
+
+個別のコマンド:
+
+```bash
+uv run pdp ingest                                   # inbox/ の新しいファイルを取り込む
+uv run pdp catalog                                  # テーブルの一覧
+uv run pdp metric spending_jpy --by month --sql     # metric を集計 (生成した SQL も出す)
+uv run pdp metric avg_steps --from 2026-05-01 --to 2026-06-30
+uv run pdp sql "SELECT category, COUNT(*) FROM model.transactions GROUP BY ALL"
+uv run pdp lint                                     # error があれば終了コード 1
+uv run pdp sync-docs                                # context の説明を Iceberg の列の doc に写す
+uv run pdp bundle -o CONTEXT.md                     # LLM 向けの Markdown
+```
+
+Claude Code から MCP サーバとして使う:
+
+```bash
+claude mcp add pdp -- uv run --directory "$PWD" pdp mcp
+```
+
+## 結果
+
+合成データは 2026-01〜11 の 11 か月分 (明細 955 行、日次の健康記録 327 行)。文脈を知らないと集計を誤る癖を、わざと入れてある (`scripts/gen_synthetic.py` の冒頭)。
+
+### 素朴な SQL と metric (2026-06 の支出)
+
+| | 金額 |
+|---|---|
+| 素朴な SQL (出金の合計) | 624,630 円 |
+| `pdp metric spending_jpy` | 259,700 円 |
+
+差の内訳 (2026-06 の明細):
+
+| 種類 | 出金 | 素朴な SQL | metric |
+|---|---|---|---|
+| 本来の支出 | 260,820 円 | 数える | 数える |
+| 返品 (入金) | 1,120 円 | 数えない | 差し引く |
+| カード引き落とし (5 月分のカード代金) | 253,990 円 | 数える | 振替なので除く |
+| 貯蓄預金への移動 | 50,000 円 | 数える | 振替なので除く |
+| カード切替で重複した旧カードの行 (32 行) | 59,820 円 | 数える | caveat で除く |
+
+カード引き落としを数えると、カードで払った分を二重に数えることになる。どれも「データを見ればわかる」ことではなく、家計簿の付け方を知っていればわかること。`context/` に書いておけば、人もエージェントも同じ定義で集計する。
+
+### 列の意味 (睡眠の日付)
+
+`health.daily` の `sleep_minutes` は、その日の朝に目覚めた分 (前の晩の睡眠)。この意味どおりに同じ日付で結ぶと、睡眠が 6 時間未満の日は外食が多い。「前の晩」だからと 1 日ずらして結ぶと、差が消える。
+
+| 前の晩の睡眠 | 日数 | 外食 (回/日)、同じ日付で結ぶ (正しい) | 外食 (回/日)、1 日ずらして結ぶ |
+|---|---|---|---|
+| 6 時間以上 | 284 | 0.30 | 0.34 |
+| 6 時間未満 | 43 | 0.58 | 0.33 |
+
+### caveats が答えに添えられる
+
+`pdp metric avg_steps --by quarter` は、期間が重なる注意を結果に添える。
+
+```
+注意 [steps-device-change] 歩数計を band_v1 から watch_v2 に替えた。watch_v2 は同じ歩き方でも 1 割ほど多く出る。...
+注意 [not-worn-trip] 旅行中で歩数計を着けておらず、この期間は行がない (0 歩ではない)。...
+```
+
+`--from 2026-01-01 --to 2026-03-31` のように期間が重ならなければ添えない。`fields: [steps]` の注意は、歩数を使わない metric (`avg_sleep_hours` など) には添えない。
+
+### lint がコンテキストの古さを見つける
+
+`drift_demo.sh` で、12 月の CSV に context にないカテゴリ (医療、ポイント) を入れて取り込むと:
+
+```
+warn  datasets.transactions.fields.category: 説明のない値がある: ポイント, 医療
+```
+
+同じ名前で中身が変わったファイル (11 月を取り直して 1 行増えた) は、そのファイルの分だけ置き換わる (81 行 → 82 行、重複しない)。
+
+### エンジンの差し替え
+
+同じ Iceberg テーブルを DuckDB (`iceberg_scan`) と PyIceberg + pyarrow で読み、2026-06 の (caveat を当てない) 支出を比べた。どちらも 110 行、319,520 円。最初のスナップショット (`money_2026-01.csv` だけの時点) も、どちらも 96 行で一致した。
+
+### MCP
+
+`scripts/mcp_smoke.py` で、MCP サーバを stdio で起動し、エージェントと同じ経路でツールを呼んだ。`query_metric` は SQL、結果、添えるべき caveats、除外した caveats を返す。`run_sql` は COPY と、warehouse の外のファイルを読む SQL を拒否した。
+
+## 注意
+
+- ローカルでしか動かしていない。S3 Tables に移す手順は DESIGN.md に書いたが、試していない
+- データは合成。実データの癖はもっと多いはずで、caveats がどこまで増えるかはわからない
+- `context/model.yaml` の形は Apache Ossie (旧 Open Semantic Interchange) に寄せただけで、準拠はしていない
+- 使ったもの: DuckDB 2.0.1 (iceberg 拡張)、PyIceberg 0.12.0、MCP Python SDK 2.3.0

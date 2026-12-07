@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+# 生成物。scripts/demo.sh で作り直せる
+inbox/
+warehouse/

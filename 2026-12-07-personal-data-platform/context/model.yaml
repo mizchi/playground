@@ -1,0 +1,124 @@
+# 意味のモデル (semantic model)。Apache Ossie (旧 Open Semantic Interchange) の形に寄せた独自の YAML。
+# datasets / fields / metrics / relationships / ai_context は Ossie と同じ考え方。
+# grain, sensitivity, values, pipeline はこの基盤で足したもの。
+version: "0.1"
+name: personal
+description: 自分の家計と健康の記録。家計簿アプリとヘルスケアアプリの月次エクスポートから取り込む。
+ai_context:
+  instructions: |
+    - 集計は、まず metrics を使う。metrics で表せないときだけ SQL を書く。
+    - 金額は円で、符号つき (出金がマイナス、入金がプラス)。「支出」は spending_jpy の定義に従う。
+    - is_transfer = true の行 (カード引き落とし、貯蓄への移動) は、支出にも収入にも数えない。
+    - 答えには、期間が重なる caveats を必ず添える。
+    - 「先月」「今年」などは、今日の日付ではなく、データの最終日を基準に解釈し、その日付を答えに書く。
+
+datasets:
+  - name: transactions
+    source: finance.transactions
+    description: 銀行口座とクレジットカードの入出金の明細。
+    grain: 1 行 = 1 件の入出金
+    primary_key: [txn_id]
+    sensitivity: private
+    pipeline: pipelines/finance.transactions.sql
+    fields:
+      - name: txn_id
+        description: 家計簿アプリが振った明細の ID。
+      - name: txn_date
+        description: 取引日。カードは利用日で、引き落とし日ではない。
+        dimension: { is_time: true }
+      - name: account
+        description: 口座。
+        values:
+          bank: 普通預金 (給与の受け取り、家賃、カードの引き落とし)
+          savings: 貯蓄預金
+          card_old: 旧カード (2026-05-31 まで)
+          card_new: 新カード (2026-06-01 から)
+      - name: merchant
+        description: 明細の内容 (店名など)。家計簿アプリの表記のまま。
+      - name: category
+        description: 家計簿アプリのカテゴリ。
+        values:
+          食費: スーパー、コンビニなど
+          外食: 外食
+          交通: 交通系 IC のチャージ
+          書籍: 本。返品はプラスの金額で同じカテゴリに入る
+          日用品: 日用品
+          家電: 家電
+          サブスク: 毎月の定額サービス
+          住居: 家賃
+          収入: 給与
+          振替: 自分の口座間の移動 (is_transfer = true)
+          カード引き落とし: 銀行からのカード代金の支払い (is_transfer = true)。中身はカード側の明細と同じ
+      - name: amount_jpy
+        description: 金額 (円、符号つき)。出金はマイナス、入金 (給与、返品) はプラス。
+        unit: JPY
+      - name: is_transfer
+        description: 自分の口座間の移動なら true。カード引き落としと貯蓄への移動。支出にも収入にも数えない。
+    metrics:
+      - name: spending_jpy
+        description: 支出 (円)。返品を差し引いた純額。振替と収入は除く。
+        expression: { sql: "-SUM(amount_jpy)" }
+        filter: "NOT is_transfer AND category <> '収入'"
+        ai_context: { synonyms: [支出, 出費, 使った金額, 生活費] }
+      - name: income_jpy
+        description: 収入 (円)。給与のみ。
+        expression: { sql: "SUM(amount_jpy)" }
+        filter: "category = '収入'"
+      - name: savings_rate
+        description: 貯蓄率。1 - 支出 / 収入。給与日 (25 日) の前後で期間を切ると大きく振れるので、月単位以上で見る。
+        expression:
+          sql: >-
+            ROUND(1 - (-SUM(amount_jpy) FILTER (WHERE NOT is_transfer AND category <> '収入'))
+            / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入'), 0), 3)
+      - name: transaction_count
+        description: 明細の件数 (振替を除く)。
+        expression: { sql: "COUNT(*)" }
+        filter: "NOT is_transfer"
+
+  - name: daily
+    source: health.daily
+    description: 1 日ごとの歩数、睡眠、体重。
+    grain: 1 行 = 1 日。記録がない日は行がない
+    primary_key: [day]
+    sensitivity: private
+    pipeline: pipelines/health.daily.sql
+    fields:
+      - name: day
+        description: 日付。睡眠はその日の朝に目覚めた分 (前の晩の睡眠)。
+        dimension: { is_time: true }
+      - name: steps
+        description: 歩数。
+      - name: sleep_minutes
+        description: 睡眠時間 (分)。前の晩に寝た分。
+        unit: minute
+      - name: weight_kg
+        description: 体重 (kg)。測った日だけ値があり、測らなかった日は NULL (0 ではない)。
+        unit: kg
+      - name: device
+        description: 記録した機器。
+        values:
+          band_v1: 2026-05-31 まで
+          watch_v2: 2026-06-01 から
+    metrics:
+      - name: avg_steps
+        description: 1 日あたりの平均歩数 (記録がある日だけで平均)。
+        expression: { sql: "ROUND(AVG(steps))" }
+      - name: avg_sleep_hours
+        description: 1 日あたりの平均睡眠時間 (時間)。
+        expression: { sql: "ROUND(AVG(sleep_minutes) / 60.0, 2)" }
+      - name: avg_weight_kg
+        description: 平均体重 (kg)。測った日だけで平均。
+        expression: { sql: "ROUND(AVG(weight_kg), 1)" }
+      - name: days_recorded
+        description: 記録がある日数。
+        expression: { sql: "COUNT(*)" }
+
+relationships:
+  - name: transactions_on_day
+    from: transactions
+    from_columns: [txn_date]
+    to: daily
+    to_columns: [day]
+    description: >-
+      取引の日の健康記録。記録がない日があるので LEFT JOIN にする。
+      「前の晩の睡眠」と「その日の支出」は同じ日付で結べる (day の睡眠は前の晩の分)。

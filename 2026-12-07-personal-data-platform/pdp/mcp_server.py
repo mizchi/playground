@@ -1,0 +1,100 @@
+"""コンテキスト層を MCP で出す。エージェントは get_context で文脈を読み、query_metric か run_sql で集計する。
+
+どのツールも読み取り専用。SQL は SELECT 1 文だけで、warehouse 以外のファイルとネットワークには触れない。
+コンテキストを直すのは、このサーバではなく context/ のファイル編集と `pdp lint` (git で差分が残る)。
+"""
+
+import datetime as dt
+import decimal
+import functools
+from typing import Any
+
+import duckdb
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+from . import bundle, context, lake
+
+_ctx = context.load()
+server = MCPServer(
+    name="pdp",
+    instructions=(
+        "自分用データ基盤。最初に get_context を読み、集計はできるだけ query_metric を使う。\n"
+        + _ctx.model["ai_context"]["instructions"]
+    ),
+)
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+
+
+def _expected_errors(fn):
+    """SQL の誤りや知らない metric 名は、モデルが読んで直せるようにメッセージを返す。"""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (ValueError, KeyError, duckdb.Error) as e:
+            raise ToolError(str(e)) from e
+
+    return wrapper
+
+
+def _json(v):
+    if isinstance(v, (dt.date, dt.datetime)):
+        return v.isoformat()
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    return v
+
+
+def _rows(rel, max_rows: int) -> dict:
+    rows = rel.limit(max_rows + 1).fetchall()
+    return {
+        "columns": rel.columns,
+        "rows": [[_json(v) for v in r] for r in rows[:max_rows]],
+        "truncated": len(rows) > max_rows,
+    }
+
+
+def _caveat(c: dict) -> dict:
+    start, end = context.period(c)
+    return {"id": c["id"], "period": f"{start}..{end or ''}", "note": context.oneline(c["note"])}
+
+
+@server.tool(annotations=READ_ONLY)
+def get_context() -> str:
+    """データセット、列の意味、metrics、注意 (caveats)、用語、検証済みのクエリを Markdown で返す。"""
+    ctx, con, cat = context.open_session(sandbox=True)
+    return bundle.render(ctx, con, cat)
+
+
+@server.tool(annotations=READ_ONLY, structured_output=True)
+@_expected_errors
+def query_metric(
+    name: str,
+    by: list[str] | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    where: str | None = None,
+) -> dict[str, Any]:
+    """metric を集計する。by は day/week/month/quarter/year か列名。start/end は YYYY-MM-DD (両端を含む)。
+
+    結果の caveats は答えに必ず添えること。excluded_caveats は集計から除いた分。
+    """
+    ctx, con, _ = context.open_session(sandbox=True)
+    c = context.compile_metric(ctx, name, by=by or [], start=start, end=end, where=where)
+    return {
+        "sql": c.sql,
+        **_rows(lake.run_select(con, c.sql), 1000),
+        "caveats": [_caveat(x) for x in c.warnings],
+        "excluded_caveats": [_caveat(x) for x in c.excluded],
+    }
+
+
+@server.tool(annotations=READ_ONLY, structured_output=True)
+@_expected_errors
+def run_sql(sql: str, max_rows: int = 200) -> dict[str, Any]:
+    """SELECT を 1 文だけ実行する。テーブルは model.<dataset> を使う (caveats の除外が当たっている)。"""
+    _, con, _ = context.open_session(sandbox=True)
+    return _rows(lake.run_select(con, sql), max_rows)
