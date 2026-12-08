@@ -141,7 +141,7 @@ if (cmd === 'emulate') {
   const cloud = cloudFromFlags();
   const races = loadRaces();
   const runs = loadRuns();
-  const rows: { draw: string; plan: string; measured: number; predicted: number; cost: number; predictedCost: number }[] = [];
+  const rows: { scenario: string; draw: string; plan: string; measured: number; predicted: number; cost: number; predictedCost: number }[] = [];
   for (const run of races) {
     const { h, fx } = historyOf([...runs, ...races.filter((r) => r.file !== run.file)]);
     const start = (j: RaceRun['jobs'][number]) => j.spawnMs;
@@ -161,18 +161,21 @@ if (cmd === 'emulate') {
       predictedCost = ends.reduce((a, e) => a + billed(e.end - start(e.j), e.j.runner), 0);
     }
     const cost = run.jobs.reduce((a, j) => a + billed(j.endMs - j.spawnMs, j.runner), 0);
-    rows.push({ draw: `d${run.draw.index}`, plan: run.plan.name, measured: run.makespanMs, predicted, cost, predictedCost });
+    rows.push({ scenario: `queue ${run.draw.queue}, setup ${run.draw.setup}, seed ${run.draw.seed}`, draw: `d${run.draw.index}`, plan: run.plan.name, measured: run.makespanMs, predicted, cost, predictedCost });
   }
   const err = (a: number, b: number) => `${a >= b ? '+' : ''}${(((a - b) / b) * 100).toFixed(1)}%`;
-  console.log('| draw | plan | makespan: measured | predicted | error | cost: measured | predicted |\n|---|---|---:|---:|---:|---:|---:|');
-  for (const r of rows) console.log(`| ${r.draw} | ${r.plan} | ${s(r.measured)} | ${s(r.predicted)} | ${err(r.predicted, r.measured)} | ${r.cost} | ${r.predictedCost} |`);
-  const plans = [...new Set(rows.map((r) => r.plan))];
-  const drawsSeen = [...new Set(rows.map((r) => r.draw))].sort();
-  console.log(`\n| draw | ${plans.join(' | ')} |\n|---|${plans.map(() => '---:').join('|')}|`);
-  for (const d of drawsSeen) console.log(`| ${d} | ${plans.map((p) => { const r = rows.find((x) => x.draw === d && x.plan === p); return r ? s(r.measured) : '-'; }).join(' | ')} |`);
+  console.log('| queue wait | draw | plan | makespan: measured | predicted | error | cost: measured | predicted |\n|---|---|---|---:|---:|---:|---:|---:|');
+  for (const r of rows) console.log(`| ${r.scenario.split(',')[0].replace('queue ', '')} | ${r.draw} | ${r.plan} | ${s(r.measured)} | ${s(r.predicted)} | ${err(r.predicted, r.measured)} | ${r.cost} | ${r.predictedCost} |`);
   const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-  console.log(`| mean | ${plans.map((p) => s(mean(rows.filter((r) => r.plan === p).map((r) => r.measured)))).join(' | ')} |`);
-  console.log(`| mean cost | ${plans.map((p) => mean(rows.filter((r) => r.plan === p).map((r) => r.cost)).toFixed(1)).join(' | ')} |`);
+  // the plans side by side, per scenario (the same draws for every plan)
+  for (const sc of [...new Set(rows.map((r) => r.scenario))]) {
+    const mine = rows.filter((r) => r.scenario === sc);
+    const plans = [...new Set(mine.map((r) => r.plan))];
+    console.log(`\n${sc}\n\n| draw | ${plans.join(' | ')} |\n|---|${plans.map(() => '---:').join('|')}|`);
+    for (const d of [...new Set(mine.map((r) => r.draw))].sort()) console.log(`| ${d} | ${plans.map((p) => { const r = mine.find((x) => x.draw === d && x.plan === p); return r ? s(r.measured) : '-'; }).join(' | ')} |`);
+    console.log(`| mean | ${plans.map((p) => s(mean(mine.filter((r) => r.plan === p).map((r) => r.measured)))).join(' | ')} |`);
+    console.log(`| mean cost | ${plans.map((p) => mean(mine.filter((r) => r.plan === p).map((r) => r.cost)).toFixed(1)).join(' | ')} |`);
+  }
   const abs = rows.map((r) => Math.abs(r.predicted - r.measured) / r.measured);
   console.log(`\nprediction error: mean ${(mean(abs) * 100).toFixed(1)}%, max ${(Math.max(...abs) * 100).toFixed(1)}% over ${rows.length} races`);
 } else {
