@@ -1,0 +1,1763 @@
+{
+  "plan": {
+    "name": "queue-linux-2c-x2",
+    "jobs": [
+      {
+        "id": "t1",
+        "runner": "linux-2c",
+        "files": [],
+        "queue": true
+      },
+      {
+        "id": "t2",
+        "runner": "linux-2c",
+        "files": [],
+        "queue": true
+      }
+    ]
+  },
+  "startedAt": "2026-12-08T13:36:36.770Z",
+  "draw": {
+    "seed": 1,
+    "index": 3,
+    "queue": "8s σ1 corr 0",
+    "setup": "20s σ0.3"
+  },
+  "jobs": [
+    {
+      "id": "t1",
+      "runner": "linux-2c",
+      "cores": 2,
+      "files": [],
+      "queue": true,
+      "wallMs": 65488.08886800008,
+      "steps": [
+        {
+          "id": "t1/queue",
+          "status": "success",
+          "ms": 32
+        },
+        {
+          "id": "t1/step_2",
+          "status": "success",
+          "ms": 55
+        },
+        {
+          "id": "t1/step_3",
+          "status": "success",
+          "ms": 40
+        },
+        {
+          "id": "t1/step_4",
+          "status": "success",
+          "ms": 29
+        },
+        {
+          "id": "t1/step_5",
+          "status": "success",
+          "ms": 1308
+        },
+        {
+          "id": "t1/emulated-setup",
+          "status": "success",
+          "ms": 24998
+        },
+        {
+          "id": "t1/test",
+          "status": "success",
+          "ms": 38246
+        },
+        {
+          "id": "t1/step_4__post",
+          "status": "success",
+          "ms": 79
+        },
+        {
+          "id": "t1/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area8/t03.test.ts",
+          "ms": 6080,
+          "status": "passed",
+          "laneMs": 6260
+        },
+        {
+          "path": "tests/area1/t07.test.ts",
+          "ms": 8918,
+          "status": "passed",
+          "laneMs": 9100
+        },
+        {
+          "path": "tests/area2/t03.test.ts",
+          "ms": 5652,
+          "status": "passed",
+          "laneMs": 5783
+        },
+        {
+          "path": "tests/area1/t06.test.ts",
+          "ms": 5325,
+          "status": "passed",
+          "laneMs": 5430
+        },
+        {
+          "path": "tests/area5/t05.test.ts",
+          "ms": 4955,
+          "status": "passed",
+          "laneMs": 5056
+        },
+        {
+          "path": "tests/area8/t08.test.ts",
+          "ms": 4004,
+          "status": "passed",
+          "laneMs": 4098
+        },
+        {
+          "path": "tests/area2/t05.test.ts",
+          "ms": 3802,
+          "status": "passed",
+          "laneMs": 3899
+        },
+        {
+          "path": "tests/area2/t02.test.ts",
+          "ms": 3177,
+          "status": "passed",
+          "laneMs": 3278
+        },
+        {
+          "path": "tests/area5/t06.test.ts",
+          "ms": 3263,
+          "status": "passed",
+          "laneMs": 3364
+        },
+        {
+          "path": "tests/area5/t03.test.ts",
+          "ms": 2889,
+          "status": "passed",
+          "laneMs": 3005
+        },
+        {
+          "path": "tests/area1/t03.test.ts",
+          "ms": 2675,
+          "status": "passed",
+          "laneMs": 2775
+        },
+        {
+          "path": "tests/area2/t08.test.ts",
+          "ms": 2409,
+          "status": "passed",
+          "laneMs": 2497
+        },
+        {
+          "path": "tests/area2/t07.test.ts",
+          "ms": 1734,
+          "status": "passed",
+          "laneMs": 1827
+        },
+        {
+          "path": "tests/area2/t01.test.ts",
+          "ms": 2245,
+          "status": "passed",
+          "laneMs": 2329
+        },
+        {
+          "path": "tests/area1/t04.test.ts",
+          "ms": 1658,
+          "status": "passed",
+          "laneMs": 1746
+        },
+        {
+          "path": "tests/area8/t07.test.ts",
+          "ms": 1586,
+          "status": "passed",
+          "laneMs": 1671
+        },
+        {
+          "path": "tests/area3/t06.test.ts",
+          "ms": 1214,
+          "status": "passed",
+          "laneMs": 1309
+        },
+        {
+          "path": "tests/area4/t07.test.ts",
+          "ms": 1421,
+          "status": "passed",
+          "laneMs": 1517
+        },
+        {
+          "path": "tests/area1/t02.test.ts",
+          "ms": 1130,
+          "status": "passed",
+          "laneMs": 1243
+        },
+        {
+          "path": "tests/area4/t05.test.ts",
+          "ms": 1212,
+          "status": "passed",
+          "laneMs": 1331
+        },
+        {
+          "path": "tests/area6/t06.test.ts",
+          "ms": 869,
+          "status": "passed",
+          "laneMs": 962
+        },
+        {
+          "path": "tests/area3/t05.test.ts",
+          "ms": 1047,
+          "status": "passed",
+          "laneMs": 1156
+        },
+        {
+          "path": "tests/area3/t08.test.ts",
+          "ms": 606,
+          "status": "passed",
+          "laneMs": 704
+        },
+        {
+          "path": "tests/area3/t04.test.ts",
+          "ms": 790,
+          "status": "passed",
+          "laneMs": 881
+        },
+        {
+          "path": "tests/area3/t03.test.ts",
+          "ms": 531,
+          "status": "passed",
+          "laneMs": 622
+        },
+        {
+          "path": "tests/area6/t05.test.ts",
+          "ms": 558,
+          "status": "passed",
+          "laneMs": 666
+        },
+        {
+          "path": "tests/area4/t02.test.ts",
+          "ms": 438,
+          "status": "passed",
+          "laneMs": 536
+        },
+        {
+          "path": "tests/area4/t04.test.ts",
+          "ms": 481,
+          "status": "passed",
+          "laneMs": 592
+        },
+        {
+          "path": "tests/area4/t06.test.ts",
+          "ms": 373,
+          "status": "passed",
+          "laneMs": 473
+        },
+        {
+          "path": "tests/area4/t08.test.ts",
+          "ms": 347,
+          "status": "passed",
+          "laneMs": 463
+        },
+        {
+          "path": "tests/area6/t02.test.ts",
+          "ms": 261,
+          "status": "passed",
+          "laneMs": 356
+        },
+        {
+          "path": "tests/area7/t03.test.ts",
+          "ms": 312,
+          "status": "passed",
+          "laneMs": 423
+        },
+        {
+          "path": "tests/area7/t07.test.ts",
+          "ms": 88,
+          "status": "passed",
+          "laneMs": 188
+        },
+        {
+          "path": "tests/area7/t01.test.ts",
+          "ms": 138,
+          "status": "passed",
+          "laneMs": 230
+        }
+      ],
+      "ok": true,
+      "delay": {
+        "queueMs": 11767.30907070226,
+        "setupMs": 24974.562405143213
+      },
+      "spawnMs": 11767.791669000173,
+      "endMs": 77255.88053700025,
+      "skipped": false
+    },
+    {
+      "id": "t2",
+      "runner": "linux-2c",
+      "cores": 2,
+      "files": [],
+      "queue": true,
+      "wallMs": 47821.1033379999,
+      "steps": [
+        {
+          "id": "t2/queue",
+          "status": "success",
+          "ms": 38
+        },
+        {
+          "id": "t2/step_2",
+          "status": "success",
+          "ms": 54
+        },
+        {
+          "id": "t2/step_3",
+          "status": "success",
+          "ms": 34
+        },
+        {
+          "id": "t2/step_4",
+          "status": "success",
+          "ms": 26
+        },
+        {
+          "id": "t2/step_5",
+          "status": "success",
+          "ms": 1033
+        },
+        {
+          "id": "t2/emulated-setup",
+          "status": "success",
+          "ms": 20758
+        },
+        {
+          "id": "t2/test",
+          "status": "success",
+          "ms": 25133
+        },
+        {
+          "id": "t2/step_4__post",
+          "status": "success",
+          "ms": 80
+        },
+        {
+          "id": "t2/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area8/t06.test.ts",
+          "ms": 4020,
+          "status": "passed",
+          "laneMs": 4164
+        },
+        {
+          "path": "tests/area8/t02.test.ts",
+          "ms": 4539,
+          "status": "passed",
+          "laneMs": 4691
+        },
+        {
+          "path": "tests/area1/t01.test.ts",
+          "ms": 3545,
+          "status": "passed",
+          "laneMs": 3663
+        },
+        {
+          "path": "tests/area8/t05.test.ts",
+          "ms": 3444,
+          "status": "passed",
+          "laneMs": 3539
+        },
+        {
+          "path": "tests/area5/t08.test.ts",
+          "ms": 3138,
+          "status": "passed",
+          "laneMs": 3234
+        },
+        {
+          "path": "tests/area5/t01.test.ts",
+          "ms": 2885,
+          "status": "passed",
+          "laneMs": 2980
+        },
+        {
+          "path": "tests/area5/t07.test.ts",
+          "ms": 2610,
+          "status": "passed",
+          "laneMs": 2699
+        },
+        {
+          "path": "tests/area5/t04.test.ts",
+          "ms": 2803,
+          "status": "passed",
+          "laneMs": 2899
+        },
+        {
+          "path": "tests/area8/t01.test.ts",
+          "ms": 2091,
+          "status": "passed",
+          "laneMs": 2184
+        },
+        {
+          "path": "tests/area5/t02.test.ts",
+          "ms": 2380,
+          "status": "passed",
+          "laneMs": 2482
+        },
+        {
+          "path": "tests/area1/t08.test.ts",
+          "ms": 1673,
+          "status": "passed",
+          "laneMs": 1764
+        },
+        {
+          "path": "tests/area2/t04.test.ts",
+          "ms": 1543,
+          "status": "passed",
+          "laneMs": 1640
+        },
+        {
+          "path": "tests/area8/t04.test.ts",
+          "ms": 1219,
+          "status": "passed",
+          "laneMs": 1306
+        },
+        {
+          "path": "tests/area2/t06.test.ts",
+          "ms": 1342,
+          "status": "passed",
+          "laneMs": 1454
+        },
+        {
+          "path": "tests/area1/t05.test.ts",
+          "ms": 1039,
+          "status": "passed",
+          "laneMs": 1131
+        },
+        {
+          "path": "tests/area3/t01.test.ts",
+          "ms": 1189,
+          "status": "passed",
+          "laneMs": 1298
+        },
+        {
+          "path": "tests/area3/t02.test.ts",
+          "ms": 876,
+          "status": "passed",
+          "laneMs": 974
+        },
+        {
+          "path": "tests/area3/t07.test.ts",
+          "ms": 1065,
+          "status": "passed",
+          "laneMs": 1166
+        },
+        {
+          "path": "tests/area6/t08.test.ts",
+          "ms": 743,
+          "status": "passed",
+          "laneMs": 843
+        },
+        {
+          "path": "tests/area6/t07.test.ts",
+          "ms": 768,
+          "status": "passed",
+          "laneMs": 869
+        },
+        {
+          "path": "tests/area6/t03.test.ts",
+          "ms": 523,
+          "status": "passed",
+          "laneMs": 629
+        },
+        {
+          "path": "tests/area4/t03.test.ts",
+          "ms": 497,
+          "status": "passed",
+          "laneMs": 586
+        },
+        {
+          "path": "tests/area7/t04.test.ts",
+          "ms": 433,
+          "status": "passed",
+          "laneMs": 534
+        },
+        {
+          "path": "tests/area6/t01.test.ts",
+          "ms": 411,
+          "status": "passed",
+          "laneMs": 514
+        },
+        {
+          "path": "tests/area6/t04.test.ts",
+          "ms": 333,
+          "status": "passed",
+          "laneMs": 456
+        },
+        {
+          "path": "tests/area7/t02.test.ts",
+          "ms": 390,
+          "status": "passed",
+          "laneMs": 512
+        },
+        {
+          "path": "tests/area7/t06.test.ts",
+          "ms": 261,
+          "status": "passed",
+          "laneMs": 353
+        },
+        {
+          "path": "tests/area7/t08.test.ts",
+          "ms": 252,
+          "status": "passed",
+          "laneMs": 361
+        },
+        {
+          "path": "tests/area7/t05.test.ts",
+          "ms": 138,
+          "status": "passed",
+          "laneMs": 222
+        },
+        {
+          "path": "tests/area4/t01.test.ts",
+          "ms": 194,
+          "status": "passed",
+          "laneMs": 292
+        }
+      ],
+      "ok": true,
+      "delay": {
+        "queueMs": 29460.46692730474,
+        "setupMs": 20736.646002554564
+      },
+      "spawnMs": 29471.555137000047,
+      "endMs": 77292.65847499995,
+      "skipped": false
+    }
+  ],
+  "makespanMs": 77292.65847499995,
+  "order": [
+    "tests/area1/t07.test.ts",
+    "tests/area8/t03.test.ts",
+    "tests/area2/t03.test.ts",
+    "tests/area1/t06.test.ts",
+    "tests/area5/t05.test.ts",
+    "tests/area8/t02.test.ts",
+    "tests/area8/t06.test.ts",
+    "tests/area8/t08.test.ts",
+    "tests/area2/t05.test.ts",
+    "tests/area1/t01.test.ts",
+    "tests/area8/t05.test.ts",
+    "tests/area2/t02.test.ts",
+    "tests/area5/t06.test.ts",
+    "tests/area5/t08.test.ts",
+    "tests/area5/t01.test.ts",
+    "tests/area5/t03.test.ts",
+    "tests/area5/t04.test.ts",
+    "tests/area1/t03.test.ts",
+    "tests/area5/t07.test.ts",
+    "tests/area2/t08.test.ts",
+    "tests/area5/t02.test.ts",
+    "tests/area2/t01.test.ts",
+    "tests/area8/t01.test.ts",
+    "tests/area2/t07.test.ts",
+    "tests/area1/t04.test.ts",
+    "tests/area1/t08.test.ts",
+    "tests/area8/t07.test.ts",
+    "tests/area2/t04.test.ts",
+    "tests/area4/t07.test.ts",
+    "tests/area2/t06.test.ts",
+    "tests/area3/t06.test.ts",
+    "tests/area8/t04.test.ts",
+    "tests/area4/t05.test.ts",
+    "tests/area1/t02.test.ts",
+    "tests/area3/t01.test.ts",
+    "tests/area1/t05.test.ts",
+    "tests/area3/t07.test.ts",
+    "tests/area3/t05.test.ts",
+    "tests/area6/t06.test.ts",
+    "tests/area3/t02.test.ts",
+    "tests/area3/t04.test.ts",
+    "tests/area6/t08.test.ts",
+    "tests/area6/t07.test.ts",
+    "tests/area3/t08.test.ts",
+    "tests/area6/t05.test.ts",
+    "tests/area3/t03.test.ts",
+    "tests/area6/t03.test.ts",
+    "tests/area4/t03.test.ts",
+    "tests/area4/t04.test.ts",
+    "tests/area4/t02.test.ts",
+    "tests/area7/t04.test.ts",
+    "tests/area6/t01.test.ts",
+    "tests/area4/t06.test.ts",
+    "tests/area7/t02.test.ts",
+    "tests/area4/t08.test.ts",
+    "tests/area6/t04.test.ts",
+    "tests/area7/t03.test.ts",
+    "tests/area7/t06.test.ts",
+    "tests/area6/t02.test.ts",
+    "tests/area7/t08.test.ts",
+    "tests/area4/t01.test.ts",
+    "tests/area7/t01.test.ts",
+    "tests/area7/t05.test.ts",
+    "tests/area7/t07.test.ts"
+  ],
+  "events": [
+    {
+      "t": 11992.306929999962,
+      "kind": "left",
+      "job": "t1",
+      "left": 64
+    },
+    {
+      "t": 29693.426192000043,
+      "kind": "left",
+      "job": "t2",
+      "left": 64
+    },
+    {
+      "t": 38839.29827200016,
+      "kind": "ready",
+      "job": "t1",
+      "lane": 0
+    },
+    {
+      "t": 38846.31334100012,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t07.test.ts"
+    },
+    {
+      "t": 38846.56380799995,
+      "kind": "ready",
+      "job": "t1",
+      "lane": 1
+    },
+    {
+      "t": 38850.823499000166,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area8/t03.test.ts"
+    },
+    {
+      "t": 45113.80691100005,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area8/t03.test.ts",
+      "ms": 6080.050419,
+      "laneMs": 6259.738335,
+      "ok": true
+    },
+    {
+      "t": 45119.32325799996,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area2/t03.test.ts"
+    },
+    {
+      "t": 47950.02092900011,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t07.test.ts",
+      "ms": 8917.783244,
+      "laneMs": 9100.291681,
+      "ok": true
+    },
+    {
+      "t": 47954.072614999954,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t06.test.ts"
+    },
+    {
+      "t": 50918.19083700003,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area2/t03.test.ts",
+      "ms": 5651.813376,
+      "laneMs": 5782.534504999999,
+      "ok": true
+    },
+    {
+      "t": 50921.78169900016,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area5/t05.test.ts"
+    },
+    {
+      "t": 52044.925623000134,
+      "kind": "ready",
+      "job": "t2",
+      "lane": 0
+    },
+    {
+      "t": 52052.29249599995,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area8/t02.test.ts"
+    },
+    {
+      "t": 52053.52397900005,
+      "kind": "ready",
+      "job": "t2",
+      "lane": 1
+    },
+    {
+      "t": 52060.958914000075,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area8/t06.test.ts"
+    },
+    {
+      "t": 53387.40667699999,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t06.test.ts",
+      "ms": 5325.121075,
+      "laneMs": 5430.1306700000005,
+      "ok": true
+    },
+    {
+      "t": 53389.92622200004,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area8/t08.test.ts"
+    },
+    {
+      "t": 55980.757101000054,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area5/t05.test.ts",
+      "ms": 4954.881225,
+      "laneMs": 5056.219269999998,
+      "ok": true
+    },
+    {
+      "t": 55983.104445999954,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area2/t05.test.ts"
+    },
+    {
+      "t": 56239.99826000002,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area8/t06.test.ts",
+      "ms": 4020.321887,
+      "laneMs": 4164.029695,
+      "ok": true
+    },
+    {
+      "t": 56243.91528100008,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area1/t01.test.ts"
+    },
+    {
+      "t": 56746.98154600011,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area8/t02.test.ts",
+      "ms": 4538.8904760000005,
+      "laneMs": 4690.57346,
+      "ok": true
+    },
+    {
+      "t": 56752.28165300004,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area8/t05.test.ts"
+    },
+    {
+      "t": 57490.12421900011,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area8/t08.test.ts",
+      "ms": 4004.292097,
+      "laneMs": 4097.655862,
+      "ok": true
+    },
+    {
+      "t": 57494.59326600004,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area2/t02.test.ts"
+    },
+    {
+      "t": 59884.83301900001,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area2/t05.test.ts",
+      "ms": 3801.975865,
+      "laneMs": 3898.94311,
+      "ok": true
+    },
+    {
+      "t": 59887.19195899996,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area5/t06.test.ts"
+    },
+    {
+      "t": 59911.38095699996,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area1/t01.test.ts",
+      "ms": 3544.743848,
+      "laneMs": 3663.4944480000004,
+      "ok": true
+    },
+    {
+      "t": 59914.85945700016,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area5/t08.test.ts"
+    },
+    {
+      "t": 60293.84888800001,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area8/t05.test.ts",
+      "ms": 3443.678704,
+      "laneMs": 3538.5884300000007,
+      "ok": true
+    },
+    {
+      "t": 60296.296462000115,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area5/t01.test.ts"
+    },
+    {
+      "t": 60775.273436000105,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area2/t02.test.ts",
+      "ms": 3177.245941,
+      "laneMs": 3278.1091519999973,
+      "ok": true
+    },
+    {
+      "t": 60777.73286800017,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area5/t03.test.ts"
+    },
+    {
+      "t": 63151.25389100006,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area5/t08.test.ts",
+      "ms": 3137.811524,
+      "laneMs": 3233.5727150000002,
+      "ok": true
+    },
+    {
+      "t": 63153.47664900008,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area5/t04.test.ts"
+    },
+    {
+      "t": 63254.10181599995,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area5/t06.test.ts",
+      "ms": 3262.682346,
+      "laneMs": 3364.3475529999996,
+      "ok": true
+    },
+    {
+      "t": 63257.36953500006,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area1/t03.test.ts"
+    },
+    {
+      "t": 63278.56686699996,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area5/t01.test.ts",
+      "ms": 2885.408073,
+      "laneMs": 2979.671995999999,
+      "ok": true
+    },
+    {
+      "t": 63282.16000799998,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area5/t07.test.ts"
+    },
+    {
+      "t": 63785.78988200007,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area5/t03.test.ts",
+      "ms": 2888.500276,
+      "laneMs": 3005.3928239999987,
+      "ok": true
+    },
+    {
+      "t": 63788.924805999966,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area2/t08.test.ts"
+    },
+    {
+      "t": 65983.82357100002,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area5/t07.test.ts",
+      "ms": 2609.519628,
+      "laneMs": 2698.948856000001,
+      "ok": true
+    },
+    {
+      "t": 65988.89526599995,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area5/t02.test.ts"
+    },
+    {
+      "t": 66034.75487000006,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area1/t03.test.ts",
+      "ms": 2675.3690370000004,
+      "laneMs": 2774.873982000001,
+      "ok": true
+    },
+    {
+      "t": 66036.88495500013,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area2/t01.test.ts"
+    },
+    {
+      "t": 66055.34008800006,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area5/t04.test.ts",
+      "ms": 2803.208424,
+      "laneMs": 2899.490253,
+      "ok": true
+    },
+    {
+      "t": 66057.29435600014,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area8/t01.test.ts"
+    },
+    {
+      "t": 66291.89152100007,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area2/t08.test.ts",
+      "ms": 2408.626499,
+      "laneMs": 2496.6700039999996,
+      "ok": true
+    },
+    {
+      "t": 66294.16854099999,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area2/t07.test.ts"
+    },
+    {
+      "t": 68123.50265200017,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area2/t07.test.ts",
+      "ms": 1734.395148,
+      "laneMs": 1826.903273,
+      "ok": true
+    },
+    {
+      "t": 68125.645885,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t04.test.ts"
+    },
+    {
+      "t": 68244.18226799998,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area8/t01.test.ts",
+      "ms": 2090.7531780000004,
+      "laneMs": 2184.080478,
+      "ok": true
+    },
+    {
+      "t": 68246.43643,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area1/t08.test.ts"
+    },
+    {
+      "t": 68371.92714500008,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area2/t01.test.ts",
+      "ms": 2244.9664110000003,
+      "laneMs": 2329.384861999999,
+      "ok": true
+    },
+    {
+      "t": 68373.94064399996,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area8/t07.test.ts"
+    },
+    {
+      "t": 68473.79995500017,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area5/t02.test.ts",
+      "ms": 2380.294329,
+      "laneMs": 2482.389580000001,
+      "ok": true
+    },
+    {
+      "t": 68476.05570300017,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area2/t04.test.ts"
+    },
+    {
+      "t": 69873.436796,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t04.test.ts",
+      "ms": 1657.57441,
+      "laneMs": 1746.0119520000007,
+      "ok": true
+    },
+    {
+      "t": 69876.69605799997,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area4/t07.test.ts"
+    },
+    {
+      "t": 70013.57070200006,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area1/t08.test.ts",
+      "ms": 1673.193601,
+      "laneMs": 1764.3962750000028,
+      "ok": true
+    },
+    {
+      "t": 70016.03389400011,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area2/t06.test.ts"
+    },
+    {
+      "t": 70047.37182600005,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area8/t07.test.ts",
+      "ms": 1586.318882,
+      "laneMs": 1671.2313380000014,
+      "ok": true
+    },
+    {
+      "t": 70052.74167000013,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area3/t06.test.ts"
+    },
+    {
+      "t": 70118.140166,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area2/t04.test.ts",
+      "ms": 1542.86233,
+      "laneMs": 1639.638691,
+      "ok": true
+    },
+    {
+      "t": 70121.40123199997,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area8/t04.test.ts"
+    },
+    {
+      "t": 71363.71737800003,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area3/t06.test.ts",
+      "ms": 1213.861524,
+      "laneMs": 1308.6636010000002,
+      "ok": true
+    },
+    {
+      "t": 71366.14508499997,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area4/t05.test.ts"
+    },
+    {
+      "t": 71396.6676080001,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area4/t07.test.ts",
+      "ms": 1420.61339,
+      "laneMs": 1517.1632600000012,
+      "ok": true
+    },
+    {
+      "t": 71400.89436200005,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t02.test.ts"
+    },
+    {
+      "t": 71429.89467200008,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area8/t04.test.ts",
+      "ms": 1219.064275,
+      "laneMs": 1305.9395100000002,
+      "ok": true
+    },
+    {
+      "t": 71434.24724000017,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area3/t01.test.ts"
+    },
+    {
+      "t": 71475.86544000008,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area2/t06.test.ts",
+      "ms": 1342.301147,
+      "laneMs": 1453.9431130000012,
+      "ok": true
+    },
+    {
+      "t": 71478.50505300006,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area1/t05.test.ts"
+    },
+    {
+      "t": 72613.59635300003,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area1/t05.test.ts",
+      "ms": 1039.441775,
+      "laneMs": 1131.154093000001,
+      "ok": true
+    },
+    {
+      "t": 72615.91252400004,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area3/t07.test.ts"
+    },
+    {
+      "t": 72648.07550400007,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area1/t02.test.ts",
+      "ms": 1130.230557,
+      "laneMs": 1242.9842389999976,
+      "ok": true
+    },
+    {
+      "t": 72650.0777100001,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area3/t05.test.ts"
+    },
+    {
+      "t": 72699.75847900007,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area4/t05.test.ts",
+      "ms": 1211.63355,
+      "laneMs": 1330.9846309999994,
+      "ok": true
+    },
+    {
+      "t": 72701.76373300003,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area6/t06.test.ts"
+    },
+    {
+      "t": 72738.12122300011,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area3/t01.test.ts",
+      "ms": 1189.091847,
+      "laneMs": 1298.1501080000016,
+      "ok": true
+    },
+    {
+      "t": 72740.45620500017,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area3/t02.test.ts"
+    },
+    {
+      "t": 73667.85500400001,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area6/t06.test.ts",
+      "ms": 868.534322,
+      "laneMs": 961.779634999999,
+      "ok": true
+    },
+    {
+      "t": 73669.84009900014,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area3/t04.test.ts"
+    },
+    {
+      "t": 73717.21281099995,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area3/t02.test.ts",
+      "ms": 876.474317,
+      "laneMs": 974.2587779999994,
+      "ok": true
+    },
+    {
+      "t": 73719.25401200005,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area6/t08.test.ts"
+    },
+    {
+      "t": 73785.78314299998,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area3/t07.test.ts",
+      "ms": 1065.1080729999999,
+      "laneMs": 1166.3923250000007,
+      "ok": true
+    },
+    {
+      "t": 73794.29299900006,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area6/t07.test.ts"
+    },
+    {
+      "t": 73809.88119100011,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area3/t05.test.ts",
+      "ms": 1046.5541170000001,
+      "laneMs": 1155.8483510000005,
+      "ok": true
+    },
+    {
+      "t": 73812.10667000012,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area3/t08.test.ts"
+    },
+    {
+      "t": 74519.43881900003,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area3/t08.test.ts",
+      "ms": 605.619341,
+      "laneMs": 704.3816060000026,
+      "ok": true
+    },
+    {
+      "t": 74523.31394700008,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area6/t05.test.ts"
+    },
+    {
+      "t": 74552.71778800013,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area3/t04.test.ts",
+      "ms": 790.487513,
+      "laneMs": 880.8054439999978,
+      "ok": true
+    },
+    {
+      "t": 74554.83384099999,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area3/t03.test.ts"
+    },
+    {
+      "t": 74564.02239800012,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area6/t08.test.ts",
+      "ms": 742.592029,
+      "laneMs": 842.5861479999985,
+      "ok": true
+    },
+    {
+      "t": 74565.89277200005,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area6/t03.test.ts"
+    },
+    {
+      "t": 74665.20977800013,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area6/t07.test.ts",
+      "ms": 767.757253,
+      "laneMs": 868.5340790000009,
+      "ok": true
+    },
+    {
+      "t": 74667.22401900007,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area4/t03.test.ts"
+    },
+    {
+      "t": 75179.62664000015,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area3/t03.test.ts",
+      "ms": 530.576809,
+      "laneMs": 621.8400150000016,
+      "ok": true
+    },
+    {
+      "t": 75182.38341300003,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area4/t04.test.ts"
+    },
+    {
+      "t": 75191.33086500014,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area6/t05.test.ts",
+      "ms": 557.971812,
+      "laneMs": 665.9688549999992,
+      "ok": true
+    },
+    {
+      "t": 75193.26118499995,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area4/t02.test.ts"
+    },
+    {
+      "t": 75199.80115800002,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area6/t03.test.ts",
+      "ms": 523.3761480000001,
+      "laneMs": 628.5596220000007,
+      "ok": true
+    },
+    {
+      "t": 75201.87390900007,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t04.test.ts"
+    },
+    {
+      "t": 75258.68688000017,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area4/t03.test.ts",
+      "ms": 497.05076900000006,
+      "laneMs": 585.6500220000016,
+      "ok": true
+    },
+    {
+      "t": 75263.16905999999,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area6/t01.test.ts"
+    },
+    {
+      "t": 75731.54177300003,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area4/t02.test.ts",
+      "ms": 437.872122,
+      "laneMs": 535.9752330000047,
+      "ok": true
+    },
+    {
+      "t": 75733.58438500017,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area4/t06.test.ts"
+    },
+    {
+      "t": 75738.2288530001,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t04.test.ts",
+      "ms": 433.239082,
+      "laneMs": 534.0346390000013,
+      "ok": true
+    },
+    {
+      "t": 75740.21251900005,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t02.test.ts"
+    },
+    {
+      "t": 75776.90391200013,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area4/t04.test.ts",
+      "ms": 480.6855790000001,
+      "laneMs": 591.9246530000019,
+      "ok": true
+    },
+    {
+      "t": 75779.09953400004,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area4/t08.test.ts"
+    },
+    {
+      "t": 75779.80910700001,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area6/t01.test.ts",
+      "ms": 411.17297599999995,
+      "laneMs": 514.3686809999999,
+      "ok": true
+    },
+    {
+      "t": 75781.87937400001,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area6/t04.test.ts"
+    },
+    {
+      "t": 76209.02674400015,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area4/t06.test.ts",
+      "ms": 373.05289,
+      "laneMs": 472.9072529999976,
+      "ok": true
+    },
+    {
+      "t": 76211.10865800013,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area7/t03.test.ts"
+    },
+    {
+      "t": 76240.13061700016,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area6/t04.test.ts",
+      "ms": 333.19906000000003,
+      "laneMs": 456.02849699999933,
+      "ok": true
+    },
+    {
+      "t": 76242.25279400009,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area7/t06.test.ts"
+    },
+    {
+      "t": 76243.53184800013,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area4/t08.test.ts",
+      "ms": 346.534696,
+      "laneMs": 462.56832199999917,
+      "ok": true
+    },
+    {
+      "t": 76248.91511399997,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area6/t02.test.ts"
+    },
+    {
+      "t": 76254.34226200008,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t02.test.ts",
+      "ms": 389.575101,
+      "laneMs": 512.0508890000019,
+      "ok": true
+    },
+    {
+      "t": 76256.33168400009,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t08.test.ts"
+    },
+    {
+      "t": 76599.91286500008,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area7/t06.test.ts",
+      "ms": 261.440085,
+      "laneMs": 352.9389370000026,
+      "ok": true
+    },
+    {
+      "t": 76602.06363900006,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area4/t01.test.ts"
+    },
+    {
+      "t": 76607.01766200014,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area6/t02.test.ts",
+      "ms": 261.36330100000004,
+      "laneMs": 355.8854879999999,
+      "ok": true
+    },
+    {
+      "t": 76608.97229399998,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area7/t01.test.ts"
+    },
+    {
+      "t": 76619.08774800017,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t08.test.ts",
+      "ms": 252.26870899999997,
+      "laneMs": 360.6350569999995,
+      "ok": true
+    },
+    {
+      "t": 76621.095431,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t05.test.ts"
+    },
+    {
+      "t": 76638.35848099994,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area7/t03.test.ts",
+      "ms": 312.11026200000003,
+      "laneMs": 423.3312880000012,
+      "ok": true
+    },
+    {
+      "t": 76644.86775800004,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area7/t07.test.ts"
+    },
+    {
+      "t": 76835.17920000013,
+      "kind": "done",
+      "job": "t1",
+      "lane": 0,
+      "file": "tests/area7/t07.test.ts",
+      "ms": 88.34057600000001,
+      "laneMs": 187.65970600000583,
+      "ok": true
+    },
+    {
+      "t": 76840.0839470001,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 0,
+      "file": null
+    },
+    {
+      "t": 76841.44539300003,
+      "kind": "done",
+      "job": "t1",
+      "lane": 1,
+      "file": "tests/area7/t01.test.ts",
+      "ms": 138.459005,
+      "laneMs": 229.743822000004,
+      "ok": true
+    },
+    {
+      "t": 76844.25144200004,
+      "kind": "claim",
+      "job": "t1",
+      "lane": 1,
+      "file": null
+    },
+    {
+      "t": 76845.37700900016,
+      "kind": "done",
+      "job": "t2",
+      "lane": 0,
+      "file": "tests/area7/t05.test.ts",
+      "ms": 138.16459099999997,
+      "laneMs": 222.08185299999968,
+      "ok": true
+    },
+    {
+      "t": 76848.26265599998,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 0,
+      "file": null
+    },
+    {
+      "t": 76896.8326030001,
+      "kind": "done",
+      "job": "t2",
+      "lane": 1,
+      "file": "tests/area4/t01.test.ts",
+      "ms": 193.84471200000002,
+      "laneMs": 292.4482210000024,
+      "ok": true
+    },
+    {
+      "t": 76898.77897100011,
+      "kind": "claim",
+      "job": "t2",
+      "lane": 1,
+      "file": null
+    }
+  ]
+}
