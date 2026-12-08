@@ -60,6 +60,17 @@ for (const [suite, rs] of group(batches, (r) => r.suite)) {
   console.log(`| ${suite} | ${rs.length} | ${median(ws).toFixed(2)} | ${Math.min(...ws).toFixed(2)} – ${Math.max(...ws).toFixed(2)} | ${median(rs.map((r) => r.cores / r.workers)).toFixed(2)} |`);
 }
 
+const hasRate = batches.some((r) => r.rate !== undefined);
+if (hasRate) {
+  console.log('\n### cores per busy worker by the measured rate of the batch (strategy runs, warm)\n\n| rate | ' + [...new Set(batches.map((r) => r.suite))].join(' | ') + ' |\n|---|' + [...new Set(batches.map((r) => r.suite))].map(() => '---:').join('|') + '|');
+  for (const [lo, hi] of [[0.8, 1.01], [0.5, 0.8], [0, 0.5]]) {
+    const g = group(batches.filter((r) => r.rate >= lo && r.rate < hi), (r) => r.suite);
+    console.log(`| ${lo}–${hi > 1 ? 1 : hi} | ` + [...new Set(batches.map((r) => r.suite))].map((s) => (g.get(s) ? `${median(g.get(s)!.map((r) => r.weight)).toFixed(2)} (${g.get(s)!.length})` : '-')).join(' | ') + ' |');
+  }
+  console.log('\n### measured rate vs the model\'s uniform rate (strategy runs)\n\n| strategy | batches | median measured rate | median model rate | median CPU share (plain) |\n|---|---:|---:|---:|---:|');
+  for (const [parent, rs] of group(batches.filter((r) => r.rate !== undefined), (r) => r.parent.slice('strategy/'.length)))
+    console.log(`| ${parent} | ${rs.length} | ${median(rs.map((r) => r.rate)).toFixed(2)} | ${median(rs.map((r) => r.modelRate)).toFixed(2)} | ${median(rs.map((r) => r.share)).toFixed(2)} |`);
+}
 console.log('\n### model rate vs measured CPU share (strategy runs)\n\n| strategy | batches | median share | median model rate | median abs difference |\n|---|---:|---:|---:|---:|');
 for (const [parent, rs] of group(batches.filter((r) => r.share !== undefined), (r) => r.parent.slice('strategy/'.length))) {
   console.log(`| ${parent} | ${rs.length} | ${median(rs.map((r) => r.share)).toFixed(2)} | ${median(rs.map((r) => r.modelRate)).toFixed(2)} | ${median(rs.map((r) => Math.abs(r.share - r.modelRate))).toFixed(2)} |`);

@@ -42,6 +42,13 @@ export interface HistoryData {
   services: Record<string, Stat>;
   /** cores per busy worker, by suite variant (see src/cpu.ts) */
   weights?: Record<string, { w: number; n: number }>;
+  /**
+   * CPU-weighted share of a suite's threads when the machine was not
+   * oversubscribed, by variant: what it gets of the CPU it wants with nobody
+   * else around (below 1 when its own threads outnumber the cores in bursts,
+   * as go's test binaries do). The contention correction divides by it.
+   */
+  aloneShares?: Record<string, { s: number; n: number }>;
 }
 
 const ALPHA = 0.5; // weight of the newest observation
@@ -111,6 +118,17 @@ export class History {
       s.w = a * w + (1 - a) * s.w;
       s.n++;
     }
+  }
+  observeAloneShare(variant: string, share: number) {
+    const s = (this.data.aloneShares ??= {})[variant];
+    if (!s) this.data.aloneShares[variant] = { s: share, n: 1 };
+    else {
+      s.s = ALPHA * share + (1 - ALPHA) * s.s;
+      s.n++;
+    }
+  }
+  aloneShare(variant: string): number | undefined {
+    return this.data.aloneShares?.[variant]?.s;
   }
   observeOverhead(variant: string, residualMs: number, units: number, workers: number, bPrior: number, cold = false) {
     const s = (this.data.overhead[variant] ??= { obs: [], a: 0, b: 0 });

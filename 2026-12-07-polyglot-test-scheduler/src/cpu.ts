@@ -25,13 +25,16 @@
 //         shared services it used (the browser's renderers work for it).
 //   busy  busy worker-time as observed: the runner's overhead (T minus LPT_k of
 //         the reported unit times) plus the sum of the reported unit times.
-//   r     the batch's progress rate under the planner's processor-sharing
-//         model, mean of min(1, C / demand(t)), where demand(t) adds up the
-//         cores the live batches *wanted*. Wanted cores are measured here:
-//         (cpu + run-queue wait) / T, from /proc/<pid>/task/<tid>/schedstat
-//         (the ratio cpu / (cpu + wait) of the sampled threads, applied to
-//         the exact CPU). Under contention every observed time is stretched
-//         by 1 / r; r * busy is the busy time the batch would have had alone.
+//   r     the batch's progress rate relative to running alone, measured:
+//         the CPU-weighted share of its threads (and of its part of the
+//         services' threads), s = sum c_i^2 / (c_i + q_i) / sum c_i, with c_i
+//         and q_i a thread's time on a CPU and waiting in the run queue, from
+//         /proc/<pid>/task/<tid>/schedstat; divided by the same share when the
+//         machine was not oversubscribed. r * busy is the busy time the batch
+//         would have had alone. (The planner's model, mean of
+//         min(1, C / demand(t)) with demand(t) the cores the live batches
+//         wanted, slows every thread alike; a thread blocked on I/O or on the
+//         browser is not slowed, so that over-corrected. It is the fallback.)
 //   (the executor computes r and w once all batches have finished)
 //
 // Plain CPU / (k * T) would be wrong exactly when it matters: on a saturated
@@ -168,6 +171,42 @@ export interface Sched {
 export const ZERO_SCHED: Sched = { c: 0, q: 0, cw: 0 };
 export const addSched = (a: Sched, b: Sched, f = 1): Sched => ({ c: a.c + f * b.c, q: a.q + f * b.q, cw: a.cw + f * b.cw });
 
+/** Below this much sampled thread time (CPU + wait, ms) a share says nothing. */
+export const MIN_SHARE_SAMPLE_MS = 100;
+
+/**
+ * How fast a batch's CPU-bound threads progressed: the CPU-weighted share of
+ * its own threads and of its part of the services' threads (a Playwright test
+ * waits for the browser's renderer, which is slowed by contention too).
+ * Undefined if too little was sampled.
+ */
+export function cpuShare(own: Sched, svc: Sched = ZERO_SCHED, minMs = MIN_SHARE_SAMPLE_MS): number | undefined {
+  const c = own.c + svc.c;
+  return c > 0 && c + own.q + svc.q >= minMs ? (own.cw + svc.cw) / c : undefined;
+}
+
+/** own and service sched of one batch over [t0, t1] (run time, ms), from the samples; ticks are weighted by their overlap */
+export function windowSched(samples: CpuSample[], id: string, t0: number, t1: number): { own: Sched; svc: Sched } {
+  const own = { c: 0, q: 0, cw: 0 };
+  const svc = { c: 0, q: 0, cw: 0 };
+  let prev = 0;
+  for (const s of samples) {
+    const a = prev;
+    const z = s.t;
+    prev = s.t;
+    const v = s.sched?.[id];
+    if (!v || z <= a || z <= t0 || a >= t1) continue;
+    const f = (Math.min(z, t1) - Math.max(a, t0)) / (z - a);
+    own.c += f * v[0];
+    own.q += f * v[1];
+    own.cw += f * v[2];
+    svc.c += f * v[3];
+    svc.q += f * v[4];
+    svc.cw += f * v[5];
+  }
+  return { own, svc };
+}
+
 export interface BatchCpu {
   /** CPU of the batch's own tree, exact (from the wrapper), if it could be read. */
   cpuMs?: number;
@@ -190,6 +229,8 @@ export interface BatchCpu {
   serviceSched?: Sched;
   /** own threads during the ticks when the machine was not oversubscribed (wanted cores of all batches and services <= cores) */
   aloneSched?: Sched;
+  /** its part of the services' threads during those ticks */
+  aloneServiceSched?: Sched;
   /** CPU-weighted share over the life from per-thread totals: sum c_i^2 / (c_i + q_i) / sum c_i */
   threadShare?: number;
 }
@@ -245,6 +286,7 @@ interface TrackedBatch {
   own: Sched;
   svc: Sched;
   alone: Sched;
+  aloneSvc: Sched;
   serviceCpuMs: number;
   io0?: number;
 }
@@ -291,7 +333,7 @@ export class CpuSampler {
 
   addBatch(id: string, pid: number, services: string[], workers: number) {
     this.tick();
-    this.batches.set(id, { root: pid, services, workers, threads: new Map(), own: ZERO_SCHED, svc: ZERO_SCHED, alone: ZERO_SCHED, serviceCpuMs: 0, io0: ioStallMs() });
+    this.batches.set(id, { root: pid, services, workers, threads: new Map(), own: ZERO_SCHED, svc: ZERO_SCHED, alone: ZERO_SCHED, aloneSvc: ZERO_SCHED, serviceCpuMs: 0, io0: ioStallMs() });
   }
 
   /** Call when the batch's root process has exited. */
@@ -313,7 +355,7 @@ export class CpuSampler {
       if (cpu + wait > 0) tcw += (cpu * cpu) / (cpu + wait);
     }
     const threadShare = share !== undefined && tc > 0 ? tcw / tc : undefined;
-    return { cpuMs, serviceCpuMs: b.serviceCpuMs, sampledCpuMs, sampledWaitMs, share, demandCores, ioStallMs: ioStall, sched: b.own, serviceSched: b.svc, aloneSched: b.alone, threadShare };
+    return { cpuMs, serviceCpuMs: b.serviceCpuMs, sampledCpuMs, sampledWaitMs, share, demandCores, ioStallMs: ioStall, sched: b.own, serviceSched: b.svc, aloneSched: b.alone, aloneServiceSched: b.aloneSvc, threadShare };
   }
 
   tick() {
@@ -358,7 +400,10 @@ export class CpuSampler {
       const v = svc.get(id)!;
       b.own = addSched(b.own, o);
       b.svc = addSched(b.svc, v);
-      if (uncontended) b.alone = addSched(b.alone, o);
+      if (uncontended) {
+        b.alone = addSched(b.alone, o);
+        b.aloneSvc = addSched(b.aloneSvc, v);
+      }
       sched[id] = [r1(o.c), r1(o.q), r1(o.cw), r1(v.c), r1(v.q), r1(v.cw)];
     }
 

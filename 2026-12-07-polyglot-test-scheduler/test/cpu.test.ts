@@ -6,7 +6,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { CLK_TCK, CpuSampler, cpuMsOfStat, ioStallMs, procAvailable, readWrappedCpuMs, statFields, wrapForCpu } from '../src/cpu.ts';
+import { addSched, CLK_TCK, CpuSampler, cpuMsOfStat, cpuShare, ioStallMs, procAvailable, readWrappedCpuMs, statFields, windowSched, wrapForCpu } from '../src/cpu.ts';
 
 test('stat fields survive a command name with spaces and parentheses', () => {
   const line = '4242 (node (worker) 1) S 4200 4242 4200 0 -1 4194560 100 0 0 0 150 50 30 20 20 0 1 0 1 1 1';
@@ -43,4 +43,25 @@ test('I/O pressure reads as a cumulative time in ms', { skip: !existsSync('/proc
   const a = ioStallMs()!;
   const b = ioStallMs()!;
   assert.ok(Number.isFinite(a) && a >= 0 && b >= a, `${a} ${b}`);
+});
+
+test('a unit window takes the overlapping part of each tick, and the share weights threads by their CPU', () => {
+  // ticks end at 200, 400, 600; the batch ran 100 ms on a CPU and waited 100 ms in each of the first two, then 200 ms alone
+  const samples = [
+    { t: 200, busyCores: 4, demand: {}, sched: { a: [100, 100, 50, 0, 0, 0] as [number, number, number, number, number, number] } },
+    { t: 400, busyCores: 4, demand: {}, sched: { a: [100, 100, 50, 20, 20, 10] as [number, number, number, number, number, number] } },
+    { t: 600, busyCores: 2, demand: {}, sched: { a: [200, 0, 200, 0, 0, 0] as [number, number, number, number, number, number] } },
+  ];
+  const w = windowSched(samples, 'a', 100, 500); // half of tick 1, all of tick 2, half of tick 3
+  assert.deepEqual(w.own, { c: 250, q: 150, cw: 175 });
+  assert.deepEqual(w.svc, { c: 20, q: 20, cw: 10 });
+  assert.equal(cpuShare(w.own, w.svc), (175 + 10) / (250 + 20));
+  assert.equal(cpuShare({ c: 10, q: 10, cw: 5 }), undefined); // too little sampled
+  // one busy thread that got half the CPU and a burst thread that ran 1 ms and waited 9: the plain share
+  // says 0.46, the CPU-weighted one 0.5 (the share of the thread doing the work)
+  const busy = { c: 100, q: 100, cw: 100 ** 2 / 200 };
+  const burst = { c: 1, q: 9, cw: 1 / 10 };
+  const both = addSched(busy, burst);
+  assert.ok(Math.abs(both.c / (both.c + both.q) - 0.481) < 0.01);
+  assert.ok(Math.abs(cpuShare(both)! - 0.496) < 0.01);
 });

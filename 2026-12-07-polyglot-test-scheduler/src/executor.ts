@@ -18,8 +18,8 @@ import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Adapter, UnitResult } from './adapters.ts';
-import type { BatchCpu, CpuSample } from './cpu.ts';
-import { CpuSampler, ioStallMs, killTree, procAvailable, readWrappedCpuMs, wrapForCpu } from './cpu.ts';
+import type { BatchCpu, CpuSample, Sched } from './cpu.ts';
+import { addSched, CpuSampler, cpuShare, ioStallMs, killTree, procAvailable, readWrappedCpuMs, windowSched, wrapForCpu, ZERO_SCHED } from './cpu.ts';
 import type { History } from './history.ts';
 import type { Batch, Config, Plan, SuiteSpec } from './model.ts';
 import { coresOf } from './model.ts';
@@ -39,6 +39,12 @@ export interface BatchRun {
   cpu?: BatchCpu;
   /** progress rate the processor-sharing model gives this batch, with the measured demands: mean of min(1, C / demand(t)) */
   modelRate?: number;
+  /** progress rate relative to running alone, measured (see the correction below); the model's rate where nothing was sampled */
+  rate?: number;
+  /** the same, per unit, over the unit's own time window (the batch's rate where too little was sampled or the runner gave no start time) */
+  unitRates?: number[];
+  /** CPU-weighted share the suite gets alone, which the rate is relative to */
+  aloneShare?: number;
   /** the machine was stalled on I/O for more than COLD_IO_STALL of the batch's life (a cold page cache, typically) */
   cold?: boolean;
 }
@@ -84,7 +90,13 @@ export interface ExecOptions {
 }
 
 const BATCH_TIMEOUT_MS = 10 * 60_000;
-const MIN_RATE_FOR_WEIGHT = 0.5;
+// The measured rate stays accurate under heavy contention (weights within a few % at
+// rates 0.3-0.5); below this there is no data.
+const MIN_RATE_FOR_WEIGHT = 0.25;
+// Sampled thread time needed for a share: for a suite alone (pooled over the run's
+// uncontended ticks), and for one unit's window.
+const MIN_ALONE_SAMPLE_MS = 300;
+const MIN_UNIT_SAMPLE_MS = 50;
 // Share of a batch's life during which the machine was stalled on I/O (PSI some)
 // above which the batch counts as cold. Measured here (sequential plan): warm,
 // at most 0.3% per batch; page cache dropped (the host still caches the disk),
@@ -205,53 +217,86 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   sampler?.stop();
 
   // Learn after the run, with durations normalised by contention: a batch that
-  // shared the cores with others ran at rate r < 1 and looks 1/r times longer
-  // than it would alone. Without this, oversubscribed runs teach the history
-  // inflated numbers and every later estimate drifts up.
-  //   r = the model's mean of min(1, C / demand(t)), demand = sum over live
-  //       batches of the cores they wanted (measured: cpu + run-queue wait),
-  //       or of what the plan said they would ask for if not measured.
-  // Not the measured CPU share itself: that also counts a batch waiting on
-  // its own bursts (go asks 3.3 cores on average out of 4 and still waits
-  // 16% of the time), which the model calls rate 1 when the batch is alone.
-  // The same r turns the busy time into the busy time alone, for the weight:
-  //   w = CPU / (r * busy)
+  // shared the cores with others looks longer than it would alone, and
+  // learning that as is makes every later estimate drift up.
+  //
+  // The correction is measured, per batch and per unit over the unit's own
+  // time window: rate = s / s_alone, where s is the CPU-weighted share of the
+  // batch's threads and of its part of the services' threads (src/cpu.ts), and
+  // s_alone is the same share when the machine was not oversubscribed, learned
+  // per suite.
+  //   - CPU-weighted, because the threads doing a unit's work are the ones that
+  //     run most; short-burst threads (vite's helpers, GC) wait a lot for the
+  //     little they run and drag the plain share down.
+  //   - with the services, because a Playwright test waits for the renderer,
+  //     and the renderer is slowed by the contention too.
+  //   - relative to alone, because some suites wait for their own bursts with
+  //     nobody else around (go: 0.84).
+  //   - per unit, because the contention changes over a batch's life.
+  // Checked against the same units run alone (the sequential runs) on the bench
+  // of 2026-12-08 (probes/compare-corrections.ts). The model's uniform slowdown,
+  // mean(min(1, C / demand(t))), learned units 5% too short and weights 9% too
+  // high (19% and 19% at rates below 0.5): a thread blocked on I/O or on the
+  // browser is not slowed by contention, the model slows everything. This gives
+  // 0% and -2% (+4% and -1% below 0.5). The model's rate stays as the fallback
+  // where nothing was sampled (not Linux).
+  //
+  // The same rate turns the busy time into the busy time alone, for the weight:
+  //   w = CPU / (rate * busy)
   //   busy = residual + b * n * (1 - 1/k) + sum of the reported unit times
   // so that w * busy is the CPU the batch really used. The residual counts
   // the per-file overhead b once per file divided over the k workers (it is
   // wall time); the planner counts it as busy time on every worker, b * n,
   // so the difference is added back (b from the history). Without it vitest
   // learned 1.24 cores per busy worker instead of 1.03.
-  const rates = contentionRates(results, o.config.cores, (r) => r.cpu?.demandCores ?? coresOf(r.batch));
+  const modelRates = contentionRates(results, o.config.cores, (r) => r.cpu?.demandCores ?? coresOf(r.batch));
+  for (const r of results) r.cold = isCold(r.cpu?.ioStallMs, r.endMs - r.startMs);
+  const pooled = new Map<string, { own: Sched; svc: Sched }>();
   for (const r of results) {
-    const rate = rates.get(r)!;
-    r.modelRate = rate;
-    r.cold = isCold(r.cpu?.ioStallMs, r.endMs - r.startMs);
+    if (!r.cpu?.aloneSched || r.cold) continue;
+    const v = o.variant(r.batch.suite);
+    const p = pooled.get(v) ?? { own: ZERO_SCHED, svc: ZERO_SCHED };
+    pooled.set(v, { own: addSched(p.own, r.cpu.aloneSched), svc: addSched(p.svc, r.cpu.aloneServiceSched ?? ZERO_SCHED) });
+  }
+  const runAlone = new Map([...pooled].map(([v, p]) => [v, cpuShare(p.own, p.svc, MIN_ALONE_SAMPLE_MS)]));
+  const samples = sampler?.samples ?? [];
+  for (const r of results) {
+    r.modelRate = modelRates.get(r)!;
+    const v = o.variant(r.batch.suite);
+    const alone = o.history.aloneShare(v) ?? runAlone.get(v) ?? 1;
+    const share = r.cpu?.sched ? cpuShare(r.cpu.sched, r.cpu.serviceSched) : undefined;
+    const rate = share !== undefined ? Math.min(1, share / alone) : r.modelRate;
+    r.rate = rate;
+    r.aloneShare = share !== undefined ? alone : undefined;
+    r.unitRates = r.units.map((u) => {
+      if (share === undefined || u.startedAt === undefined) return rate;
+      const t0u = u.startedAt - epochMs;
+      const w = windowSched(samples, r.batch.id, t0u, t0u + u.ms);
+      const su = cpuShare(w.own, w.svc, MIN_UNIT_SAMPLE_MS);
+      return su !== undefined ? Math.min(1, su / alone) : rate;
+    });
     const s = suiteOf(r.batch);
-    const b = o.history.data.overhead[o.variant(s.name)]?.b ?? o.adapters.get(s.name)!.perUnitOverheadPriorMs;
+    const b = o.history.data.overhead[v]?.b ?? o.adapters.get(s.name)!.perUnitOverheadPriorMs;
     const k = r.batch.workers;
     const busyMs = Math.max(0, r.residualMs) + b * r.units.length * (1 - 1 / k) + r.units.reduce((a, u) => a + u.ms, 0);
     if (r.cpu?.cpuMs !== undefined && busyMs > 0) r.cpu.weight = (r.cpu.cpuMs + r.cpu.serviceCpuMs) / (rate * busyMs);
   }
   if (o.learn) {
+    for (const [v, share] of runAlone) if (share !== undefined) o.history.observeAloneShare(v, share);
     for (const r of results) {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);
-      const f = rates.get(r)!;
+      const rate = r.rate!;
       // A cold batch (stalled on the disk) fills gaps in the history but does not overwrite warm values (src/history.ts).
-      for (const u of r.units) o.history.observeUnit({ suite: s.name, path: u.path }, u.ms * f, !u.ok, r.cold);
-      o.history.observeOverhead(o.variant(s.name), r.residualMs * f, r.batch.units.length, r.batch.workers, o.adapters.get(s.name)!.perUnitOverheadPriorMs, r.cold);
+      r.units.forEach((u, i) => o.history.observeUnit({ suite: s.name, path: u.path }, u.ms * r.unitRates![i], !u.ok, r.cold));
+      o.history.observeOverhead(o.variant(s.name), r.residualMs * rate, r.batch.units.length, r.batch.workers, o.adapters.get(s.name)!.perUnitOverheadPriorMs, r.cold);
       // A batch of under a second is mostly start-up; its weight says little about the suite.
-      // Under heavy contention the uniform slowdown of the model is too pessimistic for batches
-      // that partly wait (a thread blocked on I/O or on the browser is not slowed by the
-      // contention), so the weight comes out high: 12-27% high at rates below 0.5 in the bench
-      // of 2026-12-08. Trust an observation in proportion to its rate, and not at all below 0.5.
       // A cold batch waited for the disk, which looks like a worker that waits (w < 1): after a
       // reboot one cold run taught go 0.61 and vitest 0.76, the planner then put 6 go workers on
-      // 4 cores, every later run was too contended (rate < 0.5) to correct it, and it stuck.
+      // 4 cores, every later run was too contended to correct it, and it stuck.
       // The weight has a sound prior (1), so cold batches do not teach it at all.
-      if (r.cpu?.weight !== undefined && !r.cold && r.endMs - r.startMs >= 1000 && f >= MIN_RATE_FOR_WEIGHT)
-        o.history.observeWeight(o.variant(s.name), r.cpu.weight, f);
+      if (r.cpu?.weight !== undefined && !r.cold && r.endMs - r.startMs >= 1000 && rate >= MIN_RATE_FOR_WEIGHT)
+        o.history.observeWeight(o.variant(s.name), r.cpu.weight);
     }
   }
 

@@ -65,6 +65,7 @@ export function chromeTrace(r: RunResult, epochMs: number): object {
         planCores: +coresOf(b.batch).toFixed(2), planWeight: b.batch.weight ?? 1, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu && Math.round(b.cpu.serviceCpuMs),
         cores: b.cpu?.demandCores && +b.cpu.demandCores.toFixed(2), perBusyWorker: b.cpu?.weight && +b.cpu.weight.toFixed(2),
         share: b.cpu?.share && +b.cpu.share.toFixed(2), modelRate: b.modelRate && +b.modelRate.toFixed(2),
+        rate: b.rate && +b.rate.toFixed(2), aloneShare: b.aloneShare && +b.aloneShare.toFixed(2),
         ioStallMs: b.cpu?.ioStallMs && Math.round(b.cpu.ioStallMs), cold: b.cold,
       },
     });

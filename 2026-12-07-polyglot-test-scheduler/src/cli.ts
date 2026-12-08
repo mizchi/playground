@@ -199,7 +199,7 @@ async function main() {
     for (const b of result.batches)
       if (b.cpu?.weight !== undefined)
         console.log(
-          `  ${b.batch.id.padEnd(16)} k=${b.batch.workers} wanted ${b.cpu.demandCores!.toFixed(2)} cores (plan ${coresOf(b.batch).toFixed(2)}), ${b.cpu.weight.toFixed(2)} per busy worker (plan ${(b.batch.weight ?? 1).toFixed(2)}), CPU share ${(b.cpu.share ?? 1).toFixed(2)} (model ${(b.modelRate ?? 1).toFixed(2)})`,
+          `  ${b.batch.id.padEnd(16)} k=${b.batch.workers} wanted ${b.cpu.demandCores!.toFixed(2)} cores (plan ${coresOf(b.batch).toFixed(2)}), ${b.cpu.weight.toFixed(2)} per busy worker (plan ${(b.batch.weight ?? 1).toFixed(2)}), rate ${(b.rate ?? 1).toFixed(2)} of alone (model ${(b.modelRate ?? 1).toFixed(2)})`,
         );
     console.log(runGantt(result));
     console.log(`trace: ${join(runDir, 'trace.json')}`);
@@ -232,7 +232,7 @@ async function bench(st: Setup, reps: number) {
       rows.push({
         exp: 'batch', parent: `${exp}/${label}`, suite: b.batch.suite, id: b.batch.id, workers: b.batch.workers, wallMs: Math.round(b.endMs - b.startMs),
         estMs: Math.round(b.batch.estMs), planCores: coresOf(b.batch), planWeight: b.batch.weight ?? 1, cores: b.cpu?.demandCores, weight: b.cpu?.weight,
-        share: b.cpu?.share, modelRate: b.modelRate, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs,
+        share: b.cpu?.share, modelRate: b.modelRate, rate: b.rate, aloneShare: b.aloneShare, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs,
         ioStallMs: b.cpu?.ioStallMs, cold: b.cold, residualMs: Math.round(b.residualMs),
       });
     for (const s of r.services) rows.push({ exp: 'service', parent: `${exp}/${label}`, name: s.name, startupMs: Math.round(s.readyMs - s.startMs), cold: s.cold });

@@ -1,0 +1,155 @@
+// Which contention correction recovers the solo duration of a unit, and the solo
+// cores per busy worker, from a contended run? Offline, on the result.json of a
+// bench's runs. Ground truth: the same units in the sequential runs of the same
+// bench (each batch alone).
+//
+//   node probes/compare-corrections.ts <dir with run dirs> [from] [to] [method for the per-suite table]
+//   tar xzf results/runs-2026-12-08-correction.tar.gz -C /tmp && node probes/compare-corrections.ts /tmp/runs-2026-12-08-correction
+//
+// A correction gives a rate r (solo time / observed time) per batch and per unit;
+// a unit's solo estimate is ms * r, a batch's w is CPU / (r * busy).
+// Candidates: none, the model's uniform rate (mean min(1, C / demand)), and
+// share-based rates s / s_alone, with
+//   s:       plain c / (c + q), or CPU-weighted (sum c_i^2 / (c_i + q_i) / sum c_i), each
+//            with or without the services' threads (Svc)
+//   s_alone: from the sequential runs (oracle, offline only), pooled over every
+//            batch's uncontended ticks (pool), the batch's own uncontended ticks
+//            (self), or 1 (one)
+//   local:   the unit's own time window instead of the batch's life
+// and "stored": the rate the executor used, if the run recorded it.
+import { readFileSync, readdirSync } from 'node:fs';
+
+const [dir, from = '', to = '~', pick] = process.argv.slice(2);
+type Run = { d: string; r: any };
+const runs: Run[] = readdirSync(dir)
+  .filter((d) => d >= from && d < to && !d.includes('driver'))
+  .map((d) => ({ d, r: JSON.parse(readFileSync(`${dir}/${d}/result.json`, 'utf8')) }));
+const med = (xs: number[]) => {
+  const y = xs.filter(Number.isFinite).sort((a, c) => a - c);
+  const m = y.length >> 1;
+  return y.length ? (y.length % 2 ? y[m] : (y[m - 1] + y[m]) / 2) : NaN;
+};
+const by = <T>(xs: T[], f: (x: T) => string) => {
+  const g = new Map<string, T[]>();
+  for (const x of xs) g.set(f(x), [...(g.get(f(x)) ?? []), x]);
+  return g;
+};
+const pct = (x: number) => (Number.isFinite(x) ? `${x >= 0 ? '+' : ''}${(x * 100).toFixed(0)}%` : '-');
+
+type S6 = { c: number; q: number; cw: number; sc: number; sq: number; scw: number };
+const EST: Record<string, (x: S6) => number> = {
+  plain: (x) => x.c / (x.c + x.q),
+  cw: (x) => x.cw / x.c,
+  plainSvc: (x) => (x.c + x.sc) / (x.c + x.q + x.sc + x.sq),
+  cwSvc: (x) => (x.cw + x.scw) / (x.c + x.sc),
+};
+const lifeOf = (b: any): S6 => ({ c: b.cpu.sched.c, q: b.cpu.sched.q, cw: b.cpu.sched.cw, sc: b.cpu.serviceSched.c, sq: b.cpu.serviceSched.q, scw: b.cpu.serviceSched.cw });
+const aloneOfBatch = (b: any): S6 => ({ ...b.cpu.aloneSched, sc: b.cpu.aloneServiceSched?.c ?? 0, sq: b.cpu.aloneServiceSched?.q ?? 0, scw: b.cpu.aloneServiceSched?.cw ?? 0 });
+function windowOf(r: any, id: string, t0: number, t1: number): S6 {
+  const x = { c: 0, q: 0, cw: 0, sc: 0, sq: 0, scw: 0 };
+  let prev = 0;
+  for (const s of r.cpuSamples) {
+    const a = prev;
+    const z = s.t;
+    prev = s.t;
+    const v = s.sched?.[id];
+    if (!v || z <= t0 || a >= t1 || z <= a) continue;
+    const f = (Math.min(z, t1) - Math.max(a, t0)) / (z - a);
+    x.c += f * v[0];
+    x.q += f * v[1];
+    x.cw += f * v[2];
+    x.sc += f * v[3];
+    x.sq += f * v[4];
+    x.scw += f * v[5];
+  }
+  return x;
+}
+const sum6 = (xs: S6[]) => xs.reduce((a, x) => ({ c: a.c + x.c, q: a.q + x.q, cw: a.cw + x.cw, sc: a.sc + x.sc, sq: a.sq + x.sq, scw: a.scw + x.scw }), { c: 0, q: 0, cw: 0, sc: 0, sq: 0, scw: 0 });
+
+const seq = runs.filter((x) => x.d.includes('sequential'));
+if (!seq.length) throw new Error('no sequential runs in range: they are the ground truth');
+const seqK = new Map<string, number>(seq[0].r.batches.map((b: any) => [b.batch.suite, b.batch.workers]));
+const unitTruth = new Map<string, number>();
+const pairs = seq.flatMap((x) => x.r.batches.flatMap((b: any) => b.units.map((u: any) => [`${b.batch.suite}:${u.path}`, u.ms] as [string, number])));
+for (const [k, v] of by(pairs, (p) => p[0])) unitTruth.set(k, med(v.map((p) => p[1])));
+const seqBatches = seq.flatMap((x) => x.r.batches);
+const wAlone = new Map([...by(seqBatches, (b: any) => b.batch.suite)].map(([s, bs]) => [s, med(bs.map((b: any) => b.cpu.weight))]));
+const oracle = new Map([...by(seqBatches, (b: any) => b.batch.suite)].map(([s, bs]) => [s, Object.fromEntries(Object.entries(EST).map(([e, f]) => [e, med(bs.map((b: any) => f(lifeOf(b))))]))]));
+const warm = runs.flatMap((x) => x.r.batches.filter((b: any) => !b.cold && b.cpu?.aloneSched));
+const pool = new Map([...by(warm, (b: any) => b.batch.suite)].map(([s, bs]) => [s, sum6(bs.map(aloneOfBatch))]));
+console.log('k in the sequential runs', Object.fromEntries(seqK));
+console.log('share alone, oracle (sequential):', JSON.stringify(Object.fromEntries([...oracle].map(([s, o]) => [s, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(2)]))]))));
+console.log('share alone, pooled uncontended ticks:', JSON.stringify(Object.fromEntries([...pool].map(([s, x]) => [s, { plain: +EST.plain(x).toFixed(2), cwSvc: +EST.cwSvc(x).toFixed(2), sampledS: +((x.c + x.q + x.sc + x.sq) / 1000).toFixed(1) }]))));
+
+type Method = (b: any, r: any) => { batch: number; unit: (u: any, i: number) => number } | undefined;
+const methods: Record<string, Method> = {
+  none: () => ({ batch: 1, unit: () => 1 }),
+  model: (b) => ({ batch: b.modelRate, unit: () => b.modelRate }),
+  stored: (b) => (b.rate === undefined ? undefined : { batch: b.rate, unit: (_u, i) => b.unitRates?.[i] ?? b.rate }),
+};
+for (const e of Object.keys(EST))
+  for (const al of ['oracle', 'pool', 'self', 'one'])
+    for (const local of [false, true])
+      methods[`${e}/${al}${local ? '/local' : ''}`] = (b, r) => {
+        const s = b.batch.suite;
+        const self = aloneOfBatch(b);
+        const sa = al === 'one' ? 1 : al === 'oracle' ? oracle.get(s)![e] : al === 'self' && self.c + self.q >= 300 ? EST[e](self) : EST[e](pool.get(s)!);
+        const batch = Math.min(1, EST[e](lifeOf(b)) / sa);
+        return {
+          batch,
+          unit: (u) => {
+            if (!local || u.startedAt === undefined) return batch;
+            const t0 = u.startedAt - r.epochMs;
+            const w = windowOf(r, b.batch.id, t0, t0 + u.ms);
+            return w.c + w.q >= 50 ? Math.min(1, EST[e](w) / sa) : batch;
+          },
+        };
+      };
+
+type Obs = { s: string; k: number; sameK: boolean; modelRate: number; w: Record<string, number>; err: Record<string, number[]> };
+const obs: Obs[] = [];
+for (const { d, r } of runs.filter((x) => !x.d.includes('sequential') && !x.d.includes('learn0')))
+  for (const b of r.batches) {
+    if (b.cold || !b.cpu?.weight || !b.cpu.sched || b.cpu.sched.c + b.cpu.sched.q < 100) continue;
+    // busy worker-time, from what the executor stored: w = CPU / (rate * busy)
+    const usedRate = b.rate ?? b.modelRate;
+    const B = (b.cpu.cpuMs + b.cpu.serviceCpuMs) / (usedRate * b.cpu.weight);
+    const o: Obs = { s: b.batch.suite, k: b.batch.workers, sameK: b.batch.workers === seqK.get(b.batch.suite), modelRate: b.modelRate, w: {}, err: {} };
+    for (const [m, f] of Object.entries(methods)) {
+      const res = f(b, r);
+      if (!res) continue;
+      o.w[m] = (b.cpu.cpuMs + b.cpu.serviceCpuMs) / (res.batch * B) / wAlone.get(o.s)!;
+      o.err[m] = b.units
+        .map((u: any, i: number) => [u, i])
+        .filter(([u]: any) => unitTruth.has(`${o.s}:${u.path}`))
+        .map(([u, i]: any) => Math.log((u.ms * res.unit(u, i)) / unitTruth.get(`${o.s}:${u.path}`)!));
+    }
+    obs.push(o);
+    void d;
+  }
+const score = (os: Obs[], m: string) => {
+  const e = os.flatMap((o) => o.err[m] ?? []);
+  return { bias: Math.exp(med(e)) - 1, abs: Math.exp(med(e.map(Math.abs))) - 1, w: med(os.map((o) => o.w[m])) - 1, wAbs: med(os.map((o) => Math.abs(Math.log(o.w[m])))) };
+};
+const sets: Record<string, Obs[]> = {
+  'all batches': obs,
+  'same k as in the sequential runs': obs.filter((o) => o.sameK),
+  'same k, model rate < 0.5': obs.filter((o) => o.sameK && o.modelRate < 0.5),
+  'model rate 0.5-0.8': obs.filter((o) => o.modelRate >= 0.5 && o.modelRate < 0.8),
+};
+const always = ['none', 'model', 'stored'];
+for (const [name, os] of Object.entries(sets)) {
+  console.log(`\n== ${name}: ${os.length} batches, ${os.reduce((a, o) => a + o.err.none.length, 0)} units`);
+  const rows = Object.keys(methods)
+    .filter((m) => os.some((o) => o.err[m]))
+    .map((m) => [m, score(os, m)] as const)
+    .sort((a, b) => a[1].abs - b[1].abs);
+  console.log('method                     unit bias  unit |err|   w / w alone − 1   |log w ratio|');
+  for (const [m, sc] of [...rows.filter(([m]) => !always.includes(m)).slice(0, 10), ...rows.filter(([m]) => always.includes(m))])
+    console.log(m.padEnd(26), pct(sc.bias).padStart(8), pct(sc.abs).padStart(10), pct(sc.w).padStart(14), `${(sc.wAbs * 100).toFixed(0)}%`.padStart(14));
+}
+if (pick) {
+  console.log(`\nper suite and k (* = the k of the sequential runs), ${pick} vs model: unit bias, w / w alone − 1`);
+  for (const [key, g] of [...by(obs, (o) => `${o.s} k=${o.k}${o.sameK ? '*' : ''}`)].sort())
+    console.log(key.padEnd(15), `n=${String(g.length).padStart(2)}`, `model rate ${med(g.map((o) => o.modelRate)).toFixed(2)}`, ` model ${pct(score(g, 'model').bias).padStart(5)} w ${pct(score(g, 'model').w).padStart(5)}`, ` | ${pick} ${pct(score(g, pick).bias).padStart(5)} w ${pct(score(g, pick).w).padStart(5)}`);
+}

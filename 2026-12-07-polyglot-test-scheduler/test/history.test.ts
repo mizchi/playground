@@ -36,3 +36,11 @@ test('a cold observation fills a gap but does not overwrite warm values; the fir
   const o = h.data.overhead.s;
   assert.ok(Math.abs(o.a - 0) < 1e-9 && Math.abs(o.b - 150) < 1e-9, JSON.stringify(o));
 });
+
+test('the share a suite gets alone is an EWMA per variant, unknown until observed', () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  assert.equal(h.aloneShare('go'), undefined);
+  h.observeAloneShare('go', 0.8);
+  h.observeAloneShare('go', 0.9);
+  assert.ok(Math.abs(h.aloneShare('go')! - 0.85) < 1e-9);
+});
