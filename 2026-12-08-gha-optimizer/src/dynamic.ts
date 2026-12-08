@@ -102,6 +102,8 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
   /** files out on a lane and not yet done, with the job that has them */
   const out = new Map<string, number>();
   const parked: { job: number; lane: number }[] = [];
+  /** the last time the coordinator heard from each job (check, claim, done) */
+  const heard = plan.jobs.map(() => -Infinity);
   let testsDoneMs = 0;
   const end = (job: number, lane: number, t: number) => {
     lastClaim[job] = Math.max(lastClaim[job], t);
@@ -125,8 +127,9 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
       dead[e.job] = true;
       Object.assign(job, { endMs: e.t, crashed: true });
       for (let i = parked.length - 1; i >= 0; i--) if (parked[i].job === e.job) parked.splice(i, 1);
-      // its last beat is half a beat before, on average; the coordinator looks every leaseTickMs
-      if (lease) push({ t: e.t - beatMs(lease) / 2 + lease + leaseTickMs / 2, kind: 'expire', job: e.job });
+      // last heard from: its last request, or its last beat (half a beat before, on average);
+      // the coordinator looks every leaseTickMs
+      if (lease) push({ t: Math.max(heard[e.job], e.t - beatMs(lease) / 2) + lease + leaseTickMs / 2, kind: 'expire', job: e.job });
       continue;
     }
     if (e.kind === 'expire') {
@@ -140,6 +143,7 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
       continue;
     }
     if (dead[e.job]) continue;
+    heard[e.job] = e.t;
     const j = plan.jobs[e.job];
     const cores = runnerOf(cloud, j.runner).cores;
     if (e.kind === 'check') {
