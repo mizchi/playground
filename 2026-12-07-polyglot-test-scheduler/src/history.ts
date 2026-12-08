@@ -48,9 +48,10 @@
 // at rate 0.55, its sum 1.01 (most of its units hardly slow down, the long ones
 // do, and pytest gives no start times, so all get the batch's rate).
 //
-// Against the CPU rate, rho was flat: fitted as ln rho = (1 - g) ln r, g was
-// 0.94-1.09 for every suite but playwright (1.22). Playwright's units took
-// 1.1-1.5x as long while e2e ran beside it, at any rate: the two share the
+// Against the CPU rate, rho was flat (bench of 2026-12-08, results/*-crowd-v1,
+// probes/crowd-residual.py): fitted as ln rho = (1 - g) ln r, g was
+// 0.94-1.09 for every suite but playwright (1.22). Playwright's units often took
+// 1.1-1.5x as long while e2e ran beside it, whatever the rate: the two share the
 // browser, and wait for each other in it (vitest, pytest and go beside it: 1.00).
 // So the delay is kept per pair of suites that share a service: c(S, T), how
 // much longer S's units take while a batch of T runs beside S's batch, fitted
@@ -59,7 +60,7 @@
 // (x_T: the share of the batch's life during which T ran; least squares, c >= 1).
 // Only suites that share a service, because with a few learning runs a
 // coefficient for every pair overfits: fitted on the 3 learning runs of the
-// bench, every pair predicted the other runs worse than no model for e2e and go
+// bench, a coefficient per pair predicted the other runs worse than none for e2e and go
 // (rmse 0.18 and 0.22 against 0.09 and 0.03), while the bench's 134 crowded
 // batches gave every pair but playwright beside e2e (1.22) a c of 1.00-1.09.
 // The stored durations go on learning from every run, divided by
