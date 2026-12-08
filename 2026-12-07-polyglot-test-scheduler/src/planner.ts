@@ -135,6 +135,11 @@ export type Priority = 'lpt' | 'area' | 'release';
  * Admitted batches share the cores: when they ask for more cores than there
  * are, each progresses at C / demand (processor sharing, i.e. the OS).
  *
+ * A suite's units also take longer with more of its workers running at once
+ * (f(n), src/history.ts). A batch's estimate has its own k in it; while other
+ * batches of the suite run beside it (n > k), its units progress f(k) / f(n)
+ * as fast, its runner overhead at full speed.
+ *
  *   admit = C  -> classic list scheduling of rigid jobs, never oversubscribed
  *   admit = ∞  -> everything at once, the OS time-slices (`a & b & c & wait`)
  *   between    -> bounded oversubscription, which pays off when batches do not
@@ -152,6 +157,15 @@ export function simulate(ctx: PlanContext, batches: Batch[], priority: Priority 
     return Object.entries(s.resources ?? {}).map(([r, mode]) => [r, mode === 'per-worker' ? b.workers : 1] as const);
   };
   type Run = { b: Batch; start: number; left: number };
+  // the share of a batch's estimate that its units take, for the stretch
+  const unitShare = new Map(batches.map((b) => [b, b.estMs > 0 ? Math.max(0, 1 - ctx.est.overheadMs(b.suite) / b.estMs) : 0]));
+  const speed = (r: Run, rate: number) => {
+    if (!ctx.est.stretch) return rate;
+    const n = running.reduce((a, x) => a + (x.b.suite === r.b.suite ? x.b.workers : 0), 0);
+    if (n <= r.b.workers) return rate;
+    const u = unitShare.get(r.b)!;
+    return rate / (1 - u + (u * ctx.est.stretch(r.b.suite, n)) / ctx.est.stretch(r.b.suite, r.b.workers));
+  };
   const running: Run[] = [];
   const done: ScheduledBatch[] = [];
   const used = new Map<string, number>();
@@ -170,14 +184,15 @@ export function simulate(ctx: PlanContext, batches: Batch[], priority: Priority 
       } else i++;
     }
     const rate = demand <= cores ? 1 : cores / demand;
-    const toFinish = Math.min(...running.map((r) => r.left / rate));
+    const speeds = running.map((r) => speed(r, rate));
+    const toFinish = Math.min(...running.map((r, i) => r.left / speeds[i]));
     const toRelease = Math.min(...queue.map(release).filter((r) => r > t)) - t;
     const dt = Math.min(toFinish, toRelease);
     if (!Number.isFinite(dt)) break;
     t += dt;
     for (let i = running.length - 1; i >= 0; i--) {
       const r = running[i];
-      r.left -= dt * rate;
+      r.left -= dt * speeds[i];
       if (r.left <= 1e-6) {
         running.splice(i, 1);
         demand -= coresOf(r.b);

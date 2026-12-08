@@ -62,6 +62,12 @@ export const unitId = (u: Unit) => `${u.suite}:${u.path}`;
 export interface Estimates {
   /** with k workers in the unit's batch: a unit can take longer when its runner has more of them */
   unitMs(u: Unit, k: number): number;
+  /**
+   * How much longer the suite's units take with n of its workers running at once, in any number
+   * of batches, relative to the anchor (unitMs(u, k) = unitMs at the anchor * stretch(suite, k)).
+   * 1 if unknown.
+   */
+  stretch?(suite: string, n: number): number;
   /** Fixed cost of one runner invocation: process start, config, transform, worker spawn. */
   overheadMs(suite: string): number;
   serviceStartMs(service: string): number;

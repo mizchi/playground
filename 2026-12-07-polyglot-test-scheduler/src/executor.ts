@@ -120,6 +120,19 @@ const COLD_IO_STALL = 0.1;
 const isCold = (stallMs: number | undefined, wallMs: number) => stallMs !== undefined && wallMs > 0 && stallMs / wallMs > COLD_IO_STALL;
 
 /** For each batch, whether no other batch ran at any time during its life. */
+/**
+ * Workers of batch i's suite running at once, averaged over its life and rounded: its own k plus
+ * the workers of the suite's other batches, each weighted by how long it overlapped. The planner
+ * counts n the same way (src/planner.ts, simulate).
+ */
+export function concurrentWorkers(batches: { batch: { suite: string; workers: number }; startMs: number; endMs: number }[], i: number): number {
+  const b = batches[i];
+  const life = b.endMs - b.startMs;
+  if (life <= 0) return b.batch.workers;
+  const others = batches.reduce((a, x, j) => (j === i || x.batch.suite !== b.batch.suite ? a : a + x.batch.workers * Math.max(0, Math.min(b.endMs, x.endMs) - Math.max(b.startMs, x.startMs))), 0);
+  return Math.max(1, Math.round(b.batch.workers + others / life));
+}
+
 export function ranAlone(batches: { startMs: number; endMs: number }[]): boolean[] {
   return batches.map((a, i) => batches.every((b, j) => j === i || b.endMs <= a.startMs || b.startMs >= a.endMs));
 }
@@ -323,17 +336,19 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     for (const [v, share] of runAlone) if (!runSolo.has(v)) o.history.observeAloneShare(v, share);
   }
   if (o.learn) {
-    // Units by suite and k, pooled over the run's batches: the stretch f(k) is learned per run (src/history.ts).
-    // A cold batch (stalled on the disk) fills gaps in the history but does not overwrite warm values.
-    const byK = new Map<string, { suite: string; k: number; cold: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
-    for (const r of results) {
-      const key = `${r.batch.suite}\0${r.batch.workers}\0${!!r.cold}`;
-      const g = byK.get(key) ?? { suite: r.batch.suite, k: r.batch.workers, cold: !!r.cold, units: [] };
-      byK.set(key, g);
+    // Units by suite and n, the suite's workers running at once, pooled over the run's batches: the
+    // stretch f(n) is learned per run (src/history.ts). A cold batch (stalled on the disk) fills
+    // gaps in the history but does not overwrite warm values.
+    const byN = new Map<string, { suite: string; n: number; cold: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
+    results.forEach((r, i) => {
+      const n = concurrentWorkers(results, i);
+      const key = `${r.batch.suite}\0${n}\0${!!r.cold}`;
+      const g = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, units: [] };
+      byN.set(key, g);
       const stretch = r.rate! >= MIN_RATE_FOR_STRETCH;
-      r.units.forEach((u, i) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![i], failed: !u.ok, stretch }));
-    }
-    for (const g of byK.values()) if (g.units.length) o.history.observeUnits(g.suite, g.k, g.units, g.cold);
+      r.units.forEach((u, j) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![j], failed: !u.ok, stretch }));
+    });
+    for (const g of byN.values()) if (g.units.length) o.history.observeUnits(g.suite, g.n, g.units, g.cold);
     for (const r of results) {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);

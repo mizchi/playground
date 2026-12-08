@@ -248,3 +248,20 @@ test('contention correction counts the cores each batch asked for', async () => 
   // the executor passes the measured demand instead of the planned one
   assert.equal(contentionRates([a, b], 4, () => 4).get(a), 0.5);
 });
+
+test('batches of a suite that slows with its concurrent workers are slowed while they run side by side', () => {
+  const config: Config = { cores: 4, services: [], suites: [{ name: 'e', adapter: 'e2e', cwd: '.' }] };
+  const ctx = ctxOf(config, { e: [1000, 1000] }, { e: 0 });
+  const f = (n: number) => 1 + 0.5 * (n - 1); // 1, 1.5, 2
+  ctx.est = { ...ctx.est, unitMs: (u, k) => 1000 * f(k), stretch: (_s, n) => f(n) };
+  const split = makeBatches(ctx, config.suites[0], { m: 2, k: 1 });
+  assert.equal(split[0].estMs, 1000); // each alone at k=1
+  // side by side, n = 2: both progress at f(1) / f(2)
+  assert.equal(makespan(simulate(ctx, split, 'lpt', 4)), 1500);
+  // one batch at k=2 has the stretch in its estimate already: the same
+  const one = makeBatches(ctx, config.suites[0], { m: 1, k: 2 });
+  assert.equal(makespan(simulate(ctx, one, 'lpt', 4)), 1500);
+  // without a stretch, splitting looked free
+  const flat = { ...ctx, est: { ...ctx.est, stretch: undefined } };
+  assert.equal(makespan(simulate(flat, split, 'lpt', 4)), 1000);
+});

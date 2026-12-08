@@ -9,18 +9,24 @@
 // b is what vitest-pool-fastforks attacks; a is what a shared driver attacks.
 // Overhead is keyed by suite "variant" (e.g. shared vs own browser) because it depends on it.
 //
-// A unit's duration depends on how many workers its runner has (k), alone:
+// A unit's duration depends on how many of its suite's workers run at once (n):
 // on the sweep of 2026-12-08 (probes/sweep-k.ts) e2e's units took 1.10x,
-// 1.34x and 1.51x as long at k = 2, 3, 4 as at k = 1, after the contention
-// correction (1.12x, 1.46x, 1.80x before it). The correction takes out the
-// time spent waiting for a CPU; what is left is more work per unit (e2e used
-// 8.3s of CPU at k = 1, 11.2s at k = 4) and waiting for something else. So the
-// history keeps, per suite, the stretch f(k): a unit's duration at k over its
-// duration at the anchor k, the first k the suite was seen at (f = 1 there).
-// Unit durations are stored at the anchor (observed / f(k)), and a run at a
-// new k teaches f(k) as the median over its units of observed / stored. The
-// planner asks for unitMs(u, k) = stored * f(k), interpolated linearly between
-// the k seen, flat beyond them (the old assumption: no change with k).
+// 1.34x and 1.51x as long at k = 2, 3, 4 as at k = 1, alone, after the
+// contention correction (1.12x, 1.46x, 1.80x before it). The correction takes
+// out the time spent waiting for a CPU; what is left is more work per unit
+// (e2e used 8.3s of CPU at k = 1, 11.2s at k = 4) and waiting for something
+// else. It is the same with the workers in separate invocations: e2e split in
+// 3 batches of k = 1 run side by side took 1.24-1.48x (with 1.5-1.9 other e2e
+// workers on average) at rates near 0.9, and 0.87-0.94x next to 2 Playwright
+// workers. So the history keeps, per suite, the stretch f(n): a unit's
+// duration with n of the suite's workers running over its duration at the
+// anchor n, the first n the suite was seen at (f = 1 there). One batch alone
+// has n = k. Unit durations are stored at the anchor (observed / f(n)), and a
+// run at a new n teaches f(n) as the median over its units of observed /
+// stored. The planner asks for unitMs(u, k) = stored * f(k), and its
+// simulation slows a batch by f(n) / f(k) while n > k; f is interpolated
+// linearly between the n seen, flat beyond them (the old assumption: no
+// change).
 //
 // Observations made while the machine was stalled on the disk ("cold": the
 // first run after a boot reads every runner and toolchain from disk) are
@@ -72,7 +78,7 @@ export interface HistoryData {
    * end (vitest 0.84 from those, 0.96 alone).
    */
   aloneShares?: Record<string, { s: number; n: number; solo?: boolean }>;
-  /** unit duration at k workers over that at the anchor k, by suite (see the top of the file) */
+  /** unit duration with n of the suite's workers running over that at the anchor n, by suite (see the top of the file) */
   stretch?: Record<string, { anchor: number; f: Record<string, Factor> }>;
 }
 
@@ -148,34 +154,34 @@ export class History {
     this.ewma(this.data.units, unitId(u), ms, failed, cold);
   }
   /**
-   * Units of one suite run at k workers (one run: pool its batches at the same k).
-   * Teaches f(k) from the units already known, then stores each unit at the anchor.
-   * stretch: false for a unit that should not teach f(k) (its batch was too crowded to correct well).
+   * Units of one suite run with n of its workers at once (one run: pool its batches at the same n).
+   * Teaches f(n) from the units already known, then stores each unit at the anchor.
+   * stretch: false for a unit that should not teach f(n) (its batch was too crowded to correct well).
    */
-  observeUnits(suite: string, k: number, units: { path: string; ms: number; failed: boolean; stretch?: boolean }[], cold = false) {
-    const st = ((this.data.stretch ??= {})[suite] ??= { anchor: k, f: {} });
-    if (k !== st.anchor) {
+  observeUnits(suite: string, n: number, units: { path: string; ms: number; failed: boolean; stretch?: boolean }[], cold = false) {
+    const st = ((this.data.stretch ??= {})[suite] ??= { anchor: n, f: {} });
+    if (n !== st.anchor) {
       // a unit learned from cold runs says little to a warm one
       const ratios = units.flatMap((x) => {
         const base = this.data.units[unitId({ suite, path: x.path })];
         return base && !x.failed && x.stretch !== false && base.ms > 0 && (cold || !base.cold) ? [x.ms / base.ms] : [];
       });
-      if (ratios.length) observeFactor(st.f, String(k), median(ratios), cold);
+      if (ratios.length) observeFactor(st.f, String(n), median(ratios), cold);
     }
-    const f = this.stretchAt(suite, k);
+    const f = this.stretchAt(suite, n);
     for (const x of units) this.observeUnit({ suite, path: x.path }, x.ms / f, x.failed, cold);
   }
-  /** f(k) for the suite: 1 at the anchor, linear between the k seen, flat beyond them, 1 if none */
-  stretchAt(suite: string, k: number): number {
+  /** f(n) for the suite: 1 at the anchor, linear between the n seen, flat beyond them, 1 if none */
+  stretchAt(suite: string, n: number): number {
     const st = this.data.stretch?.[suite];
     if (!st) return 1;
     const pts = [[st.anchor, 1], ...Object.entries(st.f).map(([x, v]) => [Number(x), v.f] as const)].sort((a, b) => a[0] - b[0]);
-    if (k <= pts[0][0]) return pts[0][1];
+    if (n <= pts[0][0]) return pts[0][1];
     for (let i = 1; i < pts.length; i++) {
-      const [k1, f1] = pts[i];
-      if (k <= k1) {
-        const [k0, f0] = pts[i - 1];
-        return f0 + ((f1 - f0) * (k - k0)) / (k1 - k0);
+      const [n1, f1] = pts[i];
+      if (n <= n1) {
+        const [n0, f0] = pts[i - 1];
+        return f0 + ((f1 - f0) * (n - n0)) / (n1 - n0);
       }
     }
     return pts[pts.length - 1][1];
@@ -242,6 +248,7 @@ export class History {
     return {
       // the per-unit overhead b is fitted on the residual against n / k already, so it is not stretched
       unitMs: (u, k) => (this.data.units[unitId(u)]?.ms ?? medianMs.get(u.suite) ?? UNIT_PRIOR) * (flat ? 1 : this.stretchAt(u.suite, k)) + (ov(u.suite)?.b ?? bPrior(u.suite)),
+      stretch: (suite, n) => (flat ? 1 : this.stretchAt(suite, n)),
       overheadMs: (suite) => ov(suite)?.a ?? OVERHEAD_PRIOR[suiteAdapter.get(suite)!] ?? 1000,
       serviceStartMs: (name) => this.data.services[name]?.ms ?? SERVICE_PRIOR[serviceKind.get(name) ?? 'command'] ?? 1000,
       // unknown: one core per worker, the assumption the planner made before weights were learned
