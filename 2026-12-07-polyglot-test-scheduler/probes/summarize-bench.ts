@@ -19,8 +19,8 @@ const err = (est: number, act: number) => `${est >= act ? '+' : ''}${(((est - ac
 const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
 const batchesOf = (parent: string) => b.rows.filter((r) => r.exp === 'batch' && r.parent === parent);
 console.log('### learning\n\n| run | actual | estimated | lower bound | cold batches (of all) |\n|---|---:|---:|---:|---|');
-for (const r of b.rows.filter((r) => r.exp === 'learn')) {
-  const bs = batchesOf(`learn/${r.label}`);
+for (const r of b.rows.filter((r) => r.exp === 'learn' || r.exp === 'calibrate')) {
+  const bs = batchesOf(`${r.exp}/${r.label}`);
   const cold = bs.filter((x) => x.cold);
   console.log(`| ${r.label} | ${s(r.wallMs)}s | ${s(r.estMs)}s | ${s(r.lbMs)}s | ${cold.length} of ${bs.length}${cold.length ? ': ' + cold.map((x) => `${x.id} ${pct(x.ioStallMs / x.wallMs)}`).join(', ') : ''} |`);
 }
