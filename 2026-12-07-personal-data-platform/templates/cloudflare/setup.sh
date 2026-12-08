@@ -87,6 +87,8 @@ EOF
   fi
   echo "  $sec/ にあるものを使う ($scope)"
 else
+  # 書き換える前に、前の scope を消す。scope は 3 つの値を書き終えてから書くので、途中で止まると scope がなく、次は使わない
+  rm -f "$sec/scope"
   group() { # 権限グループの名前 -> id
     cf accounts tokens permission-groups list -q | result |
       jq -r --arg n "$1" 'map(select(.name == $n)) | if length == 1 then .[0].id else error("権限グループ \($n) が見つからない") end'

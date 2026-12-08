@@ -137,7 +137,7 @@ S3 Tables はスナップショットを既定で 120 時間 (5 日) しか残�
 要る権限の目安:
 
 - `s3tables:` CreateTableBucket、ListTableBuckets、GetTableBucket、CreateNamespace、ListNamespaces、GetNamespace、CreateTable、ListTables、GetTable、GetTableMetadataLocation、UpdateTableMetadataLocation、GetTableData、PutTableData、PutTableMaintenanceConfiguration (スナップショットを延ばすとき) (片付けに DeleteTable、DeleteNamespace、DeleteTableBucket)
-- `s3:` CreateBucket、PutBucketPublicAccessBlock、ListBucket、GetObject、PutObject (片付けに DeleteObject、DeleteBucket)
+- `s3:` CreateBucket、PutBucketPublicAccessBlock、GetBucketPublicAccessBlock (かけたことを読んで確かめる)、ListBucket、GetObject、PutObject (片付けに ListBucketVersions、DeleteObject、DeleteObjectVersion、DeleteBucket。古い版と削除マーカーまで消すので)
 - `sts:GetCallerIdentity`
 
 片付け (テーブル、名前空間、テーブルバケット、raw のバケットを消す):

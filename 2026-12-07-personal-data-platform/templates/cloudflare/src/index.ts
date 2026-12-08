@@ -21,6 +21,8 @@ import { DurableObject } from "cloudflare:workers";
 const PORT = 8080; // コンテナの中で `pdp mcp --http 0.0.0.0:8080 --allow-ingest` が動く (../../Dockerfile)
 const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 使われなければ 15 分で止まる。次のリクエストで起きる
 const READY_TIMEOUT_MS = 90 * 1000; // 起きるまで待つ時間 (イメージが 1 GB ある)
+const DRAIN_TIMEOUT_MS = 60 * 1000; // イメージを替えるとき、途中のリクエストが終わるのを待つ時間
+const SIGTERM = 15;
 const INSTANCE = "basic"; // 1/4 vCPU、1 GiB
 const INBOX_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.(csv|json|jsonl)$/;
 
@@ -63,14 +65,24 @@ export class PdpContainer extends DurableObject<Env> {
     const container = this.ctx.container;
     if (!container) throw new Error("PdpContainer にコンテナがない (cloudflare.config.ts の containers を見る)");
     // デプロイで新しいイメージになっても、動いているコンテナは古いイメージのまま (schedulingPolicy: "durable-object")。
-    // 起こしたときのイメージを覚えておき、違えば止めて起こし直す。デプロイで Durable Object も起き直すので、
-    // この比較で食い違うのは、起き直してから最初のリクエストのとき。まだ何も渡していないので、途中のリクエストは切らない
+    // 起こしたときのイメージを覚えておき、違えば止めて起こし直す。デプロイで Durable Object は起き直すが、
+    // 前の Durable Object が渡したリクエスト (取り込みなど) が、まだコンテナで動いているかもしれない。
+    // そこで先に SIGTERM を送る。uvicorn は新しい接続を断り、途中のリクエストを終えてから止まる。
+    // DRAIN_TIMEOUT_MS 待っても止まらなければ destroy する (取り込みは 1 ファイルずつのコミットなので、切れても壊れない)
     const image = container.images.pdp;
     if (container.running && (await this.ctx.storage.get<string>("image")) !== image) {
       console.log("pdp のイメージが変わったので、コンテナを起こし直す");
-      const stopped = container.monitor().catch(() => undefined);
-      await container.destroy();
-      await stopped;
+      const stopped = container.monitor().then(
+        () => true,
+        () => true,
+      );
+      container.signal(SIGTERM);
+      const drained = await Promise.race([stopped, scheduler.wait(DRAIN_TIMEOUT_MS).then(() => false)]);
+      if (!drained) {
+        console.log(`pdp のコンテナが ${DRAIN_TIMEOUT_MS / 1000} 秒で止まらないので、destroy する`);
+        await container.destroy();
+        await stopped;
+      }
     }
     if (!container.running) {
       await this.ctx.storage.put("image", image);

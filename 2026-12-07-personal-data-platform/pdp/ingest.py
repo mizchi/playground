@@ -108,12 +108,23 @@ LEDGER, FORGOTTEN = "pdp.files", "pdp.forgotten"  # テーブルのプロパテ�
 NO_RETRY = {"commit.retry.num-retries": "0"}  # ぶつかったら自動でやり直さない (モジュールの説明)
 
 
-def _no_retry(t):
-    """前からあるテーブルにも NO_RETRY を付ける (プロパティだけの書き込みは、PyIceberg もやり直さない)。"""
-    if t is not None and any(t.properties.get(k) != v for k, v in NO_RETRY.items()):
-        with t.transaction() as tx:
-            tx.set_properties(NO_RETRY)
-    return t
+def _no_retry(cat, name: str):
+    """テーブルを読み、前からあるテーブルにも NO_RETRY を付ける (プロパティだけの書き込みは、PyIceberg もやり直さない)。
+
+    付けるときにほかの書き込みとぶつかったら、読み直してやり直す。3 回ぶつかったら CommitFailedException を投げる。
+    """
+    for attempt in range(3):
+        t = cat.load_table(name)
+        if all(t.properties.get(k) == v for k, v in NO_RETRY.items()):
+            return t
+        try:
+            with t.transaction() as tx:
+                tx.set_properties(NO_RETRY)
+            return t
+        except CommitFailedException:
+            if attempt == 2:
+                raise
+    raise AssertionError("ここには来ない")
 
 
 def file_state(t) -> tuple[dict, dict]:
@@ -294,7 +305,14 @@ def ingest(log=print, reprocess: bool = False) -> Result:
     for p in pipelines():
         ns = p.table.split(".")[0]
         cat.create_namespace_if_not_exists(ns)
-        t = _no_retry(cat.load_table(p.table)) if cat.table_exists(p.table) else None
+        try:
+            t = _no_retry(cat, p.table) if cat.table_exists(p.table) else None
+        except CommitFailedException as e:  # 設定を書くたびに、ほかの書き込みが先に入った。このテーブルは次の回に
+            result.failed.append(
+                (p.table, f"ほかの書き込みとぶつかり続けた (次の pdp ingest で確かめ直す): {_first_line(e)}")
+            )
+            log(f"{p.table}: 取り込まなかった: {result.failed[-1][1]}")
+            continue
         files, forgotten = file_state(t)
         existing = t.scan().to_arrow() if t else None
 
@@ -310,9 +328,14 @@ def ingest(log=print, reprocess: bool = False) -> Result:
                 continue
             # 入れるファイルは中身を 1 回だけ読み、そのハッシュと、その中身の写しから作った行を使う
             # (一覧を取ってから変換するまでに push-raw で置き換わっても、ハッシュと行が食い違わない)
-            rows = con.sql(
-                "SELECT content FROM read_blob($path) WHERE filename = $path", params={"path": path}
-            ).fetchall()
+            try:
+                rows = con.sql(
+                    "SELECT content FROM read_blob($path) WHERE filename = $path", params={"path": path}
+                ).fetchall()
+            except duckdb.Error as e:  # 一覧を取ったあとで読めなくなった。ほかのファイルは進める
+                result.failed.append((fname, f"読めない: {_first_line(e)}"))
+                log(f"{p.table}: {fname} を入れなかった: {result.failed[-1][1]}")
+                continue
             if not rows:
                 continue  # 一覧を取ったあとで消えた
             body = rows[0][0]
@@ -405,7 +428,7 @@ def forget(fname: str, log=print) -> int:
     for p in pipelines():
         if not cat.table_exists(p.table):
             continue
-        t = _no_retry(cat.load_table(p.table))
+        t = _no_retry(cat, p.table)
         files, forgotten = file_state(t)
         if fname not in files:
             continue

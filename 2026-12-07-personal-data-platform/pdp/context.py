@@ -151,8 +151,25 @@ def hidden(ctx: Context, cat) -> dict[str, list[str] | None]:
     return out
 
 
+def _mentions(names: set[str], text: str) -> bool:
+    """text に names のどれかが出てくるか。大文字小文字は区別しない (DuckDB の名前と同じ)。
+
+    前後に英数字と _ が続かなければ当たる。`title = '...'` の中の title、lake.finance.transactions の中の
+    finance.transactions、日本語に続く title も当たる (見せないものは、多めに除く)。
+    """
+    return any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", text, re.IGNORECASE) for n in names)
+
+
+def _secret_names(ctx: Context) -> set[str]:
+    """エージェントに見せないものの名前: secret のデータセット (model.<dataset> とテーブル) とその metric、secret の列。"""
+    secret = [ds for ds in ctx.datasets if ds.get("sensitivity") == "secret"]
+    names = {f"model.{ds['name']}" for ds in secret} | {ds["source"] for ds in secret}
+    names |= {m["name"] for ds in secret for m in ds.get("metrics", [])}
+    return names | {c for ds in ctx.datasets for c in _secret_columns(ds)}
+
+
 def _mentions_secret(ctx: Context, sql: str) -> bool:
-    """検証済みのクエリが secret のデータセットを読むか、secret の列の名前を含むか。"""
+    """検証済みのクエリが secret のデータセットを読むか、secret のものの名前を含むか。"""
     secret = [ds for ds in ctx.datasets if ds.get("sensitivity") == "secret"]
     tables = {f"model.{ds['name']}" for ds in secret} | {ds["source"] for ds in secret}
     tables |= {f"lake.{t}" for t in tables}
@@ -161,14 +178,13 @@ def _mentions_secret(ctx: Context, sql: str) -> bool:
             return True
     except ValueError:
         return True
-    cols = {c for ds in ctx.datasets for c in _secret_columns(ds)}
-    return any(re.search(rf"\b{re.escape(c)}\b", sql) for c in cols)
+    return _mentions(_secret_names(ctx), sql)
 
 
 def for_agent(ctx: Context) -> Context:
     """エージェント用のコンテキスト。secret のデータセットを除き、secret の列は「見せない」とだけ書く。
 
-    検証済みのクエリと用語集からも、secret のデータセットや列に触れるもの (用語集は行ごと) を除く。
+    検証済みのクエリと用語集からも、secret のデータセット、その metric、secret の列に触れるもの (用語集は行ごと) を除く。
     """
     model = copy.deepcopy(ctx.model)
     model["datasets"] = [ds for ds in model["datasets"] if ds.get("sensitivity") != "secret"]
@@ -183,12 +199,8 @@ def for_agent(ctx: Context) -> Context:
                         f"{f['description'].strip()} (secret: エージェントには見せない。SQL でも読めない)"
                     )
     model["relationships"] = [r for r in model.get("relationships", []) if r["from"] in names and r["to"] in names]
-    hidden_names = {f"model.{ds['name']}" for ds in ctx.datasets if ds["name"] not in names}
-    hidden_names |= {ds["source"] for ds in ctx.datasets if ds["name"] not in names}
-    hidden_names |= {c for ds in ctx.datasets for c in _secret_columns(ds)}
-    glossary = "\n".join(
-        line for line in ctx.glossary.splitlines() if not set(re.findall(r"`([^`]+)`", line)) & hidden_names
-    )
+    hidden_names = _secret_names(ctx)
+    glossary = "\n".join(line for line in ctx.glossary.splitlines() if not _mentions(hidden_names, line))
     return Context(
         model=model,
         caveats=[c for c in ctx.caveats if c["dataset"] in names],

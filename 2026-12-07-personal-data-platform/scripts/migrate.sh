@@ -16,10 +16,18 @@ profile=${1:?profile を指定する (emulator / s3tables / basin)}
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 pdp() { PDP_PROFILE="$profile" uv run pdp "$@"; }
 
-# profile は「環境変数にない値だけを足す」読み方なので、別の値を export していると移行先がすり替わる。書く前に断る
+# profile は「環境変数にない値だけを足す」読み方なので、別の値を export していると移行先がすり替わる。書く前に断る。
+# 行は pdp/lake.py の _load_profile と同じに読む (前後の空白を除く、空行と # の行は飛ばす、最後の行に改行がなくても読む)
+trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
 conflicts=()
-while IFS='=' read -r key value; do
-  [[ -z "$key" || "$key" == \#* ]] && continue
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line=$(trim "$line")
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  key=$(trim "${line%%=*}") value=$(trim "${line#*=}")
+  if [[ "$line" != *=* || ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    echo "profiles/$profile.env の行が読めない: $line" >&2
+    exit 1
+  fi
   if [[ -n "${!key+x}" && "${!key}" != "$value" ]]; then conflicts+=("$key"); fi
 done < "profiles/$profile.env"
 if ((${#conflicts[@]})); then

@@ -172,10 +172,14 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
         if a["source"] not in physical or b["source"] not in physical:
             continue
         on = " AND ".join(f"a.{x} = b.{y}" for x, y in zip(r["from_columns"], r["to_columns"]))
-        total, matched = con.sql(
-            f"SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM model.{b['name']} b WHERE {on})) "
-            f"FROM model.{a['name']} a"
-        ).fetchall()[0]
+        try:
+            total, matched = con.sql(
+                f"SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM model.{b['name']} b WHERE {on})) "
+                f"FROM model.{a['name']} a"
+            ).fetchall()[0]
+        except Exception as e:  # noqa: BLE001  model の VIEW が作れなかった (データセットの検査で知らせている) など
+            err(rw, f"確かめられない: {e}")
+            continue
         info(rw, f"{a['name']} の {matched}/{total} 行に相手がいる")
 
     for q in ctx.queries:
