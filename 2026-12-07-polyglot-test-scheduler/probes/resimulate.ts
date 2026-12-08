@@ -25,7 +25,7 @@ if (!history.data.selfRates) {
     for (const b of r.batches)
       if (b.solo && !b.cold && b.aloneShare !== undefined && b.endMs - b.startMs >= 1000) history.observeSelfRate(b.batch.suite, b.batch.workers, b.rate);
   }
-  console.log(`(rates alone learned from the bench's solo batches: ${JSON.stringify(Object.fromEntries(Object.entries(history.data.selfRates ?? {}).map(([v, t]) => [v, Object.fromEntries(Object.entries(t).map(([k, x]) => [k, Number(x.r.toFixed(2))]))])))})\n`);
+  console.log(`(rates alone learned from the bench's solo batches: ${JSON.stringify(Object.fromEntries(Object.entries((history.data.selfRates ?? {}) as Record<string, Record<string, { r: number }>>).map(([v, t]) => [v, Object.fromEntries(Object.entries(t).map(([k, x]) => [k, Number(x.r.toFixed(2))]))])))})\n`);
 }
 const base = history.estimates(config, (s) => s, (s) => adapterFor(config.suites.find((x) => x.name === s)!.adapter, root).perUnitOverheadPriorMs);
 const variants: Record<string, Estimates> = {

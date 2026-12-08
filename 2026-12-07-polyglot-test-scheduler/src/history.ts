@@ -78,7 +78,10 @@
 // it rarely did, so e2e at k=4 alone took 1.17-1.23x its simulated time. So the
 // history keeps that rate per variant and k (selfRates, an EWMA over warm
 // batches that ran alone, from the calibration), interpolated between the k
-// seen like f, 1 where none; the simulation slows a batch by it.
+// seen like f, 1 where none. The simulation slows a suite by it at n, its
+// workers running at once, like f: two e2e batches of k=2 side by side at the
+// end of a rigid plan took 1.37-1.47x their simulated time with the rate taken
+// at their own k (1.00).
 //
 // Observations made while the machine was stalled on the disk ("cold": the
 // first run after a boot reads every runner and toolchain from disk) are

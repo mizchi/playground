@@ -304,3 +304,12 @@ test("a batch is slowed by its rate alone, less what processor sharing takes fro
   // by t = 2000, e has done 2000 * 0.35 = 700; the rest alone at 0.7
   assert.ok(Math.abs(s.find((x) => x.batch.suite === 'e')!.endMs - (2000 + 300 / 0.7)) < 1e-6);
 });
+
+test("the rate alone is taken at the suite's workers running at once, in any number of batches", () => {
+  const config: Config = { cores: 4, services: [], suites: [{ name: 'e', adapter: 'e2e', cwd: '.' }] };
+  const ctx = ctxOf(config, { e: [1000, 1000, 1000, 1000] }, { e: 0 });
+  ctx.est = { ...ctx.est, selfRate: (_s, n) => (n >= 4 ? 0.8 : 1) };
+  const two = makeBatches(ctx, config.suites[0], { m: 2, k: 2 });
+  assert.equal(makespan(simulate(ctx, two, 'lpt', 4)), 1250); // 4 workers at once: 0.8, like one batch of 4
+  assert.equal(makespan(simulate(ctx, [two[0]], 'lpt', 4)), 1000); // one of them alone: 2 workers, 1
+});

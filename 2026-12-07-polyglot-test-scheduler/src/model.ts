@@ -69,10 +69,11 @@ export interface Estimates {
    */
   stretch?(suite: string, n: number): number;
   /**
-   * Progress rate of a batch of the suite with k workers alone, relative to the suite alone at its
-   * default k: below 1 where its own threads wait for each other more (src/history.ts). 1 if unknown.
+   * Progress rate of the suite with n of its workers running at once and nothing else (one batch
+   * alone: n = k), relative to the suite alone at its runner's default k: below 1 where its
+   * threads wait for each other more (src/history.ts). 1 if unknown.
    */
-  selfRate?(suite: string, k: number): number;
+  selfRate?(suite: string, n: number): number;
   /**
    * How much longer the suite's units take while batches of these other suites run beside its
    * batch (a shared browser: src/history.ts). 1 if unknown.
