@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Config, Estimates, Unit } from '../src/model.ts';
 import { unitId } from '../src/model.ts';
-import { listSchedule, lowerBound, lptMakespan, makeBatches, makespan, maxWorkers, planOptimized, planParallel, planSequential, simulate } from '../src/planner.ts';
+import { listSchedule, lowerBound, lptMakespan, makeBatches, makespan, maxWorkers, planOptimized, planParallel, planSequential, sequentialSchedule, simulate } from '../src/planner.ts';
 import type { PlanContext } from '../src/planner.ts';
 
 function ctxOf(
@@ -281,4 +281,26 @@ test('a batch beside a suite it interferes with is slowed by c, its start-up is 
   withOverhead.est = { ...withOverhead.est, interference: ctx.est.interference };
   const both = [...makeBatches(withOverhead, config.suites[0], { m: 1, k: 1 }), ...makeBatches(withOverhead, config.suites[1], { m: 1, k: 1 })];
   assert.ok(Math.abs(makespan(simulate(withOverhead, both, 'lpt', 4)) - (1000 + 1000 - (1000 * 2) / 3)) < 1e-6);
+});
+
+test("a batch is slowed by its rate alone, less what processor sharing takes from it already", () => {
+  const config: Config = { cores: 4, services: [], suites: [{ name: 'e', adapter: 'e2e', cwd: '.' }, { name: 'v', adapter: 'vitest', cwd: '.' }] };
+  const ctx = ctxOf(config, { e: [1000, 1000, 1000, 1000], v: [1000, 1000, 1000, 1000] }, { e: 0, v: 0 });
+  const [e] = makeBatches(ctx, config.suites[0], { m: 1, k: 4 });
+  assert.equal(makespan(simulate(ctx, [e])), 1000);
+  ctx.est = { ...ctx.est, selfRate: (s, k) => (s === 'e' && k === 4 ? 0.8 : 1) };
+  assert.equal(makespan(simulate(ctx, [e])), 1250); // alone: its own threads wait
+  assert.equal(makespan(sequentialSchedule(ctx, [e])), 1250);
+  // a batch that asks for 5 cores alone is already at 4/5 under processor sharing: 0.8 adds nothing
+  const big = { ...e, cores: 5 };
+  assert.equal(makespan(simulate(ctx, [big])), 1250);
+  assert.equal(makespan(sequentialSchedule(ctx, [big])), 1250);
+  ctx.est = { ...ctx.est, selfRate: (s, k) => (s === 'e' && k === 4 ? 0.7 : 1) };
+  assert.ok(Math.abs(makespan(simulate(ctx, [big])) - 1000 / 0.7) < 1e-6); // below that, the rest
+  // crowded: both at 0.5 under processor sharing, e at 0.5 * 0.7 as well
+  const [v] = makeBatches(ctx, config.suites[1], { m: 1, k: 4 });
+  const s = simulate(ctx, [e, v], 'lpt', Infinity);
+  assert.equal(s.find((x) => x.batch.suite === 'v')!.endMs, 2000);
+  // by t = 2000, e has done 2000 * 0.35 = 700; the rest alone at 0.7
+  assert.ok(Math.abs(s.find((x) => x.batch.suite === 'e')!.endMs - (2000 + 300 / 0.7)) < 1e-6);
 });

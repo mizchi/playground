@@ -140,7 +140,10 @@ export type Priority = 'lpt' | 'area' | 'release';
  * batches of the suite run beside it (n > k), its units progress f(k) / f(n)
  * as fast, its runner overhead at full speed. And while batches of suites it
  * interferes with run beside it (they share a browser), its units progress
- * 1 / c as fast (src/history.ts), its overhead at full speed.
+ * 1 / c as fast (src/history.ts), its overhead at full speed. A batch whose
+ * own threads wait for each other (at a k above its runner's default) is
+ * slowed by its rate alone (selfRate), less what processor sharing already
+ * takes from a batch that asks for more than C cores by itself.
  *
  *   admit = C  -> classic list scheduling of rigid jobs, never oversubscribed
  *   admit = ∞  -> everything at once, the OS time-slices (`a & b & c & wait`)
@@ -172,6 +175,7 @@ export function simulate(ctx: PlanContext, batches: Batch[], priority: Priority 
     const u = unitShare.get(r.b)!;
     return rate / (1 - u + u * stretch * c);
   };
+  const self = new Map(batches.map((b) => [b, selfFactor(ctx, b)]));
   const running: Run[] = [];
   const done: ScheduledBatch[] = [];
   const used = new Map<string, number>();
@@ -190,7 +194,7 @@ export function simulate(ctx: PlanContext, batches: Batch[], priority: Priority 
       } else i++;
     }
     const rate = demand <= cores ? 1 : cores / demand;
-    const speeds = running.map((r) => speed(r, rate));
+    const speeds = running.map((r) => speed(r, rate * self.get(r.b)!));
     const toFinish = Math.min(...running.map((r, i) => r.left / speeds[i]));
     const toRelease = Math.min(...queue.map(release).filter((r) => r > t)) - t;
     const dt = Math.min(toFinish, toRelease);
@@ -216,12 +220,23 @@ export const listSchedule = (ctx: PlanContext, batches: Batch[], priority: Prior
 /** Everything as soon as its services are up; the OS shares the cores. */
 export const processorSharing = (ctx: PlanContext, batches: Batch[]) => simulate(ctx, batches, 'release', Infinity);
 
+/**
+ * What a batch's own threads take from its speed beyond processor sharing: its rate alone, over
+ * the rate processor sharing gives it alone (a batch asking for more than C cores shares them with
+ * itself), at most 1.
+ */
+function selfFactor(ctx: PlanContext, b: Batch): number {
+  if (!ctx.est.selfRate) return 1;
+  return Math.min(1, ctx.est.selfRate(b.suite, b.workers) / Math.min(1, ctx.config.cores / coresOf(b)));
+}
+
 export function sequentialSchedule(ctx: PlanContext, batches: Batch[]): ScheduledBatch[] {
   let t = 0;
   return batches.map((b) => {
     const start = Math.max(t, releaseMs(ctx, suiteOf(ctx, b.suite)));
-    // alone, but a batch asking for more than C cores still shares them with itself
-    t = start + b.estMs * Math.max(1, coresOf(b) / ctx.config.cores);
+    // alone, but a batch asking for more than C cores still shares them with itself, and its
+    // threads may wait for each other (selfFactor)
+    t = start + (b.estMs * Math.max(1, coresOf(b) / ctx.config.cores)) / selfFactor(ctx, b);
     return { batch: b, startMs: start, endMs: t };
   });
 }

@@ -69,6 +69,17 @@
 // it. A pair seen beside each other for less than one batch's life in all
 // (MIN_PRESENCE) has c = 1.
 //
+// A batch alone at a k above its runner's default waits for its own threads
+// more than at the default: the contention correction divides by the share
+// alone at the default k, so its rate is below 1 even alone (e2e at k=4 0.83-
+// 0.84, k=3 0.90-0.93; playwright at k=4 0.88-0.89, on the benches of
+// 2026-12-08), and that wait is taken out of its units. The planner used to
+// put it back only when the batch asked for more cores than there are, which
+// it rarely did, so e2e at k=4 alone took 1.17-1.23x its simulated time. So the
+// history keeps that rate per variant and k (selfRates, an EWMA over warm
+// batches that ran alone, from the calibration), interpolated between the k
+// seen like f, 1 where none; the simulation slows a batch by it.
+//
 // Observations made while the machine was stalled on the disk ("cold": the
 // first run after a boot reads every runner and toolchain from disk) are
 // outranked by warm ones: a cold observation fills a gap but never overwrites
@@ -135,6 +146,8 @@ export interface HistoryData {
   aloneShares?: Record<string, { s: number; n: number; solo?: boolean }>;
   /** unit duration with n of the suite's workers running over that at the anchor n, by suite (see the top of the file) */
   stretch?: Record<string, { anchor: number; f: Record<string, Factor> }>;
+  /** progress rate (s / s_alone) of warm batches that ran alone, by variant and k: below 1 where their own threads wait for each other more than at the default k */
+  selfRates?: Record<string, Record<string, { r: number; n: number }>>;
   /** the delay a suite's units get from the suites it shares a service with (see the top of the file) */
   interference?: Record<string, Interference>;
 }
@@ -328,6 +341,21 @@ export class History {
     const c = this.data.interference?.[suite]?.c ?? {};
     return Object.entries(beside).reduce((a, [t, x]) => a * (c[t] ?? 1) ** x, 1);
   }
+  /** A warm batch of the variant with k workers that ran alone, at progress rate r (s / s_alone). */
+  observeSelfRate(variant: string, k: number, r: number) {
+    const t = ((this.data.selfRates ??= {})[variant] ??= {});
+    const e = t[String(k)];
+    if (!e) t[String(k)] = { r, n: 1 };
+    else {
+      e.r = ALPHA * r + (1 - ALPHA) * e.r;
+      e.n++;
+    }
+  }
+  /** The variant's rate alone at k: linear between the k seen, flat beyond them, 1 if none. */
+  selfRateAt(variant: string, k: number): number {
+    const pts = Object.entries(this.data.selfRates?.[variant] ?? {}).map(([x, v]) => [Number(x), v.r] as const);
+    return pts.length ? interpolate(pts, k) : 1;
+  }
   observeService(name: string, ms: number, cold = false) {
     this.ewma(this.data.services, name, ms, false, cold);
   }
@@ -391,6 +419,7 @@ export class History {
       // the per-unit overhead b is fitted on the residual against n / k already, so it is not stretched
       unitMs: (u, k) => (this.data.units[unitId(u)]?.ms ?? medianMs.get(u.suite) ?? UNIT_PRIOR) * (flat ? 1 : this.stretchAt(u.suite, k)) + (ov(u.suite)?.b ?? bPrior(u.suite)),
       stretch: (suite, n) => (flat ? 1 : this.stretchAt(suite, n)),
+      selfRate: (suite, k) => this.selfRateAt(variant(suite), k),
       interference: (suite, beside) => this.interferenceAt(suite, Object.fromEntries(beside.map((t) => [t, 1]))),
       overheadMs: (suite) => ov(suite)?.a ?? OVERHEAD_PRIOR[suiteAdapter.get(suite)!] ?? 1000,
       serviceStartMs: (name) => this.data.services[name]?.ms ?? SERVICE_PRIOR[serviceKind.get(name) ?? 'command'] ?? 1000,

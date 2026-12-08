@@ -160,3 +160,16 @@ test('the interference is fitted in log space through the origin, never below 1'
   close(h.interferenceAt('playwright', { e2e: 0.5 }), Math.sqrt(1.2)); // beside it half the time
   assert.equal(h.interferenceAt('playwright', { go: 1 }), 1);
 });
+
+test("a batch's rate alone is kept by variant and k, interpolated between the k seen", () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  assert.equal(h.selfRateAt('e2e', 4), 1); // nothing seen
+  h.observeSelfRate('e2e', 2, 1);
+  h.observeSelfRate('e2e', 4, 0.8);
+  h.observeSelfRate('e2e', 4, 0.9); // EWMA
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-12, `${a} vs ${b}`);
+  close(h.selfRateAt('e2e', 4), 0.85);
+  close(h.selfRateAt('e2e', 3), 0.925); // linear between
+  close(h.selfRateAt('e2e', 1), 1); // flat beyond
+  close(h.selfRateAt('e2e', 8), 0.85);
+});

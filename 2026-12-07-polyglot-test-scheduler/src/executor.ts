@@ -368,6 +368,10 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const busyMs = Math.max(0, r.residualMs) + b * r.units.length * (1 - 1 / k) + r.units.reduce((a, u) => a + u.ms, 0);
     if (r.cpu?.cpuMs !== undefined && busyMs > 0) r.cpu.weight = (r.cpu.cpuMs + r.cpu.serviceCpuMs) / (rate * busyMs);
   }
+  // the rate of a batch alone at its k, for the planner (src/history.ts): measured, warm, a second or more
+  if (o.learn || o.learnAlone)
+    for (const r of results)
+      if (r.solo && !r.cold && r.aloneShare !== undefined && r.endMs - r.startMs >= 1000) o.history.observeSelfRate(o.variant(r.batch.suite), r.batch.workers, r.rate!);
   if ((o.learn || o.learnAlone) && o.learnAloneShare !== false) {
     for (const [v, share] of runSolo) o.history.observeAloneShare(v, share, true);
     for (const [v, share] of runAlone) if (!runSolo.has(v)) o.history.observeAloneShare(v, share);
