@@ -47,6 +47,8 @@ export interface BatchRun {
   aloneShare?: number;
   /** the machine was stalled on I/O for more than COLD_IO_STALL of the batch's life (a cold page cache, typically) */
   cold?: boolean;
+  /** no other batch ran at any time during its life (a sequential run): its rate is 1, and it teaches the share alone */
+  solo?: boolean;
 }
 
 export interface ServiceRun {
@@ -82,6 +84,8 @@ export interface ExecOptions {
   adapters: Map<string, Adapter>;
   variant: (suite: string) => string;
   learn: boolean;
+  /** learn the share each suite gets alone, even if learn is false (the bench's sequential runs) */
+  learnAlone?: boolean;
   /** Extra env for every child, e.g. PTS_CHROMIUM for suites that launch their own browser. */
   env: Record<string, string>;
   log: (line: string) => void;
@@ -94,7 +98,7 @@ const BATCH_TIMEOUT_MS = 10 * 60_000;
 // rates 0.3-0.5); below this there is no data.
 const MIN_RATE_FOR_WEIGHT = 0.25;
 // Sampled thread time needed for a share: for a suite alone (pooled over the run's
-// uncontended ticks), and for one unit's window.
+// batches that ran alone, or over its uncontended ticks), and for one unit's window.
 const MIN_ALONE_SAMPLE_MS = 300;
 const MIN_UNIT_SAMPLE_MS = 50;
 // Share of a batch's life during which the machine was stalled on I/O (PSI some)
@@ -107,6 +111,11 @@ const MIN_UNIT_SAMPLE_MS = 50;
 // ordinary background I/O on a workstation does not stop the learning.
 const COLD_IO_STALL = 0.1;
 const isCold = (stallMs: number | undefined, wallMs: number) => stallMs !== undefined && wallMs > 0 && stallMs / wallMs > COLD_IO_STALL;
+
+/** For each batch, whether no other batch ran at any time during its life. */
+export function ranAlone(batches: { startMs: number; endMs: number }[]): boolean[] {
+  return batches.map((a, i) => batches.every((b, j) => j === i || b.endMs <= a.startMs || b.startMs >= a.endMs));
+}
 
 export async function execute(o: ExecOptions): Promise<RunResult> {
   const t0 = performance.now();
@@ -223,8 +232,13 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   // The correction is measured, per batch and per unit over the unit's own
   // time window: rate = s / s_alone, where s is the share of a CPU the batch's
   // threads and its part of the services' threads got (src/cpu.ts, Share), and
-  // s_alone is the same share when the machine was not oversubscribed, learned
-  // per suite.
+  // s_alone is the same share with nobody else around, learned per suite: from
+  // the batches that ran alone start to end (a sequential run), which outrank
+  // the rest; otherwise from the ticks of crowded runs in which the machine was
+  // not oversubscribed. Those are few and fall where other batches start or end:
+  // learned from them, vitest's was 0.84 (0.96 alone) and go's 0.94 (0.85),
+  // which put crowded units off by 12% on the bench of 2026-12-08, whichever
+  // rule decided that a tick was alone. A batch that ran alone has rate 1.
   //   - CPU-weighted across threads, because the threads doing a unit's work
   //     are the ones that run most; short-burst threads (vite's helpers, GC)
   //     wait a lot for the little they run and drag the plain share down.
@@ -254,25 +268,36 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   // so the difference is added back (b from the history). Without it vitest
   // learned 1.24 cores per busy worker instead of 1.03.
   const modelRates = contentionRates(results, o.config.cores, (r) => r.cpu?.demandCores ?? coresOf(r.batch));
-  for (const r of results) r.cold = isCold(r.cpu?.ioStallMs, r.endMs - r.startMs);
+  const solo = ranAlone(results);
+  results.forEach((r, i) => {
+    r.cold = isCold(r.cpu?.ioStallMs, r.endMs - r.startMs);
+    if (solo[i]) r.solo = true;
+  });
+  // this run's share alone by variant: over the whole life of the batches that ran alone,
+  // else over the uncontended ticks of the others
+  const pooledSolo = new Map<string, Share>();
   const pooled = new Map<string, Share>();
   for (const r of results) {
-    if (!r.cpu?.aloneShareTicks || r.cold) continue;
+    if (r.cold) continue;
     const v = o.variant(r.batch.suite);
-    pooled.set(v, addShare(pooled.get(v) ?? ZERO_SHARE, r.cpu.aloneShareTicks));
+    if (r.solo && r.cpu?.shareTicks) pooledSolo.set(v, addShare(pooledSolo.get(v) ?? ZERO_SHARE, r.cpu.shareTicks));
+    else if (r.cpu?.aloneShareTicks) pooled.set(v, addShare(pooled.get(v) ?? ZERO_SHARE, r.cpu.aloneShareTicks));
   }
-  const runAlone = new Map([...pooled].map(([v, p]) => [v, shareOf(p, MIN_ALONE_SAMPLE_MS)]));
+  const defined = (m: Map<string, Share>) => new Map([...m].flatMap(([v, p]) => { const x = shareOf(p, MIN_ALONE_SAMPLE_MS); return x === undefined ? [] : [[v, x] as const]; }));
+  const runSolo = defined(pooledSolo);
+  const runAlone = defined(pooled);
   const samples = sampler?.samples ?? [];
   for (const r of results) {
     r.modelRate = modelRates.get(r)!;
     const v = o.variant(r.batch.suite);
-    const alone = o.history.aloneShare(v) ?? runAlone.get(v) ?? 1;
+    const alone = o.history.aloneShare(v, true) ?? runSolo.get(v) ?? o.history.aloneShare(v) ?? runAlone.get(v) ?? 1;
     const share = r.cpu?.shareTicks ? shareOf(r.cpu.shareTicks) : undefined;
-    const rate = share !== undefined ? Math.min(1, share / alone) : r.modelRate;
+    // a batch that ran alone ran at its speed alone, whatever it waited for its own bursts
+    const rate = r.solo ? 1 : share !== undefined ? Math.min(1, share / alone) : r.modelRate;
     r.rate = rate;
     r.aloneShare = share !== undefined ? alone : undefined;
     r.unitRates = r.units.map((u) => {
-      if (share === undefined || u.startedAt === undefined) return rate;
+      if (r.solo || share === undefined || u.startedAt === undefined) return rate;
       const t0u = u.startedAt - epochMs;
       const su = shareOf(windowShare(samples, r.batch.id, t0u, t0u + u.ms), MIN_UNIT_SAMPLE_MS);
       return su !== undefined ? Math.min(1, su / alone) : rate;
@@ -283,8 +308,11 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const busyMs = Math.max(0, r.residualMs) + b * r.units.length * (1 - 1 / k) + r.units.reduce((a, u) => a + u.ms, 0);
     if (r.cpu?.cpuMs !== undefined && busyMs > 0) r.cpu.weight = (r.cpu.cpuMs + r.cpu.serviceCpuMs) / (rate * busyMs);
   }
+  if (o.learn || o.learnAlone) {
+    for (const [v, share] of runSolo) o.history.observeAloneShare(v, share, true);
+    for (const [v, share] of runAlone) if (!runSolo.has(v)) o.history.observeAloneShare(v, share);
+  }
   if (o.learn) {
-    for (const [v, share] of runAlone) if (share !== undefined) o.history.observeAloneShare(v, share);
     for (const r of results) {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);

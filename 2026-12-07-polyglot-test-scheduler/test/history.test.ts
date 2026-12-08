@@ -44,3 +44,16 @@ test('the share a suite gets alone is an EWMA per variant, unknown until observe
   h.observeAloneShare('go', 0.9);
   assert.ok(Math.abs(h.aloneShare('go')! - 0.85) < 1e-9);
 });
+
+test('a share alone learned from a batch that ran alone outranks one from a crowded run', () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  h.observeAloneShare('vitest', 0.8); // crowded: fills the gap
+  assert.equal(h.aloneShare('vitest', true), undefined);
+  h.observeAloneShare('vitest', 0.96, true); // the first solo observation replaces it
+  assert.equal(h.aloneShare('vitest'), 0.96);
+  assert.equal(h.aloneShare('vitest', true), 0.96);
+  h.observeAloneShare('vitest', 0.7); // crowded: does not overwrite a solo value
+  assert.equal(h.aloneShare('vitest'), 0.96);
+  h.observeAloneShare('vitest', 0.94, true); // solo ones average
+  assert.ok(Math.abs(h.aloneShare('vitest')! - 0.95) < 1e-9);
+});

@@ -118,7 +118,7 @@ async function discover(config: Config, adapters: Map<string, Adapter>, refresh:
 
 const parseAdmit = (v: string) => v.split(',').map((x) => (x.trim() === 'inf' ? Infinity : Number(x)));
 
-async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel }) {
+async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; learnAlone?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel }) {
   const plan = makePlan(st.ctx(undefined, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!) });
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${strategy}${opts.label ? '-' + opts.label : ''}`;
   const runDir = join(stateDir, 'runs', runId);
@@ -135,10 +135,11 @@ async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; qu
     adapters: st.adapters,
     variant: st.variant,
     learn: opts.learn,
+    learnAlone: opts.learnAlone,
     env: st.chromium ? { PTS_CHROMIUM: st.chromium } : {},
     log: (l) => opts.quiet || console.error(`  [${((Date.now() - epoch) / 1000).toFixed(1).padStart(5)}s] ${l}`),
   });
-  if (opts.learn) st.history.save();
+  if (opts.learn || opts.learnAlone) st.history.save();
   writeFileSync(join(runDir, 'result.json'), JSON.stringify(result, null, 2));
   writeFileSync(join(runDir, 'trace.json'), JSON.stringify(chromeTrace(result, epoch)));
   for (const b of result.batches) if (b.error) console.error(`!! ${b.batch.id} exit=${b.code}\n${b.error}`);
@@ -216,11 +217,14 @@ async function main() {
 
 /**
  * Experiments:
- *  1. learn: three optimized runs to fill the history (priors -> measurements, CPU weights included).
+ *  1. learn: one sequential run that teaches only the share each suite gets alone (each batch runs
+ *     alone; src/executor.ts), then three optimized runs to fill the history (priors ->
+ *     measurements, CPU weights included).
  *  2. strategies: sequential / parallel / optimized (rigid and with admission search), interleaved,
  *     all planned with the learned CPU model, plus the searched optimizer planned with the old
  *     model (k cores per batch). For sequential and parallel, whose batches do not depend on the
- *     model, the estimate under every model is computed on the same run.
+ *     model, the estimate under every model is computed on the same run. They do not learn,
+ *     except that the sequential runs keep teaching the share alone.
  *  3. drivers: Playwright alone without CPU work, shared browser vs a browser per worker.
  */
 async function bench(st: Setup, reps: number) {
@@ -233,13 +237,17 @@ async function bench(st: Setup, reps: number) {
         exp: 'batch', parent: `${exp}/${label}`, suite: b.batch.suite, id: b.batch.id, workers: b.batch.workers, wallMs: Math.round(b.endMs - b.startMs),
         estMs: Math.round(b.batch.estMs), planCores: coresOf(b.batch), planWeight: b.batch.weight ?? 1, cores: b.cpu?.demandCores, weight: b.cpu?.weight,
         share: b.cpu?.share, modelRate: b.modelRate, rate: b.rate, aloneShare: b.aloneShare, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs,
-        ioStallMs: b.cpu?.ioStallMs, cold: b.cold, residualMs: Math.round(b.residualMs),
+        ioStallMs: b.cpu?.ioStallMs, cold: b.cold, solo: b.solo, residualMs: Math.round(b.residualMs),
       });
     for (const s of r.services) rows.push({ exp: 'service', parent: `${exp}/${label}`, name: s.name, startupMs: Math.round(s.readyMs - s.startMs), cold: s.cold });
     const others = extra.est_workers ? ` (workers ${((extra.est_workers as number) / 1000).toFixed(1)}s, util ${((extra.est_util as number) / 1000).toFixed(1)}s)` : '';
     console.error(`${exp.padEnd(10)} ${label.padEnd(38)} actual ${(r.wallMs / 1000).toFixed(1)}s  est ${(plan.estMakespanMs / 1000).toFixed(1)}s${others}  lb ${(plan.lowerBound.ms / 1000).toFixed(1)}s ok=${r.ok}`);
   };
   console.error('# 1. learning (history starts from priors)');
+  {
+    const { plan, result } = await runOnce(st, 'sequential', { learn: false, learnAlone: true, quiet: true, label: 'alone' });
+    record('calibrate', 'sequential (share alone only)', plan, result);
+  }
   for (let i = 0; i < 3; i++) {
     const { plan, result } = await runOnce(st, 'optimized', { learn: true, quiet: true, label: `learn${i}` });
     record('learn', `optimized #${i + 1}`, plan, result);
@@ -257,7 +265,8 @@ async function bench(st: Setup, reps: number) {
   ];
   for (let i = 0; i < reps; i++) {
     for (const v of variants) {
-      const { plan, result } = await runOnce(st, v.strategy, { learn: false, quiet: true, label: `rep${i}`, admit: v.admit, model: v.model ?? 'learned' });
+      // the sequential runs keep teaching the share alone (and nothing else)
+      const { plan, result } = await runOnce(st, v.strategy, { learn: false, learnAlone: v.strategy === 'sequential', quiet: true, label: `rep${i}`, admit: v.admit, model: v.model ?? 'learned' });
       const extra =
         v.strategy === 'optimized'
           ? { model: v.model ?? 'learned' }

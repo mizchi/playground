@@ -43,12 +43,15 @@ export interface HistoryData {
   /** cores per busy worker, by suite variant (see src/cpu.ts) */
   weights?: Record<string, { w: number; n: number }>;
   /**
-   * share of a CPU a suite's threads got (src/cpu.ts, Share) when the machine was not
-   * oversubscribed, by variant: what it gets of the CPU it wants with nobody
-   * else around (below 1 when its own threads outnumber the cores in bursts,
-   * as go's test binaries do). The contention correction divides by it.
+   * share of a CPU a suite's threads got (src/cpu.ts, Share) with nobody else
+   * around, by variant (below 1 when its own threads outnumber the cores in
+   * bursts, as go's test binaries do). The contention correction divides by it.
+   * solo: learned from batches that ran alone, start to end (a sequential
+   * run); otherwise from the ticks of a crowded run in which the machine was
+   * not oversubscribed, which are few and fall where other batches start or
+   * end (vitest 0.84 from those, 0.96 alone).
    */
-  aloneShares?: Record<string, { s: number; n: number }>;
+  aloneShares?: Record<string, { s: number; n: number; solo?: boolean }>;
 }
 
 const ALPHA = 0.5; // weight of the newest observation
@@ -119,16 +122,25 @@ export class History {
       s.n++;
     }
   }
-  observeAloneShare(variant: string, share: number) {
+  /**
+   * Solo observations outrank crowded ones, as warm ones outrank cold: a
+   * crowded observation fills a gap but never overwrites a solo value, and the
+   * first solo observation replaces crowded ones.
+   */
+  observeAloneShare(variant: string, share: number, solo = false) {
     const s = (this.data.aloneShares ??= {})[variant];
-    if (!s) this.data.aloneShares[variant] = { s: share, n: 1 };
+    if (!s) this.data.aloneShares[variant] = { s: share, n: 1, ...(solo ? { solo } : {}) };
+    else if (!solo && s.solo) return;
     else {
-      s.s = ALPHA * share + (1 - ALPHA) * s.s;
+      s.s = solo && !s.solo ? share : ALPHA * share + (1 - ALPHA) * s.s;
+      if (solo) s.solo = true;
       s.n++;
     }
   }
-  aloneShare(variant: string): number | undefined {
-    return this.data.aloneShares?.[variant]?.s;
+  /** soloOnly: undefined unless learned from batches that ran alone */
+  aloneShare(variant: string, soloOnly = false): number | undefined {
+    const s = this.data.aloneShares?.[variant];
+    return s && (!soloOnly || s.solo) ? s.s : undefined;
   }
   observeOverhead(variant: string, residualMs: number, units: number, workers: number, bPrior: number, cold = false) {
     const s = (this.data.overhead[variant] ??= { obs: [], a: 0, b: 0 });
