@@ -29,6 +29,7 @@ import duckdb
 import pyarrow as pa
 from pyiceberg.exceptions import CommitFailedException
 from pyiceberg.expressions import EqualTo
+from pyiceberg.table.update import AssertRefSnapshotId
 
 from . import context
 from .lake import ROOT, backend, catalog, duck, lineage, put_raw
@@ -108,18 +109,26 @@ LEDGER, FORGOTTEN = "pdp.files", "pdp.forgotten"  # テーブルのプロパテ�
 NO_RETRY = {"commit.retry.num-retries": "0"}  # ぶつかったら自動でやり直さない (モジュールの説明)
 
 
-def _no_retry(cat, name: str):
-    """テーブルを読み、前からあるテーブルにも NO_RETRY を付ける (プロパティだけの書き込みは、PyIceberg もやり直さない)。
+def _prepare(cat, name: str):
+    """テーブルを読み、書く前の設定を揃える: NO_RETRY (モジュールの説明) と台帳。
 
-    付けるときにほかの書き込みとぶつかったら、読み直してやり直す。3 回ぶつかったら CommitFailedException を投げる。
+    台帳より前に作ったテーブルは、ここでスナップショットの系譜から台帳を作って書く。入れるファイルがない回が続いても、
+    古いスナップショットが手入れで消える前に台帳ができるように。系譜から作った台帳は、系譜を読んだときの main の上で
+    だけ書く (あいだに入った書き込みの台帳を、古い系譜で上書きしない)。ぶつかったら読み直してやり直し、
+    3 回ぶつかったら CommitFailedException を投げる。プロパティだけの書き込みは、PyIceberg もやり直さない。
     """
     for attempt in range(3):
         t = cat.load_table(name)
-        if all(t.properties.get(k) == v for k, v in NO_RETRY.items()):
+        has_ledger = LEDGER in t.properties
+        if has_ledger and all(t.properties.get(k) == v for k, v in NO_RETRY.items()):
             return t
+        snap = t.current_snapshot()
         try:
             with t.transaction() as tx:
-                tx.set_properties(NO_RETRY)
+                tx.set_properties(NO_RETRY if has_ledger else _ledger(*file_state(t)))
+                if not has_ledger:
+                    # PyIceberg 0.12 には条件だけを足す公開の書き方がないので、内部の _stage で足す
+                    tx._stage((), (AssertRefSnapshotId(snapshot_id=snap.snapshot_id if snap else None, ref="main"),))
             return t
         except CommitFailedException:
             if attempt == 2:
@@ -134,7 +143,7 @@ def file_state(t) -> tuple[dict, dict]:
     forgotten: {ファイル名: 外したときの元ファイルのハッシュ}
 
     台帳 (テーブルのプロパティ) があればそれを読む。台帳より前に作ったテーブルは、スナップショットの系譜から読む
-    (次の書き込みで台帳ができる)。
+    (pdp ingest と forget が、書く前に _prepare で系譜から台帳を作る)。
     """
     files, forgotten = {}, {}
     if t is None:
@@ -306,7 +315,7 @@ def ingest(log=print, reprocess: bool = False) -> Result:
         ns = p.table.split(".")[0]
         cat.create_namespace_if_not_exists(ns)
         try:
-            t = _no_retry(cat, p.table) if cat.table_exists(p.table) else None
+            t = _prepare(cat, p.table) if cat.table_exists(p.table) else None
         except CommitFailedException as e:  # 設定を書くたびに、ほかの書き込みが先に入った。このテーブルは次の回に
             result.failed.append(
                 (p.table, f"ほかの書き込みとぶつかり続けた (次の pdp ingest で確かめ直す): {_first_line(e)}")
@@ -428,7 +437,7 @@ def forget(fname: str, log=print) -> int:
     for p in pipelines():
         if not cat.table_exists(p.table):
             continue
-        t = _no_retry(cat, p.table)
+        t = _prepare(cat, p.table)
         files, forgotten = file_state(t)
         if fname not in files:
             continue
