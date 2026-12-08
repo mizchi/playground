@@ -4,7 +4,7 @@
 //                                        from the other runs), and the cloud outcome of both
 // Plans are named split-runner-xN[-wK]: split = shard (vitest --shard), name (equal count in name
 // order) or lpt (history, longest first); runner = linux-1c|linux-2c|linux-4c; N jobs; K workers.
-// Cloud flags: --queue-s 8 --queue-sigma 1 --setup-s 20 --setup-sigma 0.3 --concurrency 20
+// Cloud flags: --queue-s 8 --queue-sigma 1 --queue-corr 0 --setup-s 20 --setup-sigma 0.3 --concurrency 20
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -28,6 +28,7 @@ const { values, positionals } = parseArgs({
     'setup-s': { type: 'string', default: '20' },
     'setup-sigma': { type: 'string', default: '0.3' },
     concurrency: { type: 'string', default: '20' },
+    'queue-corr': { type: 'string', default: '0' },
     'max-jobs': { type: 'string', default: '8' },
     draws: { type: 'string', default: '2000' },
     top: { type: 'string', default: '12' },
@@ -42,6 +43,7 @@ function cloudFromFlags(): CloudModel {
     c.setup[r.label] = { medianMs: Number(values['setup-s']) * 1000, sigma: Number(values['setup-sigma']) };
   }
   c.concurrency = Number(values.concurrency);
+  c.queueCorr = Number(values['queue-corr']);
   return c;
 }
 
@@ -78,7 +80,7 @@ if (cmd === 'emulate') {
   const all = candidates(cloud, Number(values['max-jobs'])).map((shape) => evaluate(shape, cloud, fx, h, Number(values.draws)));
   const row = (e: (typeof all)[number]) => `| ${e.plan.name} | ${s(e.longestJobMs)} | ${s(e.cloud.p50Ms)} | ${s(e.cloud.p90Ms)} | ${e.cloud.billedMin.toFixed(1)} | ${e.cloud.cost.toFixed(1)} |`;
   const head = '| plan | longest job | p50 | p90 | billed min | cost |\n|---|---:|---:|---:|---:|---:|';
-  console.log(`cloud: queue ${values['queue-s']}s x exp(${values['queue-sigma']} N), setup ${values['setup-s']}s x exp(${values['setup-sigma']} N), ${cloud.concurrency} at once; history from ${loadRuns().length} runs\n`);
+  console.log(`cloud: queue ${values['queue-s']}s x exp(${values['queue-sigma']} N, ${values['queue-corr']} of it shared by the run), setup ${values['setup-s']}s x exp(${values['setup-sigma']} N), ${cloud.concurrency} at once; history from ${loadRuns().length} runs\n`);
   console.log(`## fastest by p90\n\n${head}\n${[...all].sort((a, b) => a.cloud.p90Ms - b.cloud.p90Ms).slice(0, Number(values.top)).map(row).join('\n')}\n`);
   console.log(`## Pareto front (p90 vs cost)\n\n${head}\n${pareto(all).map(row).join('\n')}`);
 } else if (cmd === 'validate') {

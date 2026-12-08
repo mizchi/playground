@@ -42,6 +42,11 @@ export interface CloudModel {
   setup: Record<string, LogNormal>;
   /** most jobs running at once (the plan's concurrency limit) */
   concurrency: number;
+  /**
+   * share of the queue wait's log-variance common to all jobs of a run (0..1): waits are long for
+   * everyone when the runners are busy. 0 = each job waits independently.
+   */
+  queueCorr: number;
 }
 
 /** What one job took, measured on the emulated runner or predicted. */
@@ -74,4 +79,5 @@ export const defaultCloud = (): CloudModel => ({
     'linux-4c': { medianMs: 20000, sigma: 0.3 },
   },
   concurrency: 20,
+  queueCorr: 0,
 });

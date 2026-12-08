@@ -27,12 +27,15 @@ export interface CloudRun {
 }
 
 const draw = (d: LogNormal, r: Rng) => d.medianMs * Math.exp(d.sigma * normal(r));
+/** a queue wait: the run's common part (z) and the job's own */
+const drawQueue = (d: LogNormal, corr: number, z: number, r: Rng) => d.medianMs * Math.exp(d.sigma * (Math.sqrt(corr) * z + Math.sqrt(1 - corr) * normal(r)));
 
 /** One draw of the cloud for a plan whose jobs take jobMs(id) on their runner. */
 export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, r: Rng): CloudRun {
   const slots: number[] = []; // end times of the jobs holding a slot
   const jobs: CloudJob[] = [];
   let cost = 0;
+  const z = normal(r);
   for (const j of plan.jobs) {
     const runner = runnerOf(cloud, j.runner);
     // a slot frees when the earliest running job ends
@@ -41,7 +44,7 @@ export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => n
       slots.sort((a, b) => a - b);
       eligible = slots.shift()!;
     }
-    const startMs = eligible + draw(cloud.queue[j.runner], r);
+    const startMs = eligible + drawQueue(cloud.queue[j.runner], cloud.queueCorr, z, r);
     const setupMs = draw(cloud.setup[j.runner], r);
     const endMs = startMs + setupMs + jobMs(j.id);
     const billedMin = Math.ceil((endMs - startMs) / 60000);
@@ -61,7 +64,7 @@ export interface CloudSummary {
   cost: number;
 }
 
-/** Monte Carlo over the cloud's waits; the same seed gives the same waits for every plan. */
+/** Monte Carlo over the cloud's waits (the same seed draws the same waits for plans with the same number of jobs). */
 export function cloudSummary(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, draws = 2000, seed = 1): CloudSummary {
   const r = rng(seed);
   const runs = Array.from({ length: draws }, () => cloudRun(plan, cloud, jobMs, r));
