@@ -6,10 +6,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EmulatedRun } from './emulator.ts';
+import type { QueueParams } from './dynamic.ts';
+import type { EmulatedRun, RaceRun } from './emulator.ts';
 import type { CloudModel, JobSpec } from './model.ts';
 import { defaultWorkers, runnerOf } from './model.ts';
-import { TEST_STEP } from './workflow.ts';
+import { STEP } from './workflow.ts';
 
 const ALPHA = 0.5;
 
@@ -56,14 +57,35 @@ interface Fit {
   obs: { n: number; w: number; r: number }[];
 }
 
+/** what the queue jobs of the races showed (see dynamic.ts for what each is) */
+interface QueueObs {
+  check: number[];
+  pre: Map<number, number[]>;
+  /** file and its claim-to-next-claim time on a lane */
+  file: { path: string; ms: number }[];
+  skip: number[];
+  tail: number[];
+}
+
+/** the test step of a job (named in newer runs, the 5th in the first ones) */
+const testStep = (j: EmulatedRun['jobs'][number]) => j.steps.find((s) => s.id === `${j.id}/${STEP.test}` || s.id === `${j.id}/step_5`);
+
+/** the order a queue plan hands out files in: longest first by the history */
+export const queueOrder = (fx: Fixture, h: History) => [...fx.files].sort((a, b) => h.unitMs(b) - h.unitMs(a) || (a < b ? -1 : 1));
+
 export class History {
   units = new Map<string, number>();
   setup = new Map<number, number[]>();
   fits = new Map<string, Fit>();
+  /** actrun's own time per job (process wall minus its steps) */
+  actrun: number[] = [];
+  queue: QueueObs = { check: [], pre: new Map(), file: [], skip: [], tail: [] };
 
-  observe(run: EmulatedRun, fx: Fixture) {
+  observe(run: EmulatedRun | RaceRun, fx: Fixture) {
+    for (const j of run.jobs) if (j.ok) this.actrun.push(j.wallMs - j.steps.reduce((a, s) => a + s.ms, 0));
+    if ('events' in run && run.events) this.observeQueue(run);
     for (const j of run.jobs) {
-      if (!j.ok) continue;
+      if (!j.ok || j.queue) continue;
       for (const u of j.units) {
         const old = this.units.get(u.path);
         this.units.set(u.path, old === undefined ? u.ms : ALPHA * u.ms + (1 - ALPHA) * old);
@@ -71,9 +93,9 @@ export class History {
     }
     // after the units, so that the residual uses this run's durations too
     for (const j of run.jobs) {
-      if (!j.ok) continue;
-      const test = j.steps.find((s) => s.id === `${j.id}/step_${TEST_STEP}`)!;
-      const setup = j.steps.filter((s) => s !== test).reduce((a, s) => a + s.ms, 0);
+      if (!j.ok || j.queue) continue;
+      const test = testStep(j)!;
+      const setup = j.steps.filter((s) => s !== test && s.id !== `${j.id}/${STEP.setup}`).reduce((a, s) => a + s.ms, 0);
       this.setup.set(j.cores, [...(this.setup.get(j.cores) ?? []), setup]);
       const w = (j as { workers?: number }).workers ?? run.plan.jobs.find((p) => p.id === j.id)!.workers ?? defaultWorkers(j.cores);
       const files = vitestOrder(fx, j.units.map((u) => u.path));
@@ -83,6 +105,54 @@ export class History {
       fit.obs.push({ n: files.length, w, r });
       this.fits.set(key, fit);
     }
+  }
+
+  private observeQueue(run: RaceRun) {
+    const ev = run.events!;
+    for (const j of run.jobs) {
+      if (!j.queue || !j.ok) continue;
+      const mine = ev.filter((e) => e.job === j.id);
+      const check = mine.find((e) => e.kind === 'left');
+      if (check) this.queue.check.push(check.t - j.spawnMs);
+      if (j.skipped) {
+        this.queue.skip.push(j.endMs - j.spawnMs);
+        continue;
+      }
+      const claims = mine.filter((e) => e.kind === 'claim');
+      const lanes = [...new Set(claims.map((c) => c.lane))];
+      const pre = this.queue.pre.get(j.cores) ?? [];
+      let last = 0;
+      for (const l of lanes) {
+        const cs = claims.filter((c) => c.lane === l).sort((a, b) => a.t - b.t);
+        pre.push(cs[0].t - j.spawnMs - j.delay.setupMs);
+        for (let k = 0; k + 1 < cs.length; k++) if (cs[k].file) this.queue.file.push({ path: cs[k].file!, ms: cs[k + 1].t - cs[k].t });
+        last = Math.max(last, cs[cs.length - 1].t);
+      }
+      this.queue.pre.set(j.cores, pre);
+      this.queue.tail.push(j.endMs - last);
+    }
+  }
+
+  /** the queue jobs' parameters (defaults before any race) */
+  queueParams(offset: 'emulation' | 'cloud'): QueueParams {
+    const mean = (xs: number[], d: number) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : d);
+    const q = this.queue;
+    const pre = (cores: number) => {
+      const xs = q.pre.get(cores) ?? [...q.pre.entries()].sort((a, b) => Math.abs(a[0] - cores) - Math.abs(b[0] - cores))[0]?.[1] ?? [];
+      return mean(xs, this.setupMs(cores) + 1500);
+    };
+    return {
+      checkMs: mean(q.check, 300),
+      preMs: pre,
+      fileMs: mean(q.file.map((f) => f.ms - this.unitMs(f.path)), 100),
+      skipMs: mean(q.skip, 600),
+      tailMs: mean(q.tail, 500),
+      offsetMs: offset === 'cloud' ? this.actrunMs() : 0,
+    };
+  }
+
+  actrunMs(): number {
+    return this.actrun.length ? this.actrun.reduce((a, b) => a + b, 0) / this.actrun.length : 500;
   }
 
   unitMs(path: string): number {
@@ -115,8 +185,9 @@ export class History {
     return { a: Math.max(0, my - b * mx), b };
   }
 
-  /** a job's time on its runner */
+  /** a job's time on its runner (static jobs) */
   jobMs(j: JobSpec, cloud: CloudModel, fx: Fixture): number {
+    if (j.queue) throw new Error(`${j.id}: a queue job's time depends on the other jobs (dynamic.ts)`);
     const cores = runnerOf(cloud, j.runner).cores;
     const w = j.workers ?? defaultWorkers(cores);
     const files = vitestOrder(fx, filesOf(fx, j));

@@ -16,8 +16,13 @@ export interface JobSpec {
   files: string[];
   /** run the suite's own --shard instead of a file list (the baseline people use) */
   shard?: { index: number; count: number };
-  /** vitest workers (--maxWorkers); unset = vitest's default for `run`, cores - 1 (at least 1) */
+  /**
+   * vitest workers (--maxWorkers); unset = vitest's default for `run`, cores - 1 (at least 1).
+   * For a queue job: the lanes taking files from the queue; unset = the runner's cores.
+   */
   workers?: number;
+  /** take files from the shared queue (a coordinator) instead of a fixed list */
+  queue?: boolean;
 }
 
 /** vitest's default worker count for `vitest run` (getDefaultMaxWorkers) */
@@ -47,6 +52,14 @@ export interface CloudModel {
    * everyone when the runners are busy. 0 = each job waits independently.
    */
   queueCorr: number;
+}
+
+/** One job's draw of the cloud's waits. */
+export interface Delay {
+  /** queued to picked up by a runner */
+  queueMs: number;
+  /** the cloud's setup that the local emulation does not show */
+  setupMs: number;
 }
 
 /** What one job took, measured on the emulated runner or predicted. */

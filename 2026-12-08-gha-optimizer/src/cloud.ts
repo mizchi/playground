@@ -5,7 +5,7 @@
 //
 // Runners are separate machines, so a job's own time does not depend on the other jobs: the
 // makespan of a plan is a composition of independent job times and the cloud's random waits.
-import type { CloudModel, LogNormal, Plan } from './model.ts';
+import type { CloudModel, Delay, LogNormal, Plan } from './model.ts';
 import { runnerOf } from './model.ts';
 import { normal, quantile, rng } from './random.ts';
 import type { Rng } from './random.ts';
@@ -30,13 +30,18 @@ const draw = (d: LogNormal, r: Rng) => d.medianMs * Math.exp(d.sigma * normal(r)
 /** a queue wait: the run's common part (z) and the job's own */
 const drawQueue = (d: LogNormal, corr: number, z: number, r: Rng) => d.medianMs * Math.exp(d.sigma * (Math.sqrt(corr) * z + Math.sqrt(1 - corr) * normal(r)));
 
+/** One draw of each job's queue wait and setup (the run's common part of the wait first). */
+export function drawDelays(plan: Plan, cloud: CloudModel, r: Rng): Delay[] {
+  const z = normal(r);
+  return plan.jobs.map((j) => ({ queueMs: drawQueue(cloud.queue[j.runner], cloud.queueCorr, z, r), setupMs: draw(cloud.setup[j.runner], r) }));
+}
+
 /** One draw of the cloud for a plan whose jobs take jobMs(id) on their runner. */
-export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, r: Rng): CloudRun {
+export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, r: Rng, delays = drawDelays(plan, cloud, r)): CloudRun {
   const slots: number[] = []; // end times of the jobs holding a slot
   const jobs: CloudJob[] = [];
   let cost = 0;
-  const z = normal(r);
-  for (const j of plan.jobs) {
+  for (const [i, j] of plan.jobs.entries()) {
     const runner = runnerOf(cloud, j.runner);
     // a slot frees when the earliest running job ends
     let eligible = 0;
@@ -44,8 +49,8 @@ export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => n
       slots.sort((a, b) => a - b);
       eligible = slots.shift()!;
     }
-    const startMs = eligible + drawQueue(cloud.queue[j.runner], cloud.queueCorr, z, r);
-    const setupMs = draw(cloud.setup[j.runner], r);
+    const startMs = eligible + delays[i].queueMs;
+    const setupMs = delays[i].setupMs;
     const endMs = startMs + setupMs + jobMs(j.id);
     const billedMin = Math.ceil((endMs - startMs) / 60000);
     cost += billedMin * runner.rate;

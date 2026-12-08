@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cloudRun } from '../src/cloud.ts';
+import { simulateQueue } from '../src/dynamic.ts';
+import type { QueueParams } from '../src/dynamic.ts';
 import { defaultCloud } from '../src/model.ts';
 import type { CloudModel, Plan } from '../src/model.ts';
 import { buildPlan } from '../src/planner.ts';
@@ -54,4 +56,19 @@ test('lpt splits by the history, longest first', () => {
   assert.deepEqual(p.jobs.map((j) => j.files), [['a', 'd', 'e'], ['b', 'c']]);
   const name = buildPlan({ split: 'name', runner: 'linux-2c', jobs: 2 }, fx, h);
   assert.deepEqual(name.jobs.map((j) => j.files), [['a', 'b', 'c'], ['d', 'e']]);
+});
+
+test('queue jobs take the next file when a lane is free; a job that finds the queue empty skips', () => {
+  const c = fixed();
+  const plan: Plan = { name: 'q', jobs: ['t1', 't2', 't3'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true })) };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, offsetMs: 0 };
+  const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
+  // t1 starts at 0, t2 at 2s, t3 at 20s (after everything is handed out)
+  const sim = simulateQueue(plan, c, [0, 2000, 20_000].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p);
+  assert.deepEqual(sim.jobs.map((j) => j.files), [['a', 'c'], ['b', 'd'], []]); // t1: a 0-4, c 4-6; t2: b 2-5, d 5-6
+  assert.deepEqual(sim.jobs.map((j) => j.endMs), [6000, 6000, 20_500]);
+  assert.equal(sim.jobs[2].skipped, true);
+  assert.equal(sim.testsDoneMs, 6000);
+  assert.equal(sim.makespanMs, 20_500); // the run still waits for the late job
+  assert.equal(sim.cost, 3); // every job bills at least a minute
 });

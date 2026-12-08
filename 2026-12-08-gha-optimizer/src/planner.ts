@@ -1,18 +1,22 @@
 // Candidate plans for one suite and their cloud outcome: runner type x number of jobs x vitest's
 // workers x how the files are split. Each is evaluated by the cloud's Monte Carlo with the job
 // times the history predicts; the result is a table and its Pareto front (p90 makespan vs cost).
+// Queue plans (split = queue) have no fixed split: their jobs take files from a coordinator, so
+// each draw of the waits is simulated (dynamic.ts).
 import { cloudSummary } from './cloud.ts';
+import { queueSummary, simulateQueue } from './dynamic.ts';
 import type { CloudSummary } from './cloud.ts';
 import type { CloudModel, JobSpec, Plan } from './model.ts';
 import { defaultWorkers } from './model.ts';
 import type { Fixture, History } from './predict.ts';
+import { queueOrder } from './predict.ts';
 
-export type Split = 'shard' | 'name' | 'lpt';
+export type Split = 'shard' | 'name' | 'lpt' | 'queue';
 
 export interface PlanShape {
   runner: string;
   jobs: number;
-  /** vitest workers; undefined = vitest's default */
+  /** vitest workers (queue: lanes); undefined = vitest's default (queue: the runner's cores) */
   workers?: number;
   split: Split;
 }
@@ -21,7 +25,7 @@ export const shapeName = (s: PlanShape) => `${s.split}-${s.runner}-x${s.jobs}${s
 
 /** "lpt-linux-2c-x4-w2" -> shape */
 export function parseShape(name: string): PlanShape {
-  const m = /^(shard|name|lpt)-(.+)-x(\d+)(?:-w(\d+))?$/.exec(name);
+  const m = /^(shard|name|lpt|queue)-(.+)-x(\d+)(?:-w(\d+))?$/.exec(name);
   if (!m) throw new Error(`bad plan name ${name} (want split-runner-xN[-wK], e.g. lpt-linux-2c-x4)`);
   return { split: m[1] as Split, runner: m[2], jobs: Number(m[3]), workers: m[4] ? Number(m[4]) : undefined };
 }
@@ -31,7 +35,9 @@ export function buildPlan(shape: PlanShape, fx: Fixture, history: History): Plan
   const n = shape.jobs;
   const job = (i: number, files: string[], extra: Partial<JobSpec> = {}): JobSpec => ({ id: `t${i + 1}`, runner: shape.runner, files, workers: shape.workers, ...extra });
   let jobs: JobSpec[];
-  if (shape.split === 'shard') {
+  if (shape.split === 'queue') {
+    jobs = Array.from({ length: n }, (_, i) => job(i, [], { queue: true }));
+  } else if (shape.split === 'shard') {
     jobs = Array.from({ length: n }, (_, i) => job(i, [], { shard: { index: i + 1, count: n } }));
   } else if (shape.split === 'name') {
     // contiguous slices of equal count in name order (Playwright's --shard)
@@ -49,31 +55,39 @@ export function buildPlan(shape: PlanShape, fx: Fixture, history: History): Plan
     }
     jobs = bins.map((files, i) => job(i, files.sort()));
   }
-  return { name: shapeName(shape), jobs: jobs.filter((j) => j.shard || j.files.length) };
+  return { name: shapeName(shape), jobs: jobs.filter((j) => j.shard || j.queue || j.files.length) };
 }
 
 export interface Evaluated {
   shape: PlanShape;
   plan: Plan;
-  /** the longest job's own time, predicted */
+  /** the longest job's own time, predicted (queue plans: when all jobs start at once, without waits) */
   longestJobMs: number;
   cloud: CloudSummary;
 }
 
 export function evaluate(shape: PlanShape, cloud: CloudModel, fx: Fixture, history: History, draws = 2000): Evaluated {
   const plan = buildPlan(shape, fx, history);
+  if (shape.split === 'queue') {
+    const order = queueOrder(fx, history);
+    const p = history.queueParams('cloud');
+    const unit = (f: string) => history.unitMs(f);
+    const still = simulateQueue(plan, cloud, plan.jobs.map(() => ({ queueMs: 0, setupMs: 0 })), order, unit, p);
+    return { shape, plan, longestJobMs: Math.max(...still.jobs.map((j) => j.endMs - j.startMs)), cloud: queueSummary(plan, cloud, order, unit, p, draws) };
+  }
   const ms = new Map(plan.jobs.map((j) => [j.id, history.jobMs(j, cloud, fx)]));
   return { shape, plan, longestJobMs: Math.max(...ms.values()), cloud: cloudSummary(plan, cloud, (id) => ms.get(id)!, draws) };
 }
 
-export function candidates(cloud: CloudModel, maxJobs: number, splits: Split[] = ['shard', 'name', 'lpt']): PlanShape[] {
+export function candidates(cloud: CloudModel, maxJobs: number, splits: Split[] = ['shard', 'name', 'lpt', 'queue']): PlanShape[] {
   const out: PlanShape[] = [];
   for (const r of cloud.runners)
     for (let n = 1; n <= maxJobs; n++)
       for (const split of splits)
         for (const workers of [undefined, r.cores]) {
           if (workers !== undefined && workers === defaultWorkers(r.cores)) continue;
-          if (n === 1 && split !== 'shard') continue; // one job: the split does not matter
+          if (split === 'queue' && workers !== undefined) continue; // a lane per core already
+          if (n === 1 && split !== 'shard' && split !== 'queue') continue; // one job: the split does not matter
           out.push({ runner: r.label, jobs: n, workers, split });
         }
   return out;
