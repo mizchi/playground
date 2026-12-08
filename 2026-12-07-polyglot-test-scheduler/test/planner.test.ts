@@ -266,22 +266,19 @@ test('batches of a suite that slows with its concurrent workers are slowed while
   assert.equal(makespan(simulate(flat, split, 'lpt', 4)), 1000);
 });
 
-test('a crowded batch progresses at rate^g, its start-up at the rate', () => {
-  const config: Config = { cores: 1, services: [], suites: [{ name: 'a', adapter: 'vitest', cwd: '.' }, { name: 'b', adapter: 'pytest', cwd: '.' }] };
+test('a batch beside a suite it interferes with is slowed by c, its start-up is not', () => {
+  const config: Config = { cores: 4, services: [], suites: [{ name: 'a', adapter: 'playwright', cwd: '.' }, { name: 'b', adapter: 'e2e', cwd: '.' }] };
   const ctx = ctxOf(config, { a: [1000], b: [1000] }, { a: 0, b: 0 });
   const batches = [...makeBatches(ctx, config.suites[0], { m: 1, k: 1 }), ...makeBatches(ctx, config.suites[1], { m: 1, k: 1 })];
-  // processor sharing: both at 0.5
-  assert.equal(makespan(simulate(ctx, batches, 'lpt', Infinity)), 2000);
-  // a at 0.5^2 while b runs: 500 done by t = 2000, the rest alone at full speed
-  ctx.est = { ...ctx.est, crowd: (s) => (s === 'a' ? 2 : 1) };
-  const s = simulate(ctx, batches, 'lpt', Infinity);
-  assert.equal(s.find((x) => x.batch.suite === 'b')!.endMs, 2000);
-  assert.equal(makespan(s), 2500);
-  // with start-up, only the units are crowded: a = 500 overhead + 500 units
+  assert.equal(makespan(simulate(ctx, batches, 'lpt', 4)), 1000); // the cores suffice: no slowdown
+  // a takes twice as long beside b: 500 done by t = 1000, the rest alone
+  ctx.est = { ...ctx.est, interference: (s, beside) => (s === 'a' && beside.includes('b') ? 2 : 1) };
+  const s = simulate(ctx, batches, 'lpt', 4);
+  assert.equal(s.find((x) => x.batch.suite === 'b')!.endMs, 1000);
+  assert.equal(makespan(s), 1500);
+  // with start-up, only the units: a = 500 overhead + 500 units, speed 1 / (0.5 + 0.5 * 2)
   const withOverhead = ctxOf(config, { a: [500], b: [1000] }, { a: 500, b: 0 });
-  withOverhead.est = { ...withOverhead.est, crowd: (s) => (s === 'a' ? 2 : 1) };
+  withOverhead.est = { ...withOverhead.est, interference: ctx.est.interference };
   const both = [...makeBatches(withOverhead, config.suites[0], { m: 1, k: 1 }), ...makeBatches(withOverhead, config.suites[1], { m: 1, k: 1 })];
-  // a's speed: 1 / (0.5 / 0.5 + 0.5 / 0.25) = 1/3; by t = 2000 b is done and a has 667 of 1000
-  const t = simulate(withOverhead, both, 'lpt', Infinity);
-  assert.ok(Math.abs(makespan(t) - (2000 + 1000 - 2000 / 3)) < 1e-6);
+  assert.ok(Math.abs(makespan(simulate(withOverhead, both, 'lpt', 4)) - (1000 + 1000 - (1000 * 2) / 3)) < 1e-6);
 });

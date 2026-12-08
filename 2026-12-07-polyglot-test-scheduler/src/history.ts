@@ -39,28 +39,34 @@
 // Crowded runs leave a delay that the contention correction does not see. It
 // divides a unit's time by the rate r = s / s_alone, the share of a CPU the
 // batch got relative to alone, as if the unit were slowed by waiting for a CPU
-// only. Against the same units run alone at the same k (the calibration), the
-// corrected times of the bench of 2026-12-08 were still 1.15-1.28x as long for
-// playwright at k=4 (rates 0.56-0.68) and 1.11-1.18x for vitest at k=4 (0.50-
-// 0.60), about 1.0-1.05x at k=2 and k=3, and 0.57-0.61x for pytest (0.56),
-// which hardly slows down at all when crowded: it waits for something other
-// than a CPU. Learned into the stored durations, this made them 15% (vitest)
-// and 26% (playwright) longer than alone, which put the estimate of a run
-// alone (sequential) 8% over. So the history keeps the delay apart, as an
-// exponent g(n) per suite: a unit run crowded at rate r takes
-//   stored * f(n) / r^g
-// (g = 1 is the plain correction). The units keep a second duration, solo,
-// learned from batches that ran alone only (the calibration), and each crowded
-// batch gives rho = (its units' corrected time over solo * f(n), the median)
-// at its rate r; g is fitted through the origin in log space over the last
-// MAX_OBS of those, ln rho = (1 - g) ln r, which weights the more crowded
-// batches more (go: rho 1.0-1.05 at rates 0.34-0.56, but 1.03-1.15 at 0.76-
-// 0.89). The stored durations go on learning from every run, at r^g instead of
-// r, so they follow the code; the solo durations only set g. The planner's
-// simulation slows the units of a batch that shares the oversubscribed machine
-// with other batches by rate^g, its start-up by rate. g is kept per n like f
-// and interpolated the same way; 1 until a crowded batch has been seen at a
-// rate low enough to tell (MIN_CROWD_SXX).
+// only. Learned into the stored durations, the rest made them 15% (vitest) and
+// 26% (playwright) longer than alone on the bench of 2026-12-08, which put the
+// estimate of a run alone (sequential) 8% over. So the units keep a second
+// duration, solo, learned from batches that ran alone only (the calibration),
+// and each crowded batch gives rho = (the sum of its units' corrected times)
+// / (the sum of solo * f(n)). Summed, not the median: pytest's median was 0.54
+// at rate 0.55, its sum 1.01 (most of its units hardly slow down, the long ones
+// do, and pytest gives no start times, so all get the batch's rate).
+//
+// Against the CPU rate, rho was flat: fitted as ln rho = (1 - g) ln r, g was
+// 0.94-1.09 for every suite but playwright (1.22). Playwright's units took
+// 1.1-1.5x as long while e2e ran beside it, at any rate: the two share the
+// browser, and wait for each other in it (vitest, pytest and go beside it: 1.00).
+// So the delay is kept per pair of suites that share a service: c(S, T), how
+// much longer S's units take while a batch of T runs beside S's batch, fitted
+// over the last MAX_OBS crowded batches of S as
+//   ln rho = sum over T of x_T ln c(S, T)
+// (x_T: the share of the batch's life during which T ran; least squares, c >= 1).
+// Only suites that share a service, because with a few learning runs a
+// coefficient for every pair overfits: fitted on the 3 learning runs of the
+// bench, every pair predicted the other runs worse than no model for e2e and go
+// (rmse 0.18 and 0.22 against 0.09 and 0.03), while the bench's 134 crowded
+// batches gave every pair but playwright beside e2e (1.22) a c of 1.00-1.09.
+// The stored durations go on learning from every run, divided by
+// prod c(S, T)^x_T, so they follow the code; the solo durations only set c.
+// The planner's simulation slows a batch's units by c(S, T) while T runs beside
+// it. A pair seen beside each other for less than one batch's life in all
+// (MIN_PRESENCE) has c = 1.
 //
 // Observations made while the machine was stalled on the disk ("cold": the
 // first run after a boot reads every runner and toolchain from disk) are
@@ -81,15 +87,18 @@ interface Stat {
   fails: number;
   /** learned from cold observations only */
   cold?: boolean;
-  /** at the anchor, like ms, but learned from warm batches that ran alone only: the reference the crowding g is measured against */
+  /** at the anchor, like ms, but learned from warm batches that ran alone only: the reference the interference is measured against */
   solo?: number;
 }
 
-interface Crowd {
-  /** crowded batches: their rate r and rho, their units' corrected time over solo * f(n) */
-  obs: { r: number; rho: number }[];
-  /** the exponent, fitted on obs; absent until they tell (MIN_CROWD_SXX) */
-  g?: number;
+interface Interference {
+  /**
+   * crowded batches of the suite: x, the share of the batch's life during which each suite it
+   * shares a service with ran beside it, and rho, its units' corrected time over solo * f(n)
+   */
+  obs: { x: Record<string, number>; rho: number }[];
+  /** by suite beside it: how much longer the suite's units take while it runs, fitted on obs */
+  c: Record<string, number>;
 }
 
 interface Factor {
@@ -125,15 +134,15 @@ export interface HistoryData {
   aloneShares?: Record<string, { s: number; n: number; solo?: boolean }>;
   /** unit duration with n of the suite's workers running over that at the anchor n, by suite (see the top of the file) */
   stretch?: Record<string, { anchor: number; f: Record<string, Factor> }>;
-  /** the crowding exponent g(n) by suite and n (see the top of the file) */
-  crowd?: Record<string, Record<string, Crowd>>;
+  /** the delay a suite's units get from the suites it shares a service with (see the top of the file) */
+  interference?: Record<string, Interference>;
 }
 
 const ALPHA = 0.5; // weight of the newest observation
 const MAX_OBS = 30;
-// sum of (ln r)^2 over a crowd fit's observations below which it says nothing: one batch at rate 0.85
-const MIN_CROWD_SXX = Math.log(0.85) ** 2;
-const MAX_CROWD = 3;
+// sum of x^2 over an interference fit's observations below which a pair says nothing: one batch beside the other for its whole life
+const MIN_PRESENCE = 1;
+const MAX_INTERFERENCE = 3;
 
 const median = (xs: number[]) => {
   const ys = [...xs].sort((a, b) => a - b);
@@ -162,12 +171,38 @@ export function fitOverhead(obs: { x: number; r: number }[], bPrior: number): { 
   return { a, b };
 }
 
-/** g in ln rho = (1 - g) ln r, least squares through the origin; undefined if the rates are too close to 1 to tell */
-export function fitCrowd(obs: { r: number; rho: number }[]): number | undefined {
-  const sxx = obs.reduce((a, o) => a + Math.log(o.r) ** 2, 0);
-  if (sxx < MIN_CROWD_SXX) return undefined;
-  const sxy = obs.reduce((a, o) => a + Math.log(o.r) * Math.log(o.rho), 0);
-  return Math.min(MAX_CROWD, Math.max(0, 1 - sxy / sxx));
+/**
+ * c in ln rho = sum over T of x_T ln c_T, least squares with every ln c_T >= 0 (active set: drop
+ * the most negative, refit); a T seen for less than MIN_PRESENCE in all is left out (c = 1).
+ */
+export function fitInterference(obs: { x: Record<string, number>; rho: number }[]): Record<string, number> {
+  const keys = [...new Set(obs.flatMap((o) => Object.keys(o.x)))].filter((t) => obs.reduce((a, o) => a + (o.x[t] ?? 0) ** 2, 0) >= MIN_PRESENCE);
+  let act = [...keys];
+  const y = obs.map((o) => Math.log(o.rho));
+  for (;;) {
+    const a = solveLeastSquares(obs.map((o) => act.map((t) => o.x[t] ?? 0)), y);
+    const neg = act.map((t, i) => [t, a[i]] as const).filter(([, v]) => v < 0);
+    if (!neg.length) return Object.fromEntries(keys.map((t) => [t, act.includes(t) ? Math.min(MAX_INTERFERENCE, Math.exp(a[act.indexOf(t)])) : 1]));
+    const worst = neg.reduce((m, v) => (v[1] < m[1] ? v : m))[0];
+    act = act.filter((t) => t !== worst);
+  }
+}
+
+/** Normal equations, Gaussian elimination with partial pivoting; a singular column gets 0. */
+function solveLeastSquares(X: number[][], y: number[]): number[] {
+  const m = X[0]?.length ?? 0;
+  const A = Array.from({ length: m }, (_, i) => [...Array.from({ length: m }, (_, j) => X.reduce((a, r) => a + r[i] * r[j], 0)), X.reduce((a, r, k) => a + r[i] * y[k], 0)]);
+  for (let c = 0; c < m; c++) {
+    const p = A.reduce((best, r, i) => (i >= c && Math.abs(r[c]) > Math.abs(A[best][c]) ? i : best), c);
+    [A[c], A[p]] = [A[p], A[c]];
+    if (Math.abs(A[c][c]) < 1e-12) continue;
+    for (let r = 0; r < m; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k <= m; k++) A[r][k] -= f * A[c][k];
+    }
+  }
+  return A.map((r, i) => (Math.abs(r[i]) < 1e-12 ? 0 : r[m] / r[i]));
 }
 
 /** Linear between the points, flat beyond them. */
@@ -260,30 +295,37 @@ export class History {
   }
   /**
    * Units of a crowded batch, with n of the suite's workers at once, after the plain contention
-   * correction: the median of their time over solo * f(n), where they have a solo duration.
+   * correction: the sum of their times over the sum of solo * f(n), over the units that have a
+   * solo duration.
    */
   soloRatio(suite: string, n: number, units: { path: string; ms: number; failed: boolean }[]): number | undefined {
     const f = this.stretchAt(suite, n);
-    const xs = units.flatMap((x) => {
+    let num = 0;
+    let den = 0;
+    for (const x of units) {
       const solo = this.data.units[unitId({ suite, path: x.path })]?.solo;
-      return solo && !x.failed ? [x.ms / (solo * f)] : [];
-    });
-    return xs.length ? median(xs) : undefined;
+      if (!solo || x.failed) continue;
+      num += x.ms;
+      den += solo * f;
+    }
+    return den > 0 ? num / den : undefined;
   }
-  /** A crowded batch at rate r whose units took rho times as long as alone after the plain correction (soloRatio). */
-  observeCrowd(suite: string, n: number, r: number, rho: number) {
-    if (!(r > 0 && r < 1 && rho > 0)) return;
-    const c = (((this.data.crowd ??= {})[suite] ??= {})[String(n)] ??= { obs: [] });
-    c.obs.push({ r, rho });
-    if (c.obs.length > MAX_OBS) c.obs.shift();
-    const g = fitCrowd(c.obs);
-    if (g === undefined) delete c.g;
-    else c.g = g;
+  /**
+   * A crowded batch of the suite whose units took rho times as long as alone after the plain
+   * correction (soloRatio), with x the share of its life during which each suite it shares a
+   * service with ran beside it.
+   */
+  observeInterference(suite: string, x: Record<string, number>, rho: number) {
+    if (!(rho > 0) || !Object.values(x).some((v) => v > 0)) return;
+    const s = ((this.data.interference ??= {})[suite] ??= { obs: [], c: {} });
+    s.obs.push({ x, rho });
+    if (s.obs.length > MAX_OBS) s.obs.shift();
+    s.c = fitInterference(s.obs);
   }
-  /** g(n) for the suite: linear between the n fitted, flat beyond them, 1 if none */
-  crowdAt(suite: string, n: number): number {
-    const pts = Object.entries(this.data.crowd?.[suite] ?? {}).flatMap(([x, c]) => (c.g === undefined ? [] : [[Number(x), c.g] as const]));
-    return pts.length ? interpolate(pts, n) : 1;
+  /** How much longer the suite's units take with these suites beside it, for the shares of the time given (1 = all of it). */
+  interferenceAt(suite: string, beside: Record<string, number>): number {
+    const c = this.data.interference?.[suite]?.c ?? {};
+    return Object.entries(beside).reduce((a, [t, x]) => a * (c[t] ?? 1) ** x, 1);
   }
   observeService(name: string, ms: number, cold = false) {
     this.ewma(this.data.services, name, ms, false, cold);
@@ -348,7 +390,7 @@ export class History {
       // the per-unit overhead b is fitted on the residual against n / k already, so it is not stretched
       unitMs: (u, k) => (this.data.units[unitId(u)]?.ms ?? medianMs.get(u.suite) ?? UNIT_PRIOR) * (flat ? 1 : this.stretchAt(u.suite, k)) + (ov(u.suite)?.b ?? bPrior(u.suite)),
       stretch: (suite, n) => (flat ? 1 : this.stretchAt(suite, n)),
-      crowd: (suite, n) => this.crowdAt(suite, n),
+      interference: (suite, beside) => this.interferenceAt(suite, Object.fromEntries(beside.map((t) => [t, 1]))),
       overheadMs: (suite) => ov(suite)?.a ?? OVERHEAD_PRIOR[suiteAdapter.get(suite)!] ?? 1000,
       serviceStartMs: (name) => this.data.services[name]?.ms ?? SERVICE_PRIOR[serviceKind.get(name) ?? 'command'] ?? 1000,
       // unknown: one core per worker, the assumption the planner made before weights were learned

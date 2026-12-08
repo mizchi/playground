@@ -49,8 +49,8 @@ export interface BatchRun {
   cold?: boolean;
   /** no other batch ran at any time during its life (a sequential run): it teaches the share alone */
   solo?: boolean;
-  /** learning only: the crowding exponent g its units were corrected with (unit ms * unit rate^g; 1 alone) */
-  crowding?: number;
+  /** learning only: the interference its units were divided by (beyond the contention correction; 1 alone) */
+  interference?: number;
 }
 
 export interface ServiceRun {
@@ -140,6 +140,34 @@ export function concurrentWorkers(batches: { batch: { suite: string; workers: nu
   if (life <= 0) return b.batch.workers;
   const others = batches.reduce((a, x, j) => (j === i || x.batch.suite !== b.batch.suite ? a : a + x.batch.workers * Math.max(0, Math.min(b.endMs, x.endMs) - Math.max(b.startMs, x.startMs))), 0);
   return Math.max(1, Math.round(b.batch.workers + others / life));
+}
+
+/** The other suites that share a service with the suite: the ones whose batches can delay its units beyond the CPU. */
+export function partnersOf(config: { suites: { name: string; services?: string[] }[] }, suite: string): string[] {
+  const mine = new Set(config.suites.find((s) => s.name === suite)?.services ?? []);
+  return config.suites.filter((s) => s.name !== suite && (s.services ?? []).some((x) => mine.has(x))).map((s) => s.name);
+}
+
+/** For each of the suites, the share of b's life during which at least one of its batches ran. */
+export function besideShares(batches: { batch: { suite: string }; startMs: number; endMs: number }[], b: { startMs: number; endMs: number }, suites: string[]): Record<string, number> {
+  const life = b.endMs - b.startMs;
+  return Object.fromEntries(
+    suites.map((t) => {
+      const iv = batches
+        .filter((x) => x.batch.suite === t && x !== b)
+        .map((x) => [Math.max(x.startMs, b.startMs), Math.min(x.endMs, b.endMs)] as const)
+        .filter(([a, e]) => e > a)
+        .sort((p, q) => p[0] - q[0]);
+      let covered = 0;
+      let end = -Infinity;
+      for (const [a, e] of iv) {
+        if (e <= end) continue;
+        covered += e - Math.max(a, end);
+        end = e;
+      }
+      return [t, life > 0 ? covered / life : 0];
+    }),
+  );
 }
 
 export function ranAlone(batches: { startMs: number; endMs: number }[]): boolean[] {
@@ -346,17 +374,18 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   }
   if (o.learn) {
     const ns = results.map((_, i) => concurrentWorkers(results, i));
-    // The delay of crowded batches beyond the correction, against the units' solo durations: the
-    // crowding exponent g(n) (src/history.ts). Warm batches that shared the machine only.
+    // The delay of crowded batches beyond the correction, against the units' solo durations, by
+    // the suites they share a service with (src/history.ts). Warm batches that shared the machine.
+    const beside = results.map((r) => besideShares(results, r, partnersOf(o.config, r.batch.suite)));
     results.forEach((r, i) => {
       if (r.solo || r.cold || r.rate! < MIN_RATE_FOR_WEIGHT) return;
       const rho = o.history.soloRatio(r.batch.suite, ns[i], r.units.map((u, j) => ({ path: u.path, ms: u.ms * r.unitRates![j], failed: !u.ok })));
-      if (rho !== undefined) o.history.observeCrowd(r.batch.suite, ns[i], r.rate!, rho);
+      if (rho !== undefined) o.history.observeInterference(r.batch.suite, beside[i], rho);
     });
     // Units by suite and n, the suite's workers running at once, pooled over the run's batches: the
     // stretch f(n) is learned per run (src/history.ts). A cold batch (stalled on the disk) fills
-    // gaps in the history but does not overwrite warm values. Crowded units are corrected by
-    // rate^g, so that the delay of crowding stays out of their durations.
+    // gaps in the history but does not overwrite warm values. Crowded units are divided by the
+    // interference, so that the delay stays out of their durations.
     const byN = new Map<string, { suite: string; n: number; cold: boolean; solo: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
     results.forEach((r, i) => {
       const n = ns[i];
@@ -364,9 +393,9 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       const grp = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, solo: !!r.solo, units: [] };
       byN.set(key, grp);
       const stretch = r.rate! >= MIN_RATE_FOR_STRETCH;
-      const g = r.solo ? 1 : o.history.crowdAt(r.batch.suite, n);
-      r.crowding = g;
-      r.units.forEach((u, j) => grp.units.push({ path: u.path, ms: u.ms * r.unitRates![j] ** g, failed: !u.ok, stretch }));
+      const c = r.solo ? 1 : o.history.interferenceAt(r.batch.suite, beside[i]);
+      r.interference = c;
+      r.units.forEach((u, j) => grp.units.push({ path: u.path, ms: (u.ms * r.unitRates![j]) / c, failed: !u.ok, stretch }));
     });
     for (const grp of byN.values()) if (grp.units.length) o.history.observeUnits(grp.suite, grp.n, grp.units, grp.cold, grp.solo);
     for (const r of results) {

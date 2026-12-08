@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { History, fitCrowd } from '../src/history.ts';
+import { History, fitInterference } from '../src/history.ts';
 
 test('a weight observed under contention moves the estimate less', () => {
   const h = new History(join(tmpdir(), `pts-history-test-${process.pid}.json`));
@@ -137,21 +137,26 @@ test('the solo durations are learned from warm batches that ran alone only', () 
   assert.equal(h.soloRatio('s', 2, [{ path: 'new', ms: 900, failed: false }]), undefined);
 });
 
-test('the crowding exponent is fitted in log space through the origin, per n', () => {
-  assert.ok(Math.abs(fitCrowd([{ r: 0.5, rho: 1.2 }])! - (1 - Math.log(1.2) / Math.log(0.5))) < 1e-12);
-  assert.equal(fitCrowd([{ r: 0.9, rho: 1.1 }]), undefined); // too close to 1 to tell
-  assert.equal(fitCrowd([{ r: 0.5, rho: 1 }]), 1); // the plain correction was right
-  assert.equal(fitCrowd([{ r: 0.5, rho: 0.25 }]), 0); // clamped: never faster than unslowed
+test('the interference is fitted in log space through the origin, never below 1', () => {
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} vs ${b}`);
+  close(fitInterference([{ x: { e2e: 1 }, rho: 1.2 }]).e2e, 1.2);
+  assert.deepEqual(fitInterference([{ x: { e2e: 0.5 }, rho: 1.2 }]), {}); // beside it too little to tell
+  assert.deepEqual(fitInterference([{ x: { e2e: 1 }, rho: 0.8 }]), { e2e: 1 }); // never faster than alone
+  // two suites beside it, apart and together
+  const two = fitInterference([{ x: { a: 1, b: 0 }, rho: 1.2 }, { x: { a: 0, b: 1 }, rho: 1.1 }, { x: { a: 1, b: 1 }, rho: 1.32 }]);
+  close(two.a, 1.2);
+  close(two.b, 1.1);
+  // b comes out below 1: left at 1, a refitted without it
+  const drop = fitInterference([{ x: { a: 1, b: 1 }, rho: 1.2 }, { x: { a: 1, b: 0 }, rho: 1.3 }, { x: { a: 0, b: 1 }, rho: 0.9 }]);
+  close(drop.a, Math.sqrt(1.2 * 1.3));
+  assert.equal(drop.b, 1);
+
   const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
-  assert.equal(h.crowdAt('s', 4), 1); // nothing seen: the plain correction
-  h.observeCrowd('s', 4, 0.95, 1.2);
-  assert.equal(h.crowdAt('s', 4), 1); // not yet told
-  h.observeCrowd('s', 4, 0.5, 1.2);
-  h.observeCrowd('s', 4, 0.5, 1.2);
-  const g4 = h.crowdAt('s', 4);
-  assert.ok(g4 > 1.26 && g4 < 1.28); // mostly the two at 0.5 (1.263), a little the one at 0.95
-  assert.equal(h.crowdAt('s', 2), g4); // flat beyond the n seen
-  h.observeCrowd('s', 2, 0.5, 1);
-  assert.equal(h.crowdAt('s', 2), 1);
-  assert.ok(Math.abs(h.crowdAt('s', 3) - (1 + g4) / 2) < 1e-12); // linear between
+  assert.equal(h.interferenceAt('playwright', { e2e: 1 }), 1); // nothing seen
+  h.observeInterference('playwright', { e2e: 0 }, 1.5); // nothing beside it: says nothing
+  assert.equal(h.data.interference, undefined);
+  h.observeInterference('playwright', { e2e: 1 }, 1.2);
+  close(h.interferenceAt('playwright', { e2e: 1 }), 1.2);
+  close(h.interferenceAt('playwright', { e2e: 0.5 }), Math.sqrt(1.2)); // beside it half the time
+  assert.equal(h.interferenceAt('playwright', { go: 1 }), 1);
 });

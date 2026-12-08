@@ -138,10 +138,9 @@ export type Priority = 'lpt' | 'area' | 'release';
  * A suite's units also take longer with more of its workers running at once
  * (f(n), src/history.ts). A batch's estimate has its own k in it; while other
  * batches of the suite run beside it (n > k), its units progress f(k) / f(n)
- * as fast, its runner overhead at full speed. And while it shares the
- * oversubscribed cores with other batches, its units progress at rate^g
- * (the suite's crowding exponent, src/history.ts) instead of the rate, its
- * overhead at the rate.
+ * as fast, its runner overhead at full speed. And while batches of suites it
+ * interferes with run beside it (they share a browser), its units progress
+ * 1 / c as fast (src/history.ts), its overhead at full speed.
  *
  *   admit = C  -> classic list scheduling of rigid jobs, never oversubscribed
  *   admit = ∞  -> everything at once, the OS time-slices (`a & b & c & wait`)
@@ -162,15 +161,16 @@ export function simulate(ctx: PlanContext, batches: Batch[], priority: Priority 
   type Run = { b: Batch; start: number; left: number };
   // the share of a batch's estimate that its units take, for the stretch
   const unitShare = new Map(batches.map((b) => [b, b.estMs > 0 ? Math.max(0, 1 - ctx.est.overheadMs(b.suite) / b.estMs) : 0]));
-  // start-up progresses at the rate, units at rate^g when other batches share the machine, and
-  // slower by f(n) / f(k) while n > k
+  // start-up progresses at the rate, units slower by f(n) / f(k) while n > k and by c while
+  // suites that interfere with it run beside it
   const speed = (r: Run, rate: number) => {
     const n = running.reduce((a, x) => a + (x.b.suite === r.b.suite ? x.b.workers : 0), 0);
     const stretch = ctx.est.stretch && n > r.b.workers ? ctx.est.stretch(r.b.suite, n) / ctx.est.stretch(r.b.suite, r.b.workers) : 1;
-    const g = ctx.est.crowd && rate < 1 && running.length > 1 ? ctx.est.crowd(r.b.suite, n) : 1;
-    if (stretch === 1 && g === 1) return rate;
+    const beside = [...new Set(running.filter((x) => x.b.suite !== r.b.suite).map((x) => x.b.suite))];
+    const c = ctx.est.interference && beside.length ? ctx.est.interference(r.b.suite, beside) : 1;
+    if (stretch === 1 && c === 1) return rate;
     const u = unitShare.get(r.b)!;
-    return 1 / ((1 - u) / rate + (u * stretch) / rate ** g);
+    return rate / (1 - u + u * stretch * c);
   };
   const running: Run[] = [];
   const done: ScheduledBatch[] = [];
