@@ -134,7 +134,7 @@ Cloudflare のアカウントは使っていない。手元で確かめたのは
 | 元ファイルの受け取り | `PUT /inbox/...` → コンテナの検査 → raw (RustFS) | 通るものは置かれ、形式が変わったものは 422 で置かれない ([OPERATIONS.md](OPERATIONS.md))。`..%2Fetc%2Fpasswd` は 400 |
 | cron | `wrangler dev --test-scheduled` で scheduled を起動 | コンテナの `/ingest` が 200 |
 | 取り込みから MCP まで | 12 月の 1 か月をダミーデータで回した ([OPERATIONS.md](OPERATIONS.md)) | 想定どおり (0 件の食い違い) |
-| コンテナのイメージ | `docker build` (1.55 GB。依存はキャッシュが効き、コードと context だけ変えたときは 15 秒) と `docker run` | 1.6 秒で起動し、`pdp mcp --http` が動いた |
+| コンテナのイメージ | `docker build` (1.55 GB。依存はキャッシュが効き、コードと context だけ変えたときは 15 秒) と `docker run` | 1〜1.6 秒で起動し (dockerd を起動した直後の 1 回目は 12 秒)、`pdp mcp --http` が動いた |
 
 手元ではコンテナの代わりに、`.dev.vars` か `--var` の `PDP_ORIGIN` で、手元の `pdp mcp --http` か、`docker run --network host` のコンテナに渡している。
 

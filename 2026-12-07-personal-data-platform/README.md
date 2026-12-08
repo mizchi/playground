@@ -40,6 +40,7 @@ scripts/
   mcp_smoke.py        MCP サーバを stdio (または HTTP) でつないでツールを呼ぶ
   migrate.sh          移行: 元ファイルを上げる → 取り込み直す → doc → lint → 答えを比べる
   drill/              運用の練習 (12 月の 1 か月)。run.py、gen_dummy.py (ダミーデータ)、changes/*.patch (context の変更)、
+                      build_image.sh (練習の最後の context を焼き込んだ pdp:drill を作る)、
                       image_check.py (context を焼き込んだイメージを確かめる)
   compare_backends.py metric と検証済みのクエリを 2 つの backend で実行して比べる
   emulator/           RustFS と Iceberg の REST カタログを手元で起動する (up.sh / down.sh)

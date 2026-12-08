@@ -158,6 +158,31 @@ $ pdp history finance.transactions (12 月の分)
 
 練習のあとのエミュレータ (12 月分とカレンダーが入っている) に、マウントなしのイメージをそのまま当てた。本番と同じく、context とパイプラインはイメージの中のものを使う。
 
+練習の最後の context を焼き込んだイメージ (`pdp:drill`) は、`build_image.sh` で作る。リポジトリの Dockerfile とコードに、`.drill/home/` の context とパイプラインを合わせてビルドし、イメージの中のファイルが `.drill/home/` と同じかをハッシュで確かめる。プロキシの内側なら `HTTPS_PROXY` をそのまま渡し、プロキシの CA は `DOCKER_BUILD_CA=<PEM のパス>` で渡す。
+
+```bash
+./scripts/drill/build_image.sh
+```
+
+```
+リポジトリの context/ と pipelines/ からの違い:
+  変わった    context/caveats.yaml
+  変わった    context/glossary.md
+  変わった    context/model.yaml
+  増えた      context/queries/busy_days_eating_out.sql
+  増えた      pipelines/calendar.events.sql
+  変わった    pipelines/finance.transactions.sql
+  変わった    pipelines/health.daily.sql
+ビルドした: pdp:drill (60a38f439d3c、1 秒)
+イメージの中の context/ と pipelines/ は .drill/home/ と同じ (9 ファイル)
+```
+
+依存のレイヤーは `pdp:dev` と同じなので、キャッシュが効いて数秒で終わる。2 つのイメージを、それぞれ当てる:
+
+```bash
+./scripts/emulator/up.sh
+```
+
 ```bash
 uv run python scripts/drill/image_check.py pdp:dev
 ```
@@ -166,7 +191,9 @@ uv run python scripts/drill/image_check.py pdp:dev
 uv run python scripts/drill/image_check.py pdp:drill
 ```
 
-`pdp:dev` はリポジトリの context (11 月まで) を焼き込んだもの、つまり「context を直したのにデプロイし忘れた」状態。`pdp:drill` は練習の最後の context を焼き込んだもの、つまり「デプロイした」状態。結果の全体は [examples/image-check.txt](examples/image-check.txt)。
+`pdp:dev` はリポジトリの context (11 月まで) を焼き込んだもの、つまり「context を直したのにデプロイし忘れた」状態。`pdp:drill` は練習の最後の context を焼き込んだもの、つまり「デプロイした」状態。結果の全体は [examples/image-check.txt](examples/image-check.txt)。`build_image.sh` で作り直した `pdp:drill` でも、起動の時間を除いて同じ結果になった。
+
+表の起動の時間は examples/image-check.txt を取ったときのもの。dockerd を起動し直した直後の 1 回目だけ 12.2 秒かかり、続けて回すと 1.0〜1.6 秒だった。
 
 | 確かめたこと | `pdp:dev` (デプロイし忘れ) | `pdp:drill` (デプロイ済み) |
 |---|---|---|
@@ -226,7 +253,7 @@ warn  pipelines/health.daily.sql: 12 ファイルが、いまのパイプライ�
 ## 確かめていないこと
 
 - エージェントは台本で、LLM は動かしていない。どのツールを呼ぶかは決めてあり、確かめたのは、その経路と返事
-- Cloudflare Containers での実行。同じイメージを手元の Docker (`--network host`) で動かしただけ。Containers のインスタンスに 1.55 GB のイメージが載るか、起動にかかる時間 (手元では 1.6 秒) は確かめていない
+- Cloudflare Containers での実行。同じイメージを手元の Docker (`--network host`) で動かしただけ。Containers のインスタンスに 1.55 GB のイメージが載るか、起動にかかる時間 (手元では 1〜1.6 秒、dockerd を起動した直後は 12 秒) は確かめていない
 - 古いイメージで `POST /ingest?reprocess=1` を呼んだとき。検査で止まるはずのものは止まるが、通るものは古いパイプラインで入れ直される
 - S3 Tables と Basin Catalog の本物。State はエミュレータ
 - 同時に 2 つ送ったときの競合。コンテナの中では 1 つずつ処理するようにした (ロック) が、コンテナが 2 つになる構成は考えていない

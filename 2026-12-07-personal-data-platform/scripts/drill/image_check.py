@@ -1,6 +1,7 @@
 """運用の練習のあとで、context を焼き込んだイメージをそのまま動かして確かめる (マウントなし、本番と同じ形)。
 
     uv run python scripts/drill/run.py --pdp docker      # 先に練習を回す (エミュレータに 12 月とカレンダーが入る)
+    ./scripts/drill/build_image.sh                       # 練習の最後の context を焼き込んだ pdp:drill を作る
     ./scripts/emulator/up.sh
     uv run python scripts/drill/image_check.py pdp:dev     # リポジトリの context (11 月まで) のイメージ = デプロイし忘れ
     uv run python scripts/drill/image_check.py pdp:drill   # 練習の最後の context を焼き込んだイメージ = デプロイ済み
