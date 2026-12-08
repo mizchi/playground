@@ -90,3 +90,11 @@ test('a cold run teaches a stretch only where no warm one is known, and its unit
   h.observeUnits('s', 2, at([1100, 1100, 1100])); // the first warm one replaces it
   assert.equal(h.stretchAt('s', 2), 1.1);
 });
+
+test('units marked as not teaching the stretch are stored but leave f(k) alone', () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  h.observeUnits('s', 2, [{ path: 'a', ms: 1000, failed: false }]);
+  h.observeUnits('s', 4, [{ path: 'a', ms: 3000, failed: false, stretch: false }]);
+  assert.equal(h.stretchAt('s', 4), 1);
+  assert.equal(h.data.units['s:a'].ms, 2000); // EWMA of 1000 and 3000 / f(4) = 3000
+});

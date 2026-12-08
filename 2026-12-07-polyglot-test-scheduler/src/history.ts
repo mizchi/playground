@@ -150,14 +150,15 @@ export class History {
   /**
    * Units of one suite run at k workers (one run: pool its batches at the same k).
    * Teaches f(k) from the units already known, then stores each unit at the anchor.
+   * stretch: false for a unit that should not teach f(k) (its batch was too crowded to correct well).
    */
-  observeUnits(suite: string, k: number, units: { path: string; ms: number; failed: boolean }[], cold = false) {
+  observeUnits(suite: string, k: number, units: { path: string; ms: number; failed: boolean; stretch?: boolean }[], cold = false) {
     const st = ((this.data.stretch ??= {})[suite] ??= { anchor: k, f: {} });
     if (k !== st.anchor) {
       // a unit learned from cold runs says little to a warm one
       const ratios = units.flatMap((x) => {
         const base = this.data.units[unitId({ suite, path: x.path })];
-        return base && !x.failed && base.ms > 0 && (cold || !base.cold) ? [x.ms / base.ms] : [];
+        return base && !x.failed && x.stretch !== false && base.ms > 0 && (cold || !base.cold) ? [x.ms / base.ms] : [];
       });
       if (ratios.length) observeFactor(st.f, String(k), median(ratios), cold);
     }

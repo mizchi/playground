@@ -97,6 +97,13 @@ const BATCH_TIMEOUT_MS = 10 * 60_000;
 // The measured rate stays accurate under heavy contention (weights within a few % at
 // rates 0.3-0.5); below this there is no data.
 const MIN_RATE_FOR_WEIGHT = 0.25;
+// Below this rate the contention correction leaves units too long, and the
+// stretch f(k) learned from them takes the error for the k: on the bench of
+// 2026-12-08 the one run at rates 0.33-0.36 taught playwright f(4) = 1.42 and
+// e2e f(3) = 1.22, where batches at the same k got 1.11-1.13 and 0.91-1.00 at
+// rates 0.73-0.85, and 1.03-1.05 alone (playwright). Their units still teach
+// their durations, as before.
+const MIN_RATE_FOR_STRETCH = 0.5;
 // Sampled thread time needed for a share: for a suite alone (pooled over the run's
 // batches that ran alone, or over its uncontended ticks), and for one unit's window.
 const MIN_ALONE_SAMPLE_MS = 300;
@@ -318,12 +325,13 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   if (o.learn) {
     // Units by suite and k, pooled over the run's batches: the stretch f(k) is learned per run (src/history.ts).
     // A cold batch (stalled on the disk) fills gaps in the history but does not overwrite warm values.
-    const byK = new Map<string, { suite: string; k: number; cold: boolean; units: { path: string; ms: number; failed: boolean }[] }>();
+    const byK = new Map<string, { suite: string; k: number; cold: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
     for (const r of results) {
       const key = `${r.batch.suite}\0${r.batch.workers}\0${!!r.cold}`;
       const g = byK.get(key) ?? { suite: r.batch.suite, k: r.batch.workers, cold: !!r.cold, units: [] };
       byK.set(key, g);
-      r.units.forEach((u, i) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![i], failed: !u.ok }));
+      const stretch = r.rate! >= MIN_RATE_FOR_STRETCH;
+      r.units.forEach((u, i) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![i], failed: !u.ok, stretch }));
     }
     for (const g of byK.values()) if (g.units.length) o.history.observeUnits(g.suite, g.k, g.units, g.cold);
     for (const r of results) {

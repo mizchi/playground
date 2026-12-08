@@ -44,6 +44,8 @@ const { values: flags, positionals } = parseArgs({
     reps: { type: 'string', default: '2' },
     admit: { type: 'string', default: '1,1.5,2,inf' },
     quiet: { type: 'boolean', default: false },
+    /** optimized: keep these shapes instead of searching them, e.g. vitest=1x3,e2e=2x1 */
+    shapes: { type: 'string' },
   },
 });
 
@@ -118,13 +120,24 @@ async function discover(config: Config, adapters: Map<string, Adapter>, refresh:
 }
 
 const parseAdmit = (v: string) => v.split(',').map((x) => (x.trim() === 'inf' ? Infinity : Number(x)));
+const parseShapes = (v?: string): Record<string, Shape> | undefined =>
+  v
+    ? Object.fromEntries(
+        v.split(',').map((x) => {
+          const m = /^\s*([^=]+)=(\d+)x(\d+)\s*$/.exec(x);
+          if (!m) throw new Error(`--shapes: expected suite=MxK, got ${x}`);
+          return [m[1], { m: Number(m[2]), k: Number(m[3]) }];
+        }),
+      )
+    : undefined;
 
 async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; learnAlone?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel }) {
-  const plan = makePlan(st.ctx(undefined, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!) });
+  const plan = makePlan(st.ctx(undefined, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!), fixed: parseShapes(flags.shapes) });
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${strategy}${opts.label ? '-' + opts.label : ''}`;
   const runDir = join(stateDir, 'runs', runId);
   mkdirSync(runDir, { recursive: true });
-  writeFileSync(join(runDir, 'plan.json'), JSON.stringify(plan, null, 2));
+  // estFlatMs: the same plan with unit durations that do not depend on k (for comparison)
+  writeFileSync(join(runDir, 'plan.json'), JSON.stringify({ ...plan, estFlatMs: flatEstimate(st, plan, opts.model ?? 'learned') }, null, 2));
   const epoch = Date.now();
   const result = await execute({
     root,
@@ -188,7 +201,7 @@ async function main() {
   const st = await setup({ ownBrowser: flags['own-browser']!, cores });
 
   if (cmd === 'plan') {
-    const p = makePlan(st.ctx(), strategy, { admitFactors: parseAdmit(flags.admit!) });
+    const p = makePlan(st.ctx(), strategy, { admitFactors: parseAdmit(flags.admit!), fixed: parseShapes(flags.shapes) });
     console.log(summarizePlan(p));
     console.log(planGantt(p));
     return;

@@ -296,12 +296,15 @@ export interface SearchTrace {
 export interface OptimizeOptions {
   /** Admission caps to consider, as multiples of the core count. [1] = rigid, never oversubscribe. */
   admitFactors?: number[];
+  /** Shapes to keep as given instead of searching them, by suite. */
+  fixed?: Record<string, Shape>;
 }
 
 /** Coordinate descent over per-suite shapes, scored by simulation (makespan, then core-time). */
 export function planOptimized(ctx: PlanContext, opts: OptimizeOptions = {}): Plan & { search: SearchTrace } {
   const suites = ctx.config.suites.filter((s) => (ctx.units.get(s.name)?.length ?? 0) > 0);
-  const shapes = new Map<string, Shape>(suites.map((s) => [s.name, { m: 1, k: maxWorkers(ctx, s) }]));
+  const fixed = opts.fixed ?? {};
+  const shapes = new Map<string, Shape>(suites.map((s) => [s.name, fixed[s.name] ?? { m: 1, k: maxWorkers(ctx, s) }]));
   const priorities: Priority[] = ['lpt', 'area', 'release'];
   const admitFactors = opts.admitFactors ?? [1];
   let evaluations = 0;
@@ -325,6 +328,7 @@ export function planOptimized(ctx: PlanContext, opts: OptimizeOptions = {}): Pla
   for (let iter = 0; iter < 50; iter++) {
     let improved = false;
     for (const s of suites) {
+      if (fixed[s.name]) continue;
       for (const shape of shapesFor(ctx, s)) {
         const trial = new Map(shapes);
         trial.set(s.name, shape);
