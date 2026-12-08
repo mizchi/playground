@@ -22,6 +22,8 @@ export interface RunningService {
   env: Record<string, string>;
   /** wall time from start() to ready */
   startupMs: number;
+  /** root process, for CPU accounting (none for services that live in this process) */
+  pid?: number;
   stop(): Promise<void>;
 }
 
@@ -40,11 +42,12 @@ const fill = (template: Record<string, string>, vars: Record<string, string>) =>
 
 export async function startService(spec: ServiceSpec, root: string): Promise<RunningService> {
   const t0 = performance.now();
-  const done = (env: Record<string, string>, stop: () => Promise<void>): RunningService => ({
+  const done = (env: Record<string, string>, stop: () => Promise<void>, pid?: number): RunningService => ({
     name: spec.name,
     env: spec.exports ? { ...env, ...fill(spec.exports, env) } : env,
     startupMs: performance.now() - t0,
     stop,
+    pid,
   });
 
   if (spec.kind === 'browser') {
@@ -67,7 +70,7 @@ export async function startService(spec: ServiceSpec, root: string): Promise<Run
       }
     }
     if (!cdp) throw new Error(`browser service: CDP port ${cdpPort} never answered`);
-    return done({ PW_TEST_CONNECT_WS_ENDPOINT: server.wsEndpoint(), PTS_CDP_ENDPOINT: cdp }, () => server.close());
+    return done({ PW_TEST_CONNECT_WS_ENDPOINT: server.wsEndpoint(), PTS_CDP_ENDPOINT: cdp }, () => server.close(), server.process().pid);
   }
 
   if (spec.kind === 'static') {
@@ -103,7 +106,11 @@ export async function startService(spec: ServiceSpec, root: string): Promise<Run
     child.stderr.on('data', onData);
     child.once('exit', (code) => rej(new Error(`service ${spec.name} exited (${code}) before ready:\n${buf}`)));
   });
-  return done(vars, async () => {
-    child.kill('SIGTERM');
-  });
+  return done(
+    vars,
+    async () => {
+      child.kill('SIGTERM');
+    },
+    child.pid,
+  );
 }

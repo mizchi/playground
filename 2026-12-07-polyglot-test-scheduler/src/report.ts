@@ -4,6 +4,7 @@
 
 import type { RunResult } from './executor.ts';
 import type { Plan, ScheduledBatch } from './model.ts';
+import { coresOf } from './model.ts';
 
 const s1 = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
@@ -59,7 +60,13 @@ export function chromeTrace(r: RunResult, epochMs: number): object {
   sorted.forEach((b, i) => {
     ev.push({
       ph: 'X', pid: 1, tid: i, name: `${b.batch.id} k=${b.batch.workers}`, ts: us(b.startMs), dur: us(b.endMs - b.startMs),
-      args: { units: b.units.length, estMs: Math.round(b.batch.estMs), overheadMs: Math.round(b.residualMs), exit: b.code },
+      args: {
+        units: b.units.length, estMs: Math.round(b.batch.estMs), overheadMs: Math.round(b.residualMs), exit: b.code,
+        planCores: +coresOf(b.batch).toFixed(2), planWeight: b.batch.weight ?? 1, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu && Math.round(b.cpu.serviceCpuMs),
+        cores: b.cpu?.demandCores && +b.cpu.demandCores.toFixed(2), perBusyWorker: b.cpu?.weight && +b.cpu.weight.toFixed(2),
+        share: b.cpu?.share && +b.cpu.share.toFixed(2), modelRate: b.modelRate && +b.modelRate.toFixed(2),
+        ioStallMs: b.cpu?.ioStallMs && Math.round(b.cpu.ioStallMs), cold: b.cold,
+      },
     });
     // units, packed into rows so that overlapping ones don't collide
     const pid = 10 + i;
@@ -73,12 +80,18 @@ export function chromeTrace(r: RunResult, epochMs: number): object {
       ev.push({ ph: 'X', pid, tid: row, name: u.path, ts: us(start), dur: us(u.ms), args: { ok: u.ok } });
     }
   });
-  // cores requested over time
-  const points = sorted.flatMap((b) => [[b.startMs, b.batch.workers], [b.endMs, -b.batch.workers]] as const).sort((a, b) => a[0] - b[0]);
+  // cores requested over time, as the plan saw them
+  const points = sorted.flatMap((b) => [[b.startMs, coresOf(b.batch)], [b.endMs, -coresOf(b.batch)]] as const).sort((a, b) => a[0] - b[0]);
   let level = 0;
   for (const [t, d] of points) {
     level += d;
-    ev.push({ ph: 'C', pid: 1, name: 'workers requested', ts: us(t), args: { workers: level, cores: r.cores } });
+    ev.push({ ph: 'C', pid: 1, name: 'cores requested (plan)', ts: us(t), args: { cores: level, machine: r.cores } });
+  }
+  // measured: busy cores on the machine, and cores wanted (running or waiting for a CPU)
+  for (const s of r.cpuSamples ?? []) {
+    const wanted = Object.values(s.demand).reduce((a, b) => a + b, 0);
+    ev.push({ ph: 'C', pid: 1, name: 'cores measured', ts: us(s.t), args: { busy: +s.busyCores.toFixed(2), wanted: +wanted.toFixed(2) } });
+    if (s.ioStall !== undefined) ev.push({ ph: 'C', pid: 1, name: 'machine stalled on I/O (share)', ts: us(s.t), args: { stall: +s.ioStall.toFixed(2) } });
   }
   return { traceEvents: ev, displayTimeUnit: 'ms' };
 }
@@ -90,6 +103,8 @@ export function summarizePlan(plan: Plan & { search?: { shapes: Record<string, {
     `lower bound ${s1(lb.ms)} (${lb.binding}: area ${s1(lb.areaMs)}, longest suite ${lb.longestSuite} ${s1(lb.longestSuiteMs)}${lb.resource ? `, resource ${lb.resource} ${s1(lb.resourceMs)}` : ''})`,
     `gap to lower bound ${(((plan.estMakespanMs - lb.ms) / lb.ms) * 100).toFixed(1)}%`,
   ];
+  if (plan.batches.some((b) => b.cores !== undefined && Math.abs(b.cores - b.workers) > 1e-9))
+    lines.push(`cores asked (per busy worker): ${plan.batches.map((b) => `${b.id}=${coresOf(b).toFixed(1)}/${b.workers} (${(b.weight ?? 1).toFixed(2)})`).join(' ')}`);
   if (plan.search) {
     const f = plan.search.admitFactor;
     lines.push(`shapes: ${Object.entries(plan.search.shapes).map(([s, sh]) => `${s}=${sh.m}x${sh.k}`).join(' ')} (batches x workers), priority=${plan.search.priority}, admit=${Number.isFinite(f) ? `${f}xC` : 'unbounded'}`);

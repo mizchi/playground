@@ -8,6 +8,14 @@
 //   b: per unit (fork + module graph import per file, test binary link per Go package)
 // b is what vitest-pool-fastforks attacks; a is what a shared driver attacks.
 // Overhead is keyed by suite "variant" (e.g. shared vs own browser) because it depends on it.
+//
+// Observations made while the machine was stalled on the disk ("cold": the
+// first run after a boot reads every runner and toolchain from disk) are
+// outranked by warm ones: a cold observation fills a gap but never overwrites
+// a warm value, and the first warm observation replaces cold ones. Without
+// this, one cold run after a reboot taught go 0.49s of overhead per package
+// instead of about 0.15s, kept in the fit for the next 30 runs. A machine that
+// is always cold (a fresh CI runner every time) still learns, from cold runs.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -18,10 +26,12 @@ interface Stat {
   ms: number;
   n: number;
   fails: number;
+  /** learned from cold observations only */
+  cold?: boolean;
 }
 
 interface OverheadStat {
-  obs: { x: number; r: number }[];
+  obs: { x: number; r: number; cold?: boolean }[];
   a: number;
   b: number;
 }
@@ -30,6 +40,8 @@ export interface HistoryData {
   units: Record<string, Stat>;
   overhead: Record<string, OverheadStat>;
   services: Record<string, Stat>;
+  /** cores per busy worker, by suite variant (see src/cpu.ts) */
+  weights?: Record<string, { w: number; n: number }>;
 }
 
 const ALPHA = 0.5; // weight of the newest observation
@@ -67,26 +79,45 @@ export class History {
     mkdirSync(dirname(this.path), { recursive: true });
     writeFileSync(this.path, JSON.stringify(this.data, null, 2) + '\n');
   }
-  private ewma(table: Record<string, Stat>, key: string, ms: number, failed = false) {
+  private ewma(table: Record<string, Stat>, key: string, ms: number, failed = false, cold = false) {
     const s = table[key];
-    if (!s) table[key] = { ms, n: 1, fails: failed ? 1 : 0 };
+    if (!s) table[key] = { ms, n: 1, fails: failed ? 1 : 0, ...(cold ? { cold } : {}) };
     else {
-      s.ms = ALPHA * ms + (1 - ALPHA) * s.ms;
       s.n++;
       if (failed) s.fails++;
+      if (cold && !s.cold) return; // does not overwrite a warm value
+      if (!cold && s.cold) {
+        s.ms = ms; // the first warm observation replaces cold ones
+        delete s.cold;
+      } else s.ms = ALPHA * ms + (1 - ALPHA) * s.ms;
     }
   }
-  observeUnit(u: Unit, ms: number, failed: boolean) {
-    this.ewma(this.data.units, unitId(u), ms, failed);
+  observeUnit(u: Unit, ms: number, failed: boolean, cold = false) {
+    this.ewma(this.data.units, unitId(u), ms, failed, cold);
   }
-  observeService(name: string, ms: number) {
-    this.ewma(this.data.services, name, ms);
+  observeService(name: string, ms: number, cold = false) {
+    this.ewma(this.data.services, name, ms, false, cold);
   }
-  observeOverhead(variant: string, residualMs: number, units: number, workers: number, bPrior: number) {
+  /**
+   * confidence in (0, 1]: scales the weight of the new observation in the EWMA.
+   * The caller does not pass cold observations: disk stalls look like waiting
+   * workers (w < 1), and unlike a unit's duration w has a sound prior (1).
+   */
+  observeWeight(variant: string, w: number, confidence = 1) {
+    const s = (this.data.weights ??= {})[variant];
+    if (!s) this.data.weights[variant] = { w, n: 1 };
+    else {
+      const a = ALPHA * Math.min(1, Math.max(0, confidence));
+      s.w = a * w + (1 - a) * s.w;
+      s.n++;
+    }
+  }
+  observeOverhead(variant: string, residualMs: number, units: number, workers: number, bPrior: number, cold = false) {
     const s = (this.data.overhead[variant] ??= { obs: [], a: 0, b: 0 });
-    s.obs.push({ x: units / Math.max(1, workers), r: Math.max(0, residualMs) });
+    s.obs.push({ x: units / Math.max(1, workers), r: Math.max(0, residualMs), ...(cold ? { cold } : {}) });
     if (s.obs.length > MAX_OBS) s.obs.shift();
-    Object.assign(s, fitOverhead(s.obs, bPrior));
+    const warm = s.obs.filter((o) => !o.cold);
+    Object.assign(s, fitOverhead(warm.length ? warm : s.obs, bPrior));
   }
 
   estimates(config: Config, variant: (suite: string) => string, bPrior: (suite: string) => number): Estimates {
@@ -106,6 +137,8 @@ export class History {
       unitMs: (u) => (this.data.units[unitId(u)]?.ms ?? median.get(u.suite) ?? UNIT_PRIOR) + (ov(u.suite)?.b ?? bPrior(u.suite)),
       overheadMs: (suite) => ov(suite)?.a ?? OVERHEAD_PRIOR[suiteAdapter.get(suite)!] ?? 1000,
       serviceStartMs: (name) => this.data.services[name]?.ms ?? SERVICE_PRIOR[serviceKind.get(name) ?? 'command'] ?? 1000,
+      // unknown: one core per worker, the assumption the planner made before weights were learned
+      cpuWeight: (suite) => this.data.weights?.[variant(suite)]?.w ?? 1,
     };
   }
 }

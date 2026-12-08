@@ -64,6 +64,11 @@ export interface Estimates {
   /** Fixed cost of one runner invocation: process start, config, transform, worker spawn. */
   overheadMs(suite: string): number;
   serviceStartMs(service: string): number;
+  /**
+   * Cores a busy worker of the suite keeps busy when it has the machine to itself.
+   * 1 if unknown. > 1 when a worker drives other processes (a browser), < 1 when it waits (an API).
+   */
+  cpuWeight?(suite: string): number;
 }
 
 /** One runner invocation over a subset of units with k workers. */
@@ -73,7 +78,14 @@ export interface Batch {
   units: Unit[];
   workers: number;
   estMs: number;
+  /** CPU weight per busy worker the plan assumed. Default 1. */
+  weight?: number;
+  /** Average cores the batch asks for while it runs. Default: one per worker. */
+  cores?: number;
 }
+
+/** Cores a batch asks for. */
+export const coresOf = (b: Batch) => b.cores ?? b.workers;
 
 export type Strategy = 'sequential' | 'parallel' | 'optimized';
 

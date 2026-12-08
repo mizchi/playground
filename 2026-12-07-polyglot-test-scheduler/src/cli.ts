@@ -1,14 +1,19 @@
 // pts: polyglot test scheduler.
 //
 //   node src/cli.ts discover                       list units per suite (cached in .pts/units.json)
-//   node src/cli.ts plan  [--strategy S] [--cores N] [--own-browser] [--admit F,F,...]
-//   node src/cli.ts run   [--strategy S] [--cores N] [--own-browser] [--admit F,F,...] [--no-learn]
+//   node src/cli.ts plan  [--strategy S] [--cores N] [--own-browser] [--admit F,F,...] [--cpu-model M]
+//   node src/cli.ts run   [--strategy S] [--cores N] [--own-browser] [--admit F,F,...] [--cpu-model M] [--no-learn]
 //   node src/cli.ts analyze                        bottleneck report from history
 //   node src/cli.ts bench [--reps N]               experiments for the README
 //
 // S = sequential | parallel | optimized (default optimized)
 // --admit: admission caps the optimizer may pick from, as multiples of the core count
 //          (default 1,1.5,2,inf). --admit 1 = rigid list scheduling, never oversubscribe.
+// --cpu-model: how many cores the planner thinks a batch asks for (default learned)
+//          workers  k, one core per worker for the whole batch (the model before CPU weights)
+//          util     the average number of busy workers, (O + sum(d)) / T, one core each
+//          learned  util x the learned cores per busy worker (see src/cpu.ts)
+//          CPU use is measured and learned whatever the model.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,6 +24,7 @@ import { execute } from './executor.ts';
 import type { RunResult } from './executor.ts';
 import { History } from './history.ts';
 import type { Config, Plan, Strategy, Unit } from './model.ts';
+import { coresOf } from './model.ts';
 import { lowerBound, makeBatches, plan as makePlan } from './planner.ts';
 import type { PlanContext } from './planner.ts';
 import { chromeTrace, planGantt, runGantt, summarizePlan } from './report.ts';
@@ -34,6 +40,7 @@ const { values: flags, positionals } = parseArgs({
     config: { type: 'string', default: join(root, 'pts.config.json') },
     'own-browser': { type: 'boolean', default: false },
     'no-learn': { type: 'boolean', default: false },
+    'cpu-model': { type: 'string', default: 'learned' },
     reps: { type: 'string', default: '2' },
     admit: { type: 'string', default: '1,1.5,2,inf' },
     quiet: { type: 'boolean', default: false },
@@ -52,12 +59,15 @@ function findChromium(): string | undefined {
   return undefined;
 }
 
+const CPU_MODELS = ['workers', 'util', 'learned'] as const;
+type CpuModel = (typeof CPU_MODELS)[number];
+
 interface Setup {
   config: Config;
   adapters: Map<string, Adapter>;
   history: History;
   variant: (suite: string) => string;
-  ctx: (cfg?: Config) => PlanContext;
+  ctx: (cfg?: Config, model?: CpuModel) => PlanContext;
   chromium?: string;
 }
 
@@ -81,11 +91,12 @@ async function setup(opts: { ownBrowser: boolean; cores?: number }): Promise<Set
     return opts.ownBrowser && s.adapter === 'playwright' ? `${suite}|own-browser` : suite;
   };
   const units = await discover(config, adapters, false);
-  const ctx = (cfg = config): PlanContext => ({
-    config: cfg,
-    units,
-    est: history.estimates(cfg, variant, (suite) => adapters.get(suite)!.perUnitOverheadPriorMs),
-  });
+  const ctx = (cfg = config, model = flags['cpu-model'] as CpuModel): PlanContext => {
+    if (!CPU_MODELS.includes(model)) throw new Error(`--cpu-model must be one of ${CPU_MODELS.join(', ')}`);
+    const est = history.estimates(cfg, variant, (suite) => adapters.get(suite)!.perUnitOverheadPriorMs);
+    if (model === 'workers') return { config: cfg, units, est, demand: 'workers' };
+    return { config: cfg, units, est: model === 'util' ? { ...est, cpuWeight: () => 1 } : est, demand: 'busy' };
+  };
   return { config, adapters, history, variant, ctx, chromium };
 }
 
@@ -107,8 +118,8 @@ async function discover(config: Config, adapters: Map<string, Adapter>, refresh:
 
 const parseAdmit = (v: string) => v.split(',').map((x) => (x.trim() === 'inf' ? Infinity : Number(x)));
 
-async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; quiet: boolean; label?: string; admit?: number[] }) {
-  const plan = makePlan(st.ctx(), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!) });
+async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel }) {
+  const plan = makePlan(st.ctx(undefined, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!) });
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${strategy}${opts.label ? '-' + opts.label : ''}`;
   const runDir = join(stateDir, 'runs', runId);
   mkdirSync(runDir, { recursive: true });
@@ -136,7 +147,7 @@ async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; qu
 
 function analyze(st: Setup): string {
   const ctx = st.ctx();
-  const out = ['suite        units  work    per-invocation  per-unit  overhead share  (of core-time at k=1, one batch)'];
+  const out = ['suite        units  work    per-invocation  per-unit  overhead share  cores per busy worker  (overhead share: of core-time at k=1, one batch)'];
   for (const s of st.config.suites) {
     const us = ctx.units.get(s.name) ?? [];
     const ov = st.history.data.overhead[st.variant(s.name)];
@@ -144,8 +155,9 @@ function analyze(st: Setup): string {
     const a = ov?.a ?? NaN;
     const b = ov?.b ?? NaN;
     const over = a + b * us.length;
+    const w = st.history.data.weights?.[st.variant(s.name)];
     out.push(
-      `${s.name.padEnd(12)} ${String(us.length).padStart(5)}  ${(work / 1000).toFixed(1).padStart(5)}s  ${(a / 1000).toFixed(2).padStart(13)}s  ${b.toFixed(0).padStart(6)}ms  ${((over / (over + work)) * 100).toFixed(0).padStart(13)}%`,
+      `${s.name.padEnd(12)} ${String(us.length).padStart(5)}  ${(work / 1000).toFixed(1).padStart(5)}s  ${(a / 1000).toFixed(2).padStart(13)}s  ${b.toFixed(0).padStart(6)}ms  ${((over / (over + work)) * 100).toFixed(0).padStart(13)}%  ${w ? `${w.w.toFixed(2)} (n=${w.n})` : '-'}`,
     );
   }
   const svc = Object.entries(st.history.data.services).map(([n, v]) => `${n} ${v.ms.toFixed(0)}ms`).join(', ');
@@ -184,6 +196,11 @@ async function main() {
     const { plan, result, runDir } = await runOnce(st, strategy, { learn: !flags['no-learn'] && strategy !== 'parallel', quiet: flags.quiet! });
     console.log(summarizePlan(plan));
     console.log(`actual ${(result.wallMs / 1000).toFixed(1)}s (estimated ${(plan.estMakespanMs / 1000).toFixed(1)}s), ok=${result.ok}`);
+    for (const b of result.batches)
+      if (b.cpu?.weight !== undefined)
+        console.log(
+          `  ${b.batch.id.padEnd(16)} k=${b.batch.workers} wanted ${b.cpu.demandCores!.toFixed(2)} cores (plan ${coresOf(b.batch).toFixed(2)}), ${b.cpu.weight.toFixed(2)} per busy worker (plan ${(b.batch.weight ?? 1).toFixed(2)}), CPU share ${(b.cpu.share ?? 1).toFixed(2)} (model ${(b.modelRate ?? 1).toFixed(2)})`,
+        );
     console.log(runGantt(result));
     console.log(`trace: ${join(runDir, 'trace.json')}`);
     process.exitCode = result.ok ? 0 : 1;
@@ -199,34 +216,53 @@ async function main() {
 
 /**
  * Experiments:
- *  1. learn: three optimized runs to fill the history (priors -> measurements).
- *  2. strategies: sequential / parallel / optimized (rigid and with admission search), interleaved.
+ *  1. learn: three optimized runs to fill the history (priors -> measurements, CPU weights included).
+ *  2. strategies: sequential / parallel / optimized (rigid and with admission search), interleaved,
+ *     all planned with the learned CPU model, plus the searched optimizer planned with the old
+ *     model (k cores per batch). For sequential and parallel, whose batches do not depend on the
+ *     model, the estimate under every model is computed on the same run.
  *  3. drivers: Playwright alone without CPU work, shared browser vs a browser per worker.
  */
 async function bench(st: Setup, reps: number) {
   const rows: Record<string, unknown>[] = [];
-  const record = (exp: string, label: string, plan: Plan, r: RunResult) => {
+  const record = (exp: string, label: string, plan: Plan, r: RunResult, extra: Record<string, unknown> = {}) => {
     const search = (plan as { search?: unknown }).search;
-    rows.push({ exp, label, strategy: r.strategy, wallMs: Math.round(r.wallMs), estMs: Math.round(plan.estMakespanMs), lbMs: Math.round(plan.lowerBound.ms), ok: r.ok, search });
-    console.error(`${exp.padEnd(10)} ${label.padEnd(24)} actual ${(r.wallMs / 1000).toFixed(1)}s  est ${(plan.estMakespanMs / 1000).toFixed(1)}s  lb ${(plan.lowerBound.ms / 1000).toFixed(1)}s ok=${r.ok}`);
+    rows.push({ exp, label, strategy: r.strategy, wallMs: Math.round(r.wallMs), estMs: Math.round(plan.estMakespanMs), lbMs: Math.round(plan.lowerBound.ms), ok: r.ok, search, samplerTickMs: r.samplerTickMs, ...extra });
+    for (const b of r.batches)
+      rows.push({
+        exp: 'batch', parent: `${exp}/${label}`, suite: b.batch.suite, id: b.batch.id, workers: b.batch.workers, wallMs: Math.round(b.endMs - b.startMs),
+        estMs: Math.round(b.batch.estMs), planCores: coresOf(b.batch), planWeight: b.batch.weight ?? 1, cores: b.cpu?.demandCores, weight: b.cpu?.weight,
+        share: b.cpu?.share, modelRate: b.modelRate, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs,
+        ioStallMs: b.cpu?.ioStallMs, cold: b.cold, residualMs: Math.round(b.residualMs),
+      });
+    for (const s of r.services) rows.push({ exp: 'service', parent: `${exp}/${label}`, name: s.name, startupMs: Math.round(s.readyMs - s.startMs), cold: s.cold });
+    const others = extra.est_workers ? ` (workers ${((extra.est_workers as number) / 1000).toFixed(1)}s, util ${((extra.est_util as number) / 1000).toFixed(1)}s)` : '';
+    console.error(`${exp.padEnd(10)} ${label.padEnd(38)} actual ${(r.wallMs / 1000).toFixed(1)}s  est ${(plan.estMakespanMs / 1000).toFixed(1)}s${others}  lb ${(plan.lowerBound.ms / 1000).toFixed(1)}s ok=${r.ok}`);
   };
   console.error('# 1. learning (history starts from priors)');
   for (let i = 0; i < 3; i++) {
     const { plan, result } = await runOnce(st, 'optimized', { learn: true, quiet: true, label: `learn${i}` });
     record('learn', `optimized #${i + 1}`, plan, result);
   }
+  console.error(analyze(st));
   console.error('# 2. strategies');
   const gantts: Record<string, string> = {};
-  const variants: { label: string; strategy: Strategy; admit?: number[] }[] = [
+  const all = [1, 1.5, 2, Infinity];
+  const variants: { label: string; strategy: Strategy; admit?: number[]; model?: CpuModel }[] = [
     { label: 'sequential', strategy: 'sequential' },
     { label: 'parallel', strategy: 'parallel' },
     { label: 'optimized (rigid, admit=C)', strategy: 'optimized', admit: [1] },
-    { label: 'optimized (admit searched)', strategy: 'optimized', admit: [1, 1.5, 2, Infinity] },
+    { label: 'optimized (admit searched)', strategy: 'optimized', admit: all },
+    { label: 'optimized (admit searched, old model)', strategy: 'optimized', admit: all, model: 'workers' },
   ];
   for (let i = 0; i < reps; i++) {
     for (const v of variants) {
-      const { plan, result } = await runOnce(st, v.strategy, { learn: false, quiet: true, label: `rep${i}`, admit: v.admit });
-      record('strategy', v.label, plan, result);
+      const { plan, result } = await runOnce(st, v.strategy, { learn: false, quiet: true, label: `rep${i}`, admit: v.admit, model: v.model ?? 'learned' });
+      const extra =
+        v.strategy === 'optimized'
+          ? { model: v.model ?? 'learned' }
+          : Object.fromEntries(CPU_MODELS.map((m) => [`est_${m}`, Math.round(makePlan(st.ctx(undefined, m), v.strategy).estMakespanMs)]));
+      record('strategy', v.label, plan, result, extra);
       gantts[v.label] = `${summarizePlan(plan)}\nactual ${(result.wallMs / 1000).toFixed(1)}s\n${runGantt(result)}`;
     }
   }
@@ -254,7 +290,8 @@ async function bench(st: Setup, reps: number) {
         const span = Math.max(...r.batches.map((b) => b.endMs)) - Math.min(...r.batches.map((b) => b.startMs));
         const browser = r.services.find((x) => x.name === 'browser');
         const warmup = i < 2;
-        rows.push({ exp: 'driver', label, own, shape, wallMs: Math.round(r.wallMs), batchSpanMs: Math.round(span), browserStartupMs: browser ? Math.round(browser.readyMs - browser.startMs) : null, ok: r.ok, warmup });
+        const cpu = r.batches.map((b) => ({ k: b.batch.workers, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs, cores: b.cpu?.demandCores, weight: b.cpu?.weight, share: b.cpu?.share }));
+        rows.push({ exp: 'driver', label, own, shape, wallMs: Math.round(r.wallMs), batchSpanMs: Math.round(span), browserStartupMs: browser ? Math.round(browser.readyMs - browser.startMs) : null, ok: r.ok, warmup, cpu });
         console.error(`driver     ${label.padEnd(26)} wall ${(r.wallMs / 1000).toFixed(2)}s batches ${(span / 1000).toFixed(2)}s${browser ? ` (browser service ${((browser.readyMs - browser.startMs) / 1000).toFixed(2)}s)` : ''} ok=${r.ok}${warmup ? ' (warm-up)' : ''}`);
       }
     }

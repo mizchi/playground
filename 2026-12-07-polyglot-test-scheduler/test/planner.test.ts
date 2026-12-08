@@ -2,10 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Config, Estimates, Unit } from '../src/model.ts';
 import { unitId } from '../src/model.ts';
-import { listSchedule, lowerBound, lptMakespan, makeBatches, makespan, planOptimized, planParallel, planSequential, simulate } from '../src/planner.ts';
+import { listSchedule, lowerBound, lptMakespan, makeBatches, makespan, maxWorkers, planOptimized, planParallel, planSequential, simulate } from '../src/planner.ts';
 import type { PlanContext } from '../src/planner.ts';
 
-function ctxOf(config: Config, durations: Record<string, number[]>, overhead: Record<string, number>, services: Record<string, number> = {}): PlanContext {
+function ctxOf(
+  config: Config,
+  durations: Record<string, number[]>,
+  overhead: Record<string, number>,
+  services: Record<string, number> = {},
+  weights: Record<string, number> = {},
+): PlanContext {
   const units = new Map<string, Unit[]>();
   const ms = new Map<string, number>();
   for (const [suite, ds] of Object.entries(durations)) {
@@ -19,6 +25,7 @@ function ctxOf(config: Config, durations: Record<string, number[]>, overhead: Re
     unitMs: (u) => ms.get(unitId(u))!,
     overheadMs: (s) => overhead[s] ?? 0,
     serviceStartMs: (s) => services[s] ?? 0,
+    cpuWeight: (s) => weights[s] ?? 1,
   };
   return { config, units, est };
 }
@@ -155,4 +162,89 @@ test('contention correction: a batch that shared the cores learns its standalone
   const r = contentionRates([a, b], 2);
   assert.equal(r.get(a), 0.75);
   assert.equal(r.get(b), 0.5);
+});
+
+const busy = (ctx: PlanContext): PlanContext => ({ ...ctx, demand: 'busy' });
+
+test('a busy worker that uses more than a core slows its own batch', () => {
+  const config: Config = { cores: 4, services: [], suites: [{ name: 'pw', adapter: 'playwright', cwd: '.', defaultWorkers: 4 }] };
+  // 4 busy workers x 1.5 cores = 6 cores wanted on 4: everything runs at 4/6
+  const ctx = busy(ctxOf(config, { pw: [3000, 3000, 3000, 3000] }, {}, {}, { pw: 1.5 }));
+  const batches = makeBatches(ctx, config.suites[0], { m: 1, k: 4 });
+  assert.equal(batches[0].cores, 6);
+  assert.equal(makespan(simulate(ctx, batches, 'lpt', Infinity)), 4500);
+  assert.equal(planSequential(ctx).estMakespanMs, 4500);
+  // area: 1.5 x 12000 core-ms over 4 cores
+  assert.equal(lowerBound(ctx).ms, 4500);
+});
+
+test('a batch asks for its average busy workers, not k', () => {
+  const config: Config = {
+    cores: 4,
+    services: [],
+    suites: [
+      { name: 'tail', adapter: 'go', cwd: '.', splittable: false },
+      { name: 'flat', adapter: 'go', cwd: '.', splittable: false },
+    ],
+  };
+  // tail: k=4 over {3000, 1000, 1000, 1000} keeps 6000 / 3000 = 2 workers busy on average
+  const durations = { tail: [3000, 1000, 1000, 1000], flat: [3000, 3000] };
+  const batches = (ctx: PlanContext) => [...makeBatches(ctx, config.suites[0], { m: 1, k: 4 }), ...makeBatches(ctx, config.suites[1], { m: 1, k: 2 })];
+  const old = ctxOf(config, durations, {});
+  const util = busy(old);
+  assert.equal(batches(util)[0].cores, 2);
+  // 4 + 2 cores asked on 4: the old model thinks both run at 2/3 and finish at 4500
+  assert.equal(makespan(simulate(old, batches(old), 'lpt', Infinity)), 4500);
+  // 2 + 2: they fit side by side
+  assert.equal(makespan(simulate(util, batches(util), 'lpt', Infinity)), 3000);
+});
+
+test('admission counts the cores a batch asks for', () => {
+  const config: Config = {
+    cores: 4,
+    services: [],
+    suites: [
+      { name: 'a', adapter: 'e2e', cwd: '.', maxWorkers: 2, splittable: false },
+      { name: 'b', adapter: 'e2e', cwd: '.', maxWorkers: 2, splittable: false },
+    ],
+  };
+  const durations = { a: [1000, 1000], b: [1000, 1000] };
+  const batches = (ctx: PlanContext) => config.suites.flatMap((s) => makeBatches(ctx, s, { m: 1, k: 2 }));
+  const light = busy(ctxOf(config, durations, {}));
+  assert.equal(makespan(simulate(light, batches(light), 'lpt', 4)), 1000); // 2 + 2 cores fit side by side
+  const heavy = busy(ctxOf(config, durations, {}, {}, { a: 2, b: 2 }));
+  assert.equal(makespan(simulate(heavy, batches(heavy), 'lpt', 4)), 2000); // 4 + 4 cores: one after the other
+});
+
+test('a worker that mostly waits may get more workers than there are cores', () => {
+  const config: Config = {
+    cores: 4,
+    services: [],
+    resources: [{ name: 'model-api', capacity: 6 }],
+    suites: [
+      { name: 'agent', adapter: 'e2e', cwd: '.' },
+      { name: 'capped', adapter: 'e2e', cwd: '.', resources: { 'model-api': 'per-worker' } },
+    ],
+  };
+  const ctx = busy(ctxOf(config, { agent: Array(16).fill(10_000), capped: Array(16).fill(10_000) }, {}, {}, { agent: 0.25, capped: 0.25 }));
+  assert.equal(maxWorkers(ctx, config.suites[0]), 16);
+  assert.equal(maxWorkers(ctx, config.suites[1]), 6);
+  // without the busy model the weight is ignored: one core per worker
+  assert.equal(maxWorkers({ ...ctx, demand: 'workers' }, config.suites[0]), 4);
+  // 16 workers x 0.25 cores = 4 cores: one wave of 10s
+  const only: Config = { ...config, suites: [config.suites[0]] };
+  const opt = planOptimized({ ...ctx, config: only });
+  assert.equal(opt.estMakespanMs, 10_000);
+  assert.equal(opt.lowerBound.ms, 10_000);
+});
+
+test('contention correction counts the cores each batch asked for', async () => {
+  const { contentionRates } = await import('../src/executor.ts');
+  const mk = (workers: number, cores: number) => ({ batch: { id: 'x', suite: 's', units: [], workers, estMs: 0, cores }, startMs: 0, endMs: 1000, code: 0, units: [], residualMs: 0 });
+  const a = mk(2, 3);
+  const b = mk(2, 1);
+  assert.equal(contentionRates([a, b], 4).get(a), 1); // 4 cores wanted on 4
+  assert.equal(contentionRates([a, b], 2).get(a), 0.5);
+  // the executor passes the measured demand instead of the planned one
+  assert.equal(contentionRates([a, b], 4, () => 4).get(a), 0.5);
 });

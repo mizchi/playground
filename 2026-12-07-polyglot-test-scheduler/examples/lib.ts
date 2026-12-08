@@ -32,15 +32,26 @@ export const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 export const s = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 export const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(0)}%`;
 
-/** The planner ignores the adapter; scenarios only describe durations and constraints. */
-export type SuiteDef = Omit<SuiteSpec, 'adapter' | 'cwd'> & { units: number[]; overheadMs: number };
+/**
+ * The planner ignores the adapter; scenarios only describe durations and constraints.
+ * cpuWeight: cores a busy worker uses (default 1).
+ */
+export type SuiteDef = Omit<SuiteSpec, 'adapter' | 'cwd'> & { units: number[]; overheadMs: number; cpuWeight?: number };
+
+/**
+ * Which demand model the examples use: 'busy' (a batch asks for its average busy
+ * workers x w, the model the bench of 2026-12-08 validated) or 'workers' (k cores,
+ * the model the first version of these tables used). PTS_EXAMPLE_DEMAND=workers
+ * reproduces the old tables.
+ */
+export const demandModel = (process.env.PTS_EXAMPLE_DEMAND ?? 'busy') as 'busy' | 'workers';
 
 export function context(cores: number, suites: SuiteDef[], services: Record<string, number> = {}, resources: Config['resources'] = []): PlanContext {
   const config: Config = {
     cores,
     services: Object.keys(services).map((name) => ({ name, kind: 'command' })),
     resources,
-    suites: suites.map(({ units: _u, overheadMs: _o, ...rest }) => ({ ...rest, adapter: 'vitest', cwd: '.' })),
+    suites: suites.map(({ units: _u, overheadMs: _o, cpuWeight: _w, ...rest }) => ({ ...rest, adapter: 'vitest', cwd: '.' })),
   };
   const units = new Map<string, Unit[]>();
   const ms = new Map<string, number>();
@@ -52,12 +63,14 @@ export function context(cores: number, suites: SuiteDef[], services: Record<stri
     }));
   }
   const overhead = Object.fromEntries(suites.map((d) => [d.name, d.overheadMs]));
+  const weights = Object.fromEntries(suites.map((d) => [d.name, d.cpuWeight ?? 1]));
   const est: Estimates = {
     unitMs: (u) => ms.get(unitId(u))!,
     overheadMs: (x) => overhead[x] ?? 0,
     serviceStartMs: (x) => services[x] ?? 0,
+    cpuWeight: (x) => weights[x] ?? 1,
   };
-  return { config, units, est };
+  return { config, units, est, demand: demandModel };
 }
 
 export interface Compared {
