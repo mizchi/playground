@@ -8,6 +8,10 @@
 // from the coordinator until it is empty (runner/queue-run.mjs, committed as .github/queue-run.mjs).
 // On GitHub the coordinator is a service the runners can reach: QUEUE_URL is a repository
 // variable, and the run's id keeps runs apart.
+//
+// With plan.report = status (or cancel), the lane that finishes the last file posts the suite's
+// result as a commit status "tests (queue)" with the job's token (and then cancels the run's other
+// jobs). Make that status the required check, not the jobs' own checks.
 import type { CloudModel, Plan } from './model.ts';
 import { runnerOf } from './model.ts';
 
@@ -18,6 +22,8 @@ export interface EmulationOptions {
   queueUrl?: string;
   /** per job, a sleep after the local setup that stands for the cloud's setup (only in the emulation) */
   setupMs?: Record<string, number>;
+  /** the GitHub API's base URL (the emulator's stand-in) */
+  githubApi?: string;
 }
 
 /** the step ids the emulator reads */
@@ -38,7 +44,15 @@ export function workflowYaml(plan: Plan, cloud: CloudModel, emu: EmulationOption
       : `npx vitest run ${j.shard ? `--shard=${j.shard.index}/${j.shard.count}` : j.files.map(quote).join(' ')}${j.workers ? ` --maxWorkers=${j.workers}` : ''} --reporter=json --outputFile=vitest.json || status=$?
           node -e "for (const f of require('./vitest.json').testResults) console.log('UNIT', f.name, f.endTime - f.startTime, f.status)"
           exit \${status:-0}`;
-    const env = j.queue ? `\n      QUEUE_URL: ${url}\n      QUEUE_JOB: ${j.id}` : '';
+    const api = emu.githubApi;
+    const report = j.queue && plan.report && plan.report !== 'run';
+    const reportEnv = !report
+      ? ''
+      : api
+        ? `\n      QUEUE_STATUS_URL: ${api}/repos/fixture/repo/statuses/emulated\n      QUEUE_TOKEN: emulated${plan.report === 'cancel' ? `\n      QUEUE_CANCEL_URL: ${api}/repos/fixture/repo/actions/runs/1/cancel` : ''}`
+        : `\n      QUEUE_STATUS_URL: \${{ github.api_url }}/repos/\${{ github.repository }}/statuses/\${{ github.sha }}\n      QUEUE_TOKEN: \${{ github.token }}${plan.report === 'cancel' ? '\n      QUEUE_CANCEL_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel' : ''}`;
+    const permissions = report ? `\n    permissions:\n      contents: read\n      statuses: write${plan.report === 'cancel' ? '\n      actions: write' : ''}` : '';
+    const env = j.queue ? `\n      QUEUE_URL: ${url}\n      QUEUE_JOB: ${j.id}${reportEnv}` : '';
     const check = j.queue
       ? `
       - id: ${STEP.queue}
@@ -46,7 +60,7 @@ export function workflowYaml(plan: Plan, cloud: CloudModel, emu: EmulationOption
         run: echo "left=$(curl -fsS -X POST "$QUEUE_URL/left?job=$QUEUE_JOB")" >> "$GITHUB_OUTPUT"`
       : '';
     return `  ${j.id}:
-    runs-on: ${j.runner}
+    runs-on: ${j.runner}${permissions}
     env:
       npm_config_cache: .npm-cache${env}
     steps:${check}

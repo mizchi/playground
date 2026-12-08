@@ -5,7 +5,8 @@ import { simulateQueue } from '../src/dynamic.ts';
 import type { QueueParams } from '../src/dynamic.ts';
 import { defaultCloud } from '../src/model.ts';
 import type { CloudModel, Plan } from '../src/model.ts';
-import { buildPlan } from '../src/planner.ts';
+import { buildPlan, parseShape } from '../src/planner.ts';
+import { startCoordinator } from '../src/queue.ts';
 import { History, listMakespan, vitestShard } from '../src/predict.ts';
 import type { Fixture } from '../src/predict.ts';
 import { rng } from '../src/random.ts';
@@ -61,7 +62,7 @@ test('lpt splits by the history, longest first', () => {
 test('queue jobs take the next file when a lane is free; a job that finds the queue empty skips', () => {
   const c = fixed();
   const plan: Plan = { name: 'q', jobs: ['t1', 't2', 't3'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true })) };
-  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, offsetMs: 0 };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
   const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
   // t1 starts at 0, t2 at 2s, t3 at 20s (after everything is handed out)
   const sim = simulateQueue(plan, c, [0, 2000, 20_000].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p);
@@ -71,4 +72,54 @@ test('queue jobs take the next file when a lane is free; a job that finds the qu
   assert.equal(sim.testsDoneMs, 6000);
   assert.equal(sim.makespanMs, 20_500); // the run still waits for the late job
   assert.equal(sim.cost, 3); // every job bills at least a minute
+});
+
+test('a status reports when the last file is done; a cancel drops the jobs still queued and stops the running ones', () => {
+  const c = { ...fixed(), cancelMs: 1000 };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
+  const jobs = ['t1', 't2', 't3'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
+  const sim = (report: Plan['report'], late: number) => simulateQueue({ name: 'q', jobs, report }, c, [0, 2000, late].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p);
+  // the files are done at 6s either way
+  const status = sim('status', 20_000);
+  assert.equal(status.statusMs, 6000);
+  assert.equal(status.resultMs, 6000);
+  assert.equal(status.makespanMs, 20_500); // the run itself still waits for t3
+  assert.equal(status.cost, 3);
+  // cancelled at 7s: t3 (picked up at 20s) is dropped and not billed
+  const queued = sim('cancel', 20_000);
+  assert.deepEqual(queued.jobs.map((j) => j.cancelled), [undefined, undefined, 'queued']);
+  assert.equal(queued.makespanMs, 7000);
+  assert.equal(queued.cost, 2);
+  // t3 picked up at 6.8s would skip at 7.3s; the cancel stops it at 7s, billed
+  const running = sim('cancel', 6800);
+  assert.deepEqual(running.jobs.map((j) => j.cancelled), [undefined, undefined, 'running']);
+  assert.equal(running.jobs[2].endMs, 7000);
+  assert.equal(running.cost, 3);
+  // without a report the result is the run's end
+  assert.equal(sim(undefined, 20_000).resultMs, 20_500);
+});
+
+test('plan names carry the report; only queue plans have one', () => {
+  assert.deepEqual(parseShape('queue-linux-1c-x4-cancel'), { split: 'queue', runner: 'linux-1c', jobs: 4, workers: undefined, report: 'cancel' });
+  assert.equal(parseShape('lpt-linux-2c-x2-w2').report, undefined);
+  assert.throws(() => parseShape('lpt-linux-2c-x2-status'));
+});
+
+test('the coordinator tells the lane that brings the last first result, with the failures', async () => {
+  const q = await startCoordinator(['a', 'b']);
+  const post = (path: string, body: object) => fetch(q.url + path, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    assert.equal(await post('/left?job=t1', {}), 2);
+    assert.deepEqual(await post('/claim', { job: 't1', lane: 0 }), { file: 'a' });
+    assert.deepEqual(await post('/claim', { job: 't1', lane: 1 }), { file: 'b' });
+    assert.deepEqual(await post('/claim', { job: 't1', lane: 0 }), { file: null });
+    assert.deepEqual(await post('/done', { job: 't1', lane: 1, file: 'b', ok: false }), {});
+    assert.deepEqual(await post('/done', { job: 't1', lane: 0, file: 'a', ok: true }), { last: true, total: 2, failed: 1 });
+    // a repeated result (a retried job) does not report again
+    assert.deepEqual(await post('/done', { job: 't2', lane: 0, file: 'a', ok: true }), {});
+    assert.equal(q.events.filter((e) => e.kind === 'last').length, 1);
+  } finally {
+    await q.close();
+  }
 });

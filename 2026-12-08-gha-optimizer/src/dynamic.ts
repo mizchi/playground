@@ -4,6 +4,10 @@
 // Jobs that start early take more files; the run ends when the last job ends, so a job that is
 // picked up late still counts with its queue wait, but not with its setup or files.
 //
+// plan.report = status: the result is the commit status, posted when the last file's result is in.
+// cancel: then the run is cancelled; after cloud.cancelMs the jobs still queued are dropped (not
+// billed) and the running ones stopped (billed to then).
+//
 // The parameters are what the emulated queue jobs showed (History.queueParams), times counted
 // from the actrun process's start.
 import type { CloudRun } from './cloud.ts';
@@ -24,6 +28,8 @@ export interface QueueParams {
   skipMs: number;
   /** a working job's last claim (the empty one) to its end */
   tailMs: number;
+  /** the last file's result to the commit status */
+  statusMs: number;
   /**
    * subtracted from every job's time: actrun's own overhead, which a job on GitHub does not have
    * (0 to compare with the emulation, the emulator's mean to compare with the static plans' composition)
@@ -36,6 +42,8 @@ export interface QueueJobSim {
   startMs: number;
   endMs: number;
   skipped: boolean;
+  /** dropped from the queue (never picked up) or stopped by the cancellation */
+  cancelled?: 'queued' | 'running';
   files: string[];
   billedMin: number;
 }
@@ -43,6 +51,10 @@ export interface QueueJobSim {
 export interface QueueSim extends Omit<CloudRun, 'jobs'> {
   /** the last file's end */
   testsDoneMs: number;
+  /** the commit status (report = status or cancel) */
+  statusMs?: number;
+  /** what the plan's result waits for: the status, or the run's end */
+  resultMs: number;
   jobs: QueueJobSim[];
 }
 
@@ -87,20 +99,32 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
       if (--lanesLeft[e.job] === 0) jobs[e.job].endMs = lastClaim[e.job] + p.tailMs;
     }
   }
+  for (const job of jobs) job.endMs -= p.offsetMs;
+  testsDoneMs -= p.offsetMs;
+  const report = plan.report ?? 'run';
+  const statusMs = report === 'run' ? undefined : testsDoneMs + p.statusMs;
+  if (report === 'cancel') {
+    const at = statusMs! + cloud.cancelMs;
+    for (const job of jobs) {
+      if (job.startMs > at) Object.assign(job, { cancelled: 'queued', endMs: at, skipped: false });
+      else if (job.endMs > at) Object.assign(job, { cancelled: 'running', endMs: at });
+    }
+  }
   let cost = 0;
   for (const [i, job] of jobs.entries()) {
-    job.endMs -= p.offsetMs;
-    job.billedMin = Math.ceil(Math.max(1, job.endMs - job.startMs) / 60000);
+    job.billedMin = job.cancelled === 'queued' ? 0 : Math.ceil(Math.max(1, job.endMs - job.startMs) / 60000);
     cost += job.billedMin * runnerOf(cloud, plan.jobs[i].runner).rate;
   }
-  return { makespanMs: Math.max(...jobs.map((j) => j.endMs)), testsDoneMs: testsDoneMs - p.offsetMs, billedMin: jobs.reduce((a, j) => a + j.billedMin, 0), cost, jobs };
+  const makespanMs = Math.max(...jobs.map((j) => j.endMs));
+  return { makespanMs, testsDoneMs, statusMs, resultMs: statusMs ?? makespanMs, billedMin: jobs.reduce((a, j) => a + j.billedMin, 0), cost, jobs };
 }
 
 /** Monte Carlo of a queue plan (the same seed draws the same waits as cloudSummary). */
-export function queueSummary(plan: Plan, cloud: CloudModel, order: string[], unitMs: (f: string) => number, p: QueueParams, draws = 2000, seed = 1): CloudSummary & { testsDoneP90Ms: number } {
+export function queueSummary(plan: Plan, cloud: CloudModel, order: string[], unitMs: (f: string) => number, p: QueueParams, draws = 2000, seed = 1): CloudSummary & { testsDoneP90Ms: number; runP90Ms: number } {
   const r = rng(seed);
   const runs = Array.from({ length: draws }, () => simulateQueue(plan, cloud, drawDelays(plan, cloud, r), order, unitMs, p));
-  const ms = runs.map((x) => x.makespanMs);
+  // p50/p90 of what the result waits for (the run's end, or the commit status)
+  const ms = runs.map((x) => x.resultMs);
   return {
     p50Ms: quantile(ms, 0.5),
     p90Ms: quantile(ms, 0.9),
@@ -108,5 +132,6 @@ export function queueSummary(plan: Plan, cloud: CloudModel, order: string[], uni
     billedMin: runs.reduce((a, x) => a + x.billedMin, 0) / runs.length,
     cost: runs.reduce((a, x) => a + x.cost, 0) / runs.length,
     testsDoneP90Ms: quantile(runs.map((x) => x.testsDoneMs), 0.9),
+    runP90Ms: quantile(runs.map((x) => x.makespanMs), 0.9),
   };
 }

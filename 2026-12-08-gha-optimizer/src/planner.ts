@@ -6,7 +6,7 @@
 import { cloudSummary } from './cloud.ts';
 import { queueSummary, simulateQueue } from './dynamic.ts';
 import type { CloudSummary } from './cloud.ts';
-import type { CloudModel, JobSpec, Plan } from './model.ts';
+import type { CloudModel, JobSpec, Plan, Report } from './model.ts';
 import { defaultWorkers } from './model.ts';
 import type { Fixture, History } from './predict.ts';
 import { queueOrder } from './predict.ts';
@@ -19,15 +19,18 @@ export interface PlanShape {
   /** vitest workers (queue: lanes); undefined = vitest's default (queue: the runner's cores) */
   workers?: number;
   split: Split;
+  /** queue plans: how the result is reported (run = when every job has ended) */
+  report?: Report;
 }
 
-export const shapeName = (s: PlanShape) => `${s.split}-${s.runner}-x${s.jobs}${s.workers ? `-w${s.workers}` : ''}`;
+export const shapeName = (s: PlanShape) => `${s.split}-${s.runner}-x${s.jobs}${s.workers ? `-w${s.workers}` : ''}${s.report && s.report !== 'run' ? `-${s.report}` : ''}`;
 
-/** "lpt-linux-2c-x4-w2" -> shape */
+/** "lpt-linux-2c-x4-w2" -> shape; queue plans may end in -status or -cancel */
 export function parseShape(name: string): PlanShape {
-  const m = /^(shard|name|lpt|queue)-(.+)-x(\d+)(?:-w(\d+))?$/.exec(name);
-  if (!m) throw new Error(`bad plan name ${name} (want split-runner-xN[-wK], e.g. lpt-linux-2c-x4)`);
-  return { split: m[1] as Split, runner: m[2], jobs: Number(m[3]), workers: m[4] ? Number(m[4]) : undefined };
+  const m = /^(shard|name|lpt|queue)-(.+?)-x(\d+)(?:-w(\d+))?(?:-(status|cancel))?$/.exec(name);
+  if (!m) throw new Error(`bad plan name ${name} (want split-runner-xN[-wK], e.g. lpt-linux-2c-x4, queue-linux-2c-x4-cancel)`);
+  if (m[5] && m[1] !== 'queue') throw new Error(`${name}: only queue plans report a status`);
+  return { split: m[1] as Split, runner: m[2], jobs: Number(m[3]), workers: m[4] ? Number(m[4]) : undefined, report: m[5] as Report | undefined };
 }
 
 /** Split the suite's files into the jobs of a shape. */
@@ -55,7 +58,9 @@ export function buildPlan(shape: PlanShape, fx: Fixture, history: History): Plan
     }
     jobs = bins.map((files, i) => job(i, files.sort()));
   }
-  return { name: shapeName(shape), jobs: jobs.filter((j) => j.shard || j.queue || j.files.length) };
+  const plan: Plan = { name: shapeName(shape), jobs: jobs.filter((j) => j.shard || j.queue || j.files.length) };
+  if (shape.report && shape.report !== 'run') plan.report = shape.report;
+  return plan;
 }
 
 export interface Evaluated {
@@ -63,7 +68,8 @@ export interface Evaluated {
   plan: Plan;
   /** the longest job's own time, predicted (queue plans: when all jobs start at once, without waits) */
   longestJobMs: number;
-  cloud: CloudSummary;
+  /** p50/p90 of what the result waits for: the run's end, or a queue plan's commit status */
+  cloud: CloudSummary & { testsDoneP90Ms?: number; runP90Ms?: number };
 }
 
 export function evaluate(shape: PlanShape, cloud: CloudModel, fx: Fixture, history: History, draws = 2000): Evaluated {
@@ -79,7 +85,7 @@ export function evaluate(shape: PlanShape, cloud: CloudModel, fx: Fixture, histo
   return { shape, plan, longestJobMs: Math.max(...ms.values()), cloud: cloudSummary(plan, cloud, (id) => ms.get(id)!, draws) };
 }
 
-export function candidates(cloud: CloudModel, maxJobs: number, splits: Split[] = ['shard', 'name', 'lpt', 'queue']): PlanShape[] {
+export function candidates(cloud: CloudModel, maxJobs: number, splits: Split[] = ['shard', 'name', 'lpt', 'queue'], reports: Report[] = ['run']): PlanShape[] {
   const out: PlanShape[] = [];
   for (const r of cloud.runners)
     for (let n = 1; n <= maxJobs; n++)
@@ -88,7 +94,8 @@ export function candidates(cloud: CloudModel, maxJobs: number, splits: Split[] =
           if (workers !== undefined && workers === defaultWorkers(r.cores)) continue;
           if (split === 'queue' && workers !== undefined) continue; // a lane per core already
           if (n === 1 && split !== 'shard' && split !== 'queue') continue; // one job: the split does not matter
-          out.push({ runner: r.label, jobs: n, workers, split });
+          if (split === 'queue') for (const report of reports) out.push({ runner: r.label, jobs: n, split, report });
+          else out.push({ runner: r.label, jobs: n, workers, split });
         }
   return out;
 }

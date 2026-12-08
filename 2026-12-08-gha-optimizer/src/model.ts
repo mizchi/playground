@@ -28,9 +28,17 @@ export interface JobSpec {
 /** vitest's default worker count for `vitest run` (getDefaultMaxWorkers) */
 export const defaultWorkers = (cores: number) => Math.max(cores - 1, 1);
 
+/**
+ * How a queue plan reports its result: when every job has ended (the workflow run, the default),
+ * as a commit status from the lane that finishes the last file (`status`), or that and then
+ * cancelling the run's remaining jobs (`cancel`).
+ */
+export type Report = 'run' | 'status' | 'cancel';
+
 export interface Plan {
   name: string;
   jobs: JobSpec[];
+  report?: Report;
 }
 
 /** median * exp(sigma * N(0, 1)), in ms */
@@ -52,6 +60,8 @@ export interface CloudModel {
    * everyone when the runners are busy. 0 = each job waits independently.
    */
   queueCorr: number;
+  /** from a request to cancel the workflow run to its jobs having stopped (and queued ones dropped) */
+  cancelMs: number;
 }
 
 /** One job's draw of the cloud's waits. */
@@ -93,4 +103,5 @@ export const defaultCloud = (): CloudModel => ({
   },
   concurrency: 20,
   queueCorr: 0,
+  cancelMs: 5000,
 });

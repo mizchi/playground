@@ -6,14 +6,18 @@
 //   POST .../left?job=t1   -> files not yet handed out (a job asks before its setup)
 //   POST .../ready {job, lane}
 //   POST .../claim {job, lane}   -> {file} or {file: null} when the queue is empty
-//   POST .../done {job, lane, file, ms, laneMs, ok}
+//   POST .../done {job, lane, file, ms, laneMs, ok}   -> {last: true, total, failed} once every file has a result
+//
+// The coordinator holds no GitHub credentials: the lane that gets `last` posts the suite's result
+// as a commit status with the workflow's own token (runner/queue-run.mjs), so the result does not
+// wait for jobs that the cloud picks up late.
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export interface QueueEvent {
   /** ms from the run's start */
   t: number;
-  kind: 'left' | 'ready' | 'claim' | 'done';
+  kind: 'left' | 'ready' | 'claim' | 'done' | 'last';
   job: string;
   lane?: number;
   file?: string | null;
@@ -34,6 +38,7 @@ export interface Coordinator {
 export async function startCoordinator(order: string[], latencyMs = 0): Promise<Coordinator> {
   const files = [...order];
   const events: QueueEvent[] = [];
+  const done = new Map<string, boolean>();
   let t0 = performance.now();
   const server = createServer((req, res) => {
     let body = '';
@@ -54,6 +59,13 @@ export async function startCoordinator(order: string[], latencyMs = 0): Promise<
         events.push({ t, kind: 'claim', job: b.job, lane: b.lane, file });
       } else if (u.pathname.endsWith('/done')) {
         events.push({ t, kind: 'done', job: b.job, lane: b.lane, file: b.file, ms: b.ms, laneMs: b.laneMs, ok: b.ok });
+        const first = !done.has(b.file);
+        if (first) done.set(b.file, !!b.ok);
+        if (first && done.size === order.length) {
+          const failed = [...done.values()].filter((ok) => !ok).length;
+          out = { last: true, total: order.length, failed };
+          events.push({ t, kind: 'last', job: b.job, lane: b.lane, ok: failed === 0 });
+        }
       } else {
         res.statusCode = 404;
       }

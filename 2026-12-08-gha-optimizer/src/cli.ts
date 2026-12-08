@@ -9,10 +9,13 @@
 // node src/cli.ts race-report [cloud flags]
 //                                        each race: measured vs predicted makespan (history from
 //                                        the other runs and races), and the plans side by side
-// Plans are named split-runner-xN[-wK]: split = shard (vitest --shard), name (equal count in name
-// order), lpt (history, longest first) or queue (files from a coordinator, longest first);
-// runner = linux-1c|linux-2c|linux-4c; N jobs; K workers (queue: lanes).
-// Cloud flags: --queue-s 8 --queue-sigma 1 --queue-corr 0 --setup-s 20 --setup-sigma 0.3 --concurrency 20
+// Plans are named split-runner-xN[-wK][-status|-cancel]: split = shard (vitest --shard), name
+// (equal count in name order), lpt (history, longest first) or queue (files from a coordinator,
+// longest first); runner = linux-1c|linux-2c|linux-4c; N jobs; K workers (queue: lanes).
+// Queue plans may report the result as a commit status when the last file is done (-status), and
+// then cancel the run's other jobs (-cancel); plan --report run,status,cancel compares them.
+// Cloud flags: --queue-s 8 --queue-sigma 1 --queue-corr 0 --setup-s 20 --setup-sigma 0.3
+//              --concurrency 20 --cancel-s 5 (status to cancelled jobs)
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -21,7 +24,7 @@ import { simulateQueue } from './dynamic.ts';
 import { emulate, race } from './emulator.ts';
 import type { EmulatedRun, RaceRun } from './emulator.ts';
 import { defaultCloud, runnerOf } from './model.ts';
-import type { CloudModel } from './model.ts';
+import type { CloudModel, Report } from './model.ts';
 import { candidates, evaluate, pareto, parseShape, buildPlan } from './planner.ts';
 import { History, loadFixture, queueOrder } from './predict.ts';
 import { rng } from './random.ts';
@@ -44,6 +47,8 @@ const { values, positionals } = parseArgs({
     draws: { type: 'string', default: '2000' },
     top: { type: 'string', default: '12' },
     seed: { type: 'string', default: '1' },
+    'cancel-s': { type: 'string', default: '5' },
+    report: { type: 'string', default: 'run' },
   },
 });
 const [cmd, ...args] = positionals;
@@ -56,6 +61,7 @@ function cloudFromFlags(): CloudModel {
   }
   c.concurrency = Number(values.concurrency);
   c.queueCorr = Number(values['queue-corr']);
+  c.cancelMs = Number(values['cancel-s']) * 1000;
   return c;
 }
 
@@ -91,7 +97,8 @@ if (cmd === 'emulate') {
 } else if (cmd === 'plan') {
   const cloud = cloudFromFlags();
   const { h, fx } = historyOf(everything());
-  const all = candidates(cloud, Number(values['max-jobs'])).map((shape) => evaluate(shape, cloud, fx, h, Number(values.draws)));
+  const reports = values.report!.split(',') as Report[];
+  const all = candidates(cloud, Number(values['max-jobs']), undefined, reports).map((shape) => evaluate(shape, cloud, fx, h, Number(values.draws)));
   const row = (e: (typeof all)[number]) => `| ${e.plan.name} | ${s(e.longestJobMs)} | ${s(e.cloud.p50Ms)} | ${s(e.cloud.p90Ms)} | ${e.cloud.billedMin.toFixed(1)} | ${e.cloud.cost.toFixed(1)} |`;
   const head = '| plan | longest job | p50 | p90 | billed min | cost |\n|---|---:|---:|---:|---:|---:|';
   console.log(`cloud: queue ${values['queue-s']}s x exp(${values['queue-sigma']} N, ${values['queue-corr']} of it shared by the run), setup ${values['setup-s']}s x exp(${values['setup-sigma']} N), ${cloud.concurrency} at once; history from ${loadRuns().length} runs and ${loadRaces().length} races\n`);
@@ -133,39 +140,47 @@ if (cmd === 'emulate') {
       const ran = run.jobs.flatMap((j) => j.units.map((u) => u.path));
       const bad = run.jobs.filter((j) => !j.ok).map((j) => j.id);
       const missing = ran.length !== fx.files.length || new Set(ran).size !== fx.files.length;
-      const jobs = run.jobs.map((j) => `${j.id} q ${s(j.delay.queueMs)} setup ${s(j.delay.setupMs)} end ${s(j.endMs)} ${j.skipped ? 'skipped' : `${j.units.length} files`}`).join(', ');
-      console.log(`d${d} ${name}: ${s(run.makespanMs)}; ${jobs}${bad.length ? `; FAILED ${bad.join(' ')}` : ''}${missing ? `; RAN ${ran.length} files (${new Set(ran).size} distinct) of ${fx.files.length}` : ''}`);
+      const what = (j: RaceRun['jobs'][number]) => (j.cancelled ? `cancelled (${j.cancelled}, ${j.units.length} files)` : j.skipped ? 'skipped' : `${j.units.length} files`);
+      const jobs = run.jobs.map((j) => `${j.id} q ${s(j.delay.queueMs)} setup ${s(j.delay.setupMs)} end ${s(j.endMs)} ${what(j)}`).join(', ');
+      const status = run.statusMs === undefined ? '' : ` (status ${s(run.statusMs)} ${run.api!.find((e) => e.kind === 'status')!.state})`;
+      console.log(`d${d} ${name}: ${s(run.makespanMs)}${status}; ${jobs}${bad.length ? `; FAILED ${bad.join(' ')}` : ''}${missing ? `; RAN ${ran.length} files (${new Set(ran).size} distinct) of ${fx.files.length}` : ''}`);
     }
   }
 } else if (cmd === 'race-report') {
   const cloud = cloudFromFlags();
   const races = loadRaces();
   const runs = loadRuns();
-  const rows: { scenario: string; draw: string; plan: string; measured: number; predicted: number; cost: number; predictedCost: number }[] = [];
+  // measured / predicted = what the result waits for: the run's end, or the commit status
+  const rows: { scenario: string; draw: string; plan: string; measured: number; predicted: number; runEnd: number; predictedRunEnd: number; cost: number; predictedCost: number }[] = [];
   for (const run of races) {
     const { h, fx } = historyOf([...runs, ...races.filter((r) => r.file !== run.file)]);
-    const start = (j: RaceRun['jobs'][number]) => j.spawnMs;
+    // a job the cancellation dropped from the queue was never spawned: its drawn wait stands in
+    const start = (j: RaceRun['jobs'][number]) => j.spawnMs ?? j.delay.queueMs;
     const billed = (ms: number, runner: string) => Math.ceil(ms / 60000) * runnerOf(cloud, runner).rate;
     let predicted: number;
+    let predictedRunEnd: number;
     let predictedCost: number;
     if (run.plan.jobs.some((j) => j.queue)) {
-      const sim = simulateQueue(run.plan, cloud, run.jobs.map((j) => ({ queueMs: start(j), setupMs: j.delay.setupMs })), run.order!, (f) => h.unitMs(f), h.queueParams('emulation'));
-      predicted = sim.makespanMs;
+      const c = { ...cloud, cancelMs: run.cancelMs ?? cloud.cancelMs };
+      const sim = simulateQueue(run.plan, c, run.jobs.map((j) => ({ queueMs: start(j), setupMs: j.delay.setupMs })), run.order!, (f) => h.unitMs(f), h.queueParams('emulation'));
+      predicted = sim.resultMs;
+      predictedRunEnd = sim.makespanMs;
       predictedCost = sim.cost;
     } else {
       const ends = run.plan.jobs.map((pj, i) => {
         const j = run.jobs[i];
         return { end: start(j) + h.actrunMs() + j.delay.setupMs + h.jobMs(pj, cloud, fx), j };
       });
-      predicted = Math.max(...ends.map((e) => e.end));
+      predicted = predictedRunEnd = Math.max(...ends.map((e) => e.end));
       predictedCost = ends.reduce((a, e) => a + billed(e.end - start(e.j), e.j.runner), 0);
     }
-    const cost = run.jobs.reduce((a, j) => a + billed(j.endMs - j.spawnMs, j.runner), 0);
-    rows.push({ scenario: `queue ${run.draw.queue}, setup ${run.draw.setup}, seed ${run.draw.seed}`, draw: `d${run.draw.index}`, plan: run.plan.name, measured: run.makespanMs, predicted, cost, predictedCost });
+    // a job dropped from the queue is not billed
+    const cost = run.jobs.reduce((a, j) => a + (j.spawnMs === null ? 0 : billed(j.endMs - j.spawnMs, j.runner)), 0);
+    rows.push({ scenario: `queue ${run.draw.queue}, setup ${run.draw.setup}, seed ${run.draw.seed}`, draw: `d${run.draw.index}`, plan: run.plan.name, measured: run.statusMs ?? run.makespanMs, predicted, runEnd: run.makespanMs, predictedRunEnd, cost, predictedCost });
   }
   const err = (a: number, b: number) => `${a >= b ? '+' : ''}${(((a - b) / b) * 100).toFixed(1)}%`;
-  console.log('| queue wait | draw | plan | makespan: measured | predicted | error | cost: measured | predicted |\n|---|---|---|---:|---:|---:|---:|---:|');
-  for (const r of rows) console.log(`| ${r.scenario.split(',')[0].replace('queue ', '')} | ${r.draw} | ${r.plan} | ${s(r.measured)} | ${s(r.predicted)} | ${err(r.predicted, r.measured)} | ${r.cost} | ${r.predictedCost} |`);
+  console.log('| queue wait | draw | plan | result: measured | predicted | error | run end: measured | predicted | cost: measured | predicted |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|');
+  for (const r of rows) console.log(`| ${r.scenario.split(',')[0].replace('queue ', '')} | ${r.draw} | ${r.plan} | ${s(r.measured)} | ${s(r.predicted)} | ${err(r.predicted, r.measured)} | ${s(r.runEnd)} | ${s(r.predictedRunEnd)} | ${r.cost} | ${r.predictedCost} |`);
   const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
   // the plans side by side, per scenario (the same draws for every plan)
   for (const sc of [...new Set(rows.map((r) => r.scenario))]) {
@@ -174,10 +189,11 @@ if (cmd === 'emulate') {
     console.log(`\n${sc}\n\n| draw | ${plans.join(' | ')} |\n|---|${plans.map(() => '---:').join('|')}|`);
     for (const d of [...new Set(mine.map((r) => r.draw))].sort()) console.log(`| ${d} | ${plans.map((p) => { const r = mine.find((x) => x.draw === d && x.plan === p); return r ? s(r.measured) : '-'; }).join(' | ')} |`);
     console.log(`| mean | ${plans.map((p) => s(mean(mine.filter((r) => r.plan === p).map((r) => r.measured)))).join(' | ')} |`);
+    console.log(`| mean run end | ${plans.map((p) => s(mean(mine.filter((r) => r.plan === p).map((r) => r.runEnd)))).join(' | ')} |`);
     console.log(`| mean cost | ${plans.map((p) => mean(mine.filter((r) => r.plan === p).map((r) => r.cost)).toFixed(1)).join(' | ')} |`);
   }
-  const abs = rows.map((r) => Math.abs(r.predicted - r.measured) / r.measured);
-  console.log(`\nprediction error: mean ${(mean(abs) * 100).toFixed(1)}%, max ${(Math.max(...abs) * 100).toFixed(1)}% over ${rows.length} races`);
+  const abs = rows.flatMap((r) => [Math.abs(r.predicted - r.measured) / r.measured, ...(r.runEnd !== r.measured ? [Math.abs(r.predictedRunEnd - r.runEnd) / r.runEnd] : [])]);
+  console.log(`\nprediction error (results, and run ends where they differ): mean ${(mean(abs) * 100).toFixed(1)}%, max ${(Math.max(...abs) * 100).toFixed(1)}% over ${rows.length} races`);
 } else {
   console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).join('\n'));
 }

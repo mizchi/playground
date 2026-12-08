@@ -7,13 +7,19 @@
 // share cores.
 // race(): all jobs of the plan run at once, each started after its own queue wait and with its
 // own setup (a sleep), as drawn from the cloud model. Needed for queue plans, whose jobs share
-// the work through the coordinator, so their times depend on when each one starts.
+// the work through the coordinator, so their times depend on when each one starts. A queue plan
+// that reports its result as a commit status talks to a stand-in GitHub API (fakegithub.ts); when
+// it asks to cancel the run, the jobs still queued are dropped and the running ones stopped after
+// cloud.cancelMs, as GitHub would.
 import { execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import type { CloudModel, Delay, JobSpec, Plan } from './model.ts';
 import { runnerOf } from './model.ts';
+import { startFakeGitHub } from './fakegithub.ts';
+import type { ApiEvent } from './fakegithub.ts';
 import { startCoordinator } from './queue.ts';
 import type { QueueEvent } from './queue.ts';
 import { STEP, workflowYaml } from './workflow.ts';
@@ -51,11 +57,13 @@ export interface EmulatedRun {
 
 export interface RaceJob extends JobResult {
   delay: Delay;
-  /** when the actrun process started and ended, from the run's start */
-  spawnMs: number;
+  /** when the actrun process started (null: cancelled while queued) and ended, from the run's start */
+  spawnMs: number | null;
   endMs: number;
   /** a queue job that found the queue empty and skipped its setup and tests */
   skipped: boolean;
+  /** stopped by the run's cancellation: before a runner picked it up, or while it ran */
+  cancelled?: 'queued' | 'running';
 }
 
 export interface RaceRun {
@@ -67,7 +75,14 @@ export interface RaceRun {
   /** queue plans: the order the coordinator handed out files in, and its log */
   order?: string[];
   events?: QueueEvent[];
+  /** the stand-in GitHub API's log: the commit status and the cancel request */
+  api?: ApiEvent[];
+  /** every job has ended (or been dropped) */
   makespanMs: number;
+  /** when the commit status came (report = status or cancel) */
+  statusMs?: number;
+  /** report = cancel: the assumed time from the cancel request to the jobs being stopped */
+  cancelMs?: number;
 }
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -87,7 +102,7 @@ function commitWorkflow(repo: string, yaml: string) {
   }
 }
 
-function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheRoot: string): Promise<JobResult & { cpus: number[] }> {
+function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheRoot: string, onSpawn?: (p: ChildProcess) => void): Promise<JobResult & { cpus: number[] }> {
   const dir = join(out, job.id);
   mkdirSync(dir, { recursive: true });
   const args = ['-c', cores.join(','), actrun, 'workflow', 'run', '.github/workflows/plan.yml', '--job', job.id,
@@ -95,7 +110,9 @@ function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheR
   const t0 = performance.now();
   return new Promise((resolve) => {
     // actrun's setup-node shim runs `node` by name, which finds the shim itself and loops: give it the real one
-    const p = spawn('taskset', args, { cwd: repo, env: { ...process.env, ACTRUN_NODE_BIN: process.execPath }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // its own process group, so that a cancellation can stop actrun and everything it started
+    const p = spawn('taskset', args, { cwd: repo, env: { ...process.env, ACTRUN_NODE_BIN: process.execPath }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    onSpawn?.(p);
     const log: Buffer[] = [];
     p.stdout.on('data', (b) => log.push(b));
     p.stderr.on('data', (b) => log.push(b));
@@ -103,7 +120,12 @@ function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheR
       const wallMs = performance.now() - t0;
       writeFileSync(join(dir, 'actrun.log'), Buffer.concat(log));
       const runs = existsSync(join(dir, 'runs')) ? readdirSync(join(dir, 'runs')) : [];
-      const run = runs.length ? JSON.parse(readFileSync(join(dir, 'runs', runs[0], 'run.json'), 'utf8')) : { steps: [] };
+      let run = { steps: [] as { id: string; status: string; duration_ms: number }[] };
+      try {
+        run = JSON.parse(readFileSync(join(dir, 'runs', runs[0], 'run.json'), 'utf8'));
+      } catch {
+        // stopped before actrun wrote its record
+      }
       const steps = (run.steps as { id: string; status: string; duration_ms: number }[]).map((s) => ({ id: s.id, status: s.status, ms: s.duration_ms }));
       const tasks = join(dir, 'runs', runs[0] ?? '', 'tasks');
       const logs = existsSync(tasks) ? readdirSync(tasks).filter((f) => f.endsWith('.stdout.log')).map((f) => readFileSync(join(tasks, f), 'utf8')) : [];
@@ -170,30 +192,66 @@ export async function race(plan: Plan, cloud: CloudModel, repo: string, out: str
   if (need > machine) throw new Error(`${plan.name} needs ${need} cores at once, this machine has ${machine}`);
   const hasQueue = plan.jobs.some((j) => j.queue);
   const coord = hasQueue ? await startCoordinator(order) : undefined;
-  const emu: EmulationOptions = { queueUrl: coord?.url, setupMs: Object.fromEntries(plan.jobs.map((j, i) => [j.id, delays[i].setupMs])) };
+  // a cancel request: after cloud.cancelMs, drop the queued jobs and stop the running ones
+  const pending = new Map<number, () => void>();
+  const running = new Map<number, ChildProcess>();
+  const stopped = new Set<number>();
+  let t0 = performance.now();
+  let cancelledAt: number | undefined;
+  const cancel = () =>
+    setTimeout(() => {
+      cancelledAt = performance.now() - t0;
+      for (const drop of [...pending.values()]) drop();
+      for (const [i, p] of running) {
+        stopped.add(i);
+        try {
+          process.kill(-p.pid!, 'SIGTERM');
+        } catch {
+          // already gone
+        }
+      }
+    }, cloud.cancelMs);
+  const api = hasQueue && plan.report && plan.report !== 'run' ? await startFakeGitHub(cancel) : undefined;
+  const emu: EmulationOptions = { queueUrl: coord?.url, githubApi: api?.url, setupMs: Object.fromEntries(plan.jobs.map((j, i) => [j.id, delays[i].setupMs])) };
   commitWorkflow(repo, workflowYaml(plan, cloud, emu));
   mkdirSync(out, { recursive: true });
   const startedAt = new Date().toISOString();
-  const t0 = performance.now();
+  t0 = performance.now();
   coord?.start(t0);
+  api?.start(t0);
   let next = 0;
   const jobs = await Promise.all(
     plan.jobs.map((j, i) => {
       const cpus = Array.from({ length: runnerOf(cloud, j.runner).cores }, () => next++);
-      return new Promise<RaceJob>((resolve) =>
-        setTimeout(() => {
+      return new Promise<RaceJob>((resolve) => {
+        const timer = setTimeout(() => {
+          pending.delete(i);
           const spawnMs = performance.now() - t0;
-          runJob(repo, out, j, cpus, cacheRoot).then(({ cpus: _, ...r }) => {
+          runJob(repo, out, j, cpus, cacheRoot, (p) => running.set(i, p)).then(({ cpus: _, ...r }) => {
+            running.delete(i);
             const test = r.steps.find((s) => s.id === `${j.id}/${STEP.test}`);
-            resolve({ ...r, delay: delays[i], spawnMs, endMs: spawnMs + r.wallMs, skipped: !!j.queue && test?.status === 'skipped' });
+            const job: RaceJob = { ...r, delay: delays[i], spawnMs, endMs: spawnMs + r.wallMs, skipped: !!j.queue && test?.status === 'skipped' };
+            if (stopped.has(i)) Object.assign(job, { cancelled: 'running', ok: r.units.every((u) => u.status === 'passed') });
+            resolve(job);
           });
-        }, delays[i].queueMs),
-      );
+        }, delays[i].queueMs);
+        pending.set(i, () => {
+          clearTimeout(timer);
+          pending.delete(i);
+          resolve({ id: j.id, runner: j.runner, cores: cpus.length, files: j.files, shard: j.shard, queue: j.queue, wallMs: 0, steps: [], units: [], ok: true, delay: delays[i], spawnMs: null, endMs: cancelledAt!, skipped: false, cancelled: 'queued' });
+        });
+      });
     }),
   );
   await coord?.close();
+  await api?.close();
   const run: RaceRun = { plan, startedAt, draw, jobs, makespanMs: Math.max(...jobs.map((j) => j.endMs)) };
   if (coord) Object.assign(run, { order, events: coord.events });
+  if (api) {
+    const status = api.events.find((e) => e.kind === 'status');
+    Object.assign(run, { api: api.events, statusMs: status?.t });
+    if (plan.report === 'cancel') run.cancelMs = cloud.cancelMs;
+  }
   writeFileSync(join(out, 'result.json'), JSON.stringify(run, null, 2) + '\n');
   return run;
 }

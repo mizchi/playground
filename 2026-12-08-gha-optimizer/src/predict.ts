@@ -65,6 +65,8 @@ interface QueueObs {
   file: { path: string; ms: number }[];
   skip: number[];
   tail: number[];
+  /** the last result to the commit status */
+  status: number[];
 }
 
 /** the test step of a job (named in newer runs, the 5th in the first ones) */
@@ -79,10 +81,10 @@ export class History {
   fits = new Map<string, Fit>();
   /** actrun's own time per job (process wall minus its steps) */
   actrun: number[] = [];
-  queue: QueueObs = { check: [], pre: new Map(), file: [], skip: [], tail: [] };
+  queue: QueueObs = { check: [], pre: new Map(), file: [], skip: [], tail: [], status: [] };
 
   observe(run: EmulatedRun | RaceRun, fx: Fixture) {
-    for (const j of run.jobs) if (j.ok) this.actrun.push(j.wallMs - j.steps.reduce((a, s) => a + s.ms, 0));
+    for (const j of run.jobs) if (j.ok && !('cancelled' in j && j.cancelled)) this.actrun.push(j.wallMs - j.steps.reduce((a, s) => a + s.ms, 0));
     if ('events' in run && run.events) this.observeQueue(run);
     for (const j of run.jobs) {
       if (!j.ok || j.queue) continue;
@@ -109,13 +111,17 @@ export class History {
 
   private observeQueue(run: RaceRun) {
     const ev = run.events!;
+    const last = ev.find((e) => e.kind === 'last');
+    if (last && run.statusMs !== undefined) this.queue.status.push(run.statusMs - last.t);
     for (const j of run.jobs) {
-      if (!j.queue || !j.ok) continue;
+      // a job the cancellation stopped did not end on its own
+      if (!j.queue || !j.ok || j.cancelled || j.spawnMs === null) continue;
+      const spawnMs = j.spawnMs;
       const mine = ev.filter((e) => e.job === j.id);
       const check = mine.find((e) => e.kind === 'left');
-      if (check) this.queue.check.push(check.t - j.spawnMs);
+      if (check) this.queue.check.push(check.t - spawnMs);
       if (j.skipped) {
-        this.queue.skip.push(j.endMs - j.spawnMs);
+        this.queue.skip.push(j.endMs - spawnMs);
         continue;
       }
       const claims = mine.filter((e) => e.kind === 'claim');
@@ -124,7 +130,7 @@ export class History {
       let last = 0;
       for (const l of lanes) {
         const cs = claims.filter((c) => c.lane === l).sort((a, b) => a.t - b.t);
-        pre.push(cs[0].t - j.spawnMs - j.delay.setupMs);
+        pre.push(cs[0].t - spawnMs - j.delay.setupMs);
         for (let k = 0; k + 1 < cs.length; k++) if (cs[k].file) this.queue.file.push({ path: cs[k].file!, ms: cs[k + 1].t - cs[k].t });
         last = Math.max(last, cs[cs.length - 1].t);
       }
@@ -147,6 +153,7 @@ export class History {
       fileMs: mean(q.file.map((f) => f.ms - this.unitMs(f.path)), 100),
       skipMs: mean(q.skip, 600),
       tailMs: mean(q.tail, 500),
+      statusMs: mean(q.status, 100),
       offsetMs: offset === 'cloud' ? this.actrunMs() : 0,
     };
   }
