@@ -32,6 +32,7 @@ import type { Batch, Config, Estimates, LowerBound, Plan, ScheduledBatch, SuiteS
 import { coresOf } from './model.ts';
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const range = (lo: number, hi: number) => Array.from({ length: Math.max(0, hi - lo + 1) }, (_, i) => lo + i);
 
 /** LPT: sort jobs longest first, give each to the least loaded machine. Returns the makespan. */
 export function lptMakespan(durations: number[], k: number): number {
@@ -104,12 +105,12 @@ export function shapesFor(ctx: PlanContext, suite: SuiteSpec): Shape[] {
 
 export function makeBatches(ctx: PlanContext, suite: SuiteSpec, shape: Shape): Batch[] {
   const units = ctx.units.get(suite.name) ?? [];
-  const groups = lptPartition(units, (u) => ctx.est.unitMs(u), shape.m);
+  const groups = lptPartition(units, (u) => ctx.est.unitMs(u, shape.k), shape.m);
   const overhead = ctx.est.overheadMs(suite.name);
   const weight = weightOf(ctx, suite);
   return groups.map((g, i) => {
     const k = Math.min(shape.k, Math.max(1, g.length));
-    const ds = g.map((u) => ctx.est.unitMs(u));
+    const ds = g.map((u) => ctx.est.unitMs(u, k));
     const estMs = overhead + lptMakespan(ds, k);
     return {
       id: groups.length === 1 ? suite.name : `${suite.name}#${i + 1}`,
@@ -208,7 +209,8 @@ export const makespan = (s: ScheduledBatch[]) => Math.max(0, ...s.map((x) => x.e
 const area = (s: ScheduledBatch[]) => sum(s.map((x) => (x.endMs - x.startMs) * coresOf(x.batch)));
 
 /**
- * Lower bound on any schedule within the model:
+ * Lower bound on any schedule within the model, with every unit duration d
+ * taken at the k where the suite's units are shortest (they depend on k):
  *  - area: every suite needs at least w * (O + sum(d)) core-ms (one batch, one
  *    worker is the cheapest shape), and there are C cores;
  *  - longest suite: a suite cannot finish before its services are up, plus O,
@@ -229,10 +231,13 @@ export function lowerBound(ctx: PlanContext): LowerBound {
   let longestSuiteMs = 0;
   let longestSuite = '';
   for (const s of ctx.config.suites) {
-    const ds = (ctx.units.get(s.name) ?? []).map((u) => ctx.est.unitMs(u));
+    const kMax = maxWorkers(ctx, s);
+    // the k at which the units are shortest: f(k) scales them all alike
+    const ds = range(1, kMax)
+      .map((k) => (ctx.units.get(s.name) ?? []).map((u) => ctx.est.unitMs(u, k)))
+      .reduce((a, b) => (sum(b) < sum(a) ? b : a));
     if (ds.length === 0) continue;
     const o = ctx.est.overheadMs(s.name);
-    const kMax = maxWorkers(ctx, s);
     const w = weightOf(ctx, s);
     areaWork += w * (o + sum(ds));
     let slots = s.splittable === false ? Math.min(kMax, ctx.config.cores / w) : ctx.config.cores / w;

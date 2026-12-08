@@ -57,3 +57,36 @@ test('a share alone learned from a batch that ran alone outranks one from a crow
   h.observeAloneShare('vitest', 0.94, true); // solo ones average
   assert.ok(Math.abs(h.aloneShare('vitest')! - 0.95) < 1e-9);
 });
+
+test('units are stored at the anchor k; a run at another k teaches the stretch f(k) from known units', () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  const at = (ms: number[]) => ms.map((ms, i) => ({ path: `u${i}`, ms, failed: false }));
+  h.observeUnits('e2e', 2, at([1000, 2000, 3000])); // first k seen: the anchor
+  assert.equal(h.data.stretch!.e2e.anchor, 2);
+  assert.equal(h.stretchAt('e2e', 4), 1); // nothing else seen: flat
+  h.observeUnits('e2e', 4, [...at([1500, 3000, 4800]), { path: 'u3', ms: 9000, failed: false }]); // u3 is new: not in the ratio
+  assert.equal(h.stretchAt('e2e', 4), 1.5); // median of 1.5, 1.5, 1.6
+  assert.equal(h.data.units['e2e:u0'].ms, 1000); // 1500 / 1.5, EWMA with 1000
+  assert.equal(h.data.units['e2e:u3'].ms, 6000); // stored at the anchor
+  assert.equal(h.stretchAt('e2e', 3), 1.25); // linear between 2 and 4
+  assert.equal(h.stretchAt('e2e', 1), 1); // flat below the k seen
+  assert.equal(h.stretchAt('e2e', 8), 1.5); // and above
+  const est = h.estimates({ cores: 4, suites: [{ name: 'e2e', adapter: 'e2e', cwd: '.' }], services: [] }, (s) => s, () => 0);
+  assert.equal(est.unitMs({ suite: 'e2e', path: 'u1' }, 4) - est.unitMs({ suite: 'e2e', path: 'u1' }, 2), 1000); // 2000 at the anchor, 3000 at k=4
+  assert.equal(h.stretchAt('vitest', 4), 1); // a suite never seen
+});
+
+test('a cold run teaches a stretch only where no warm one is known, and its units only fill gaps', () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  const at = (ms: number[]) => ms.map((ms, i) => ({ path: `u${i}`, ms, failed: false }));
+  h.observeUnits('s', 1, at([1000, 1000, 1000]));
+  h.observeUnits('s', 3, at([1200, 1200, 1200]));
+  assert.equal(h.stretchAt('s', 3), 1.2);
+  h.observeUnits('s', 3, at([3000, 3000, 3000]), true); // cold: does not overwrite
+  assert.equal(h.stretchAt('s', 3), 1.2);
+  assert.equal(h.data.units['s:u0'].ms, 1000);
+  h.observeUnits('s', 2, at([3000, 3000, 3000]), true); // cold, k=2 unknown: fills it
+  assert.equal(h.stretchAt('s', 2), 3);
+  h.observeUnits('s', 2, at([1100, 1100, 1100])); // the first warm one replaces it
+  assert.equal(h.stretchAt('s', 2), 1.1);
+});

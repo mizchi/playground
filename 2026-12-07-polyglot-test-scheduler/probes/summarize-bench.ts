@@ -42,6 +42,16 @@ for (const [label, rs] of group(strat, (r) => r.label)) {
   console.log(`| ${label} | **${s(m)}s** (×${(base / m).toFixed(2)}) | ${rs.map((r) => s(r.wallMs)).join(' / ')} | ${s(e)}s | ${err(e, m)} | ${s(rs[0].lbMs)}s | ${sh} |`);
 }
 
+if (strat.some((r) => r.est_flat !== undefined)) {
+  console.log('\n### the same plans estimated with unit durations that do not depend on k (the stretch f(k) ignored)\n\n| strategy | actual (median) | estimated | error | flat | error |\n|---|---:|---:|---:|---:|---:|');
+  for (const [label, rs] of group(strat, (r) => r.label)) {
+    const m = median(rs.map((r) => r.wallMs));
+    const e = median(rs.map((r) => r.estMs));
+    const f = median(rs.map((r) => r.est_flat));
+    console.log(`| ${label} | ${s(m)}s | ${s(e)}s | ${err(e, m)} | ${s(f)}s | ${err(f, m)} |`);
+  }
+}
+
 console.log('\n### the same runs, estimated under each CPU model (sequential and parallel do not depend on the model)\n');
 console.log('| strategy | actual (median) | workers (k cores) | util (busy workers) | learned (busy workers x w) |\n|---|---:|---:|---:|---:|');
 for (const [label, rs] of group(strat.filter((r) => r.est_workers !== undefined), (r) => r.label)) {

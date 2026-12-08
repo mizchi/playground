@@ -316,12 +316,20 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     for (const [v, share] of runAlone) if (!runSolo.has(v)) o.history.observeAloneShare(v, share);
   }
   if (o.learn) {
+    // Units by suite and k, pooled over the run's batches: the stretch f(k) is learned per run (src/history.ts).
+    // A cold batch (stalled on the disk) fills gaps in the history but does not overwrite warm values.
+    const byK = new Map<string, { suite: string; k: number; cold: boolean; units: { path: string; ms: number; failed: boolean }[] }>();
+    for (const r of results) {
+      const key = `${r.batch.suite}\0${r.batch.workers}\0${!!r.cold}`;
+      const g = byK.get(key) ?? { suite: r.batch.suite, k: r.batch.workers, cold: !!r.cold, units: [] };
+      byK.set(key, g);
+      r.units.forEach((u, i) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![i], failed: !u.ok }));
+    }
+    for (const g of byK.values()) if (g.units.length) o.history.observeUnits(g.suite, g.k, g.units, g.cold);
     for (const r of results) {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);
       const rate = r.rate!;
-      // A cold batch (stalled on the disk) fills gaps in the history but does not overwrite warm values (src/history.ts).
-      r.units.forEach((u, i) => o.history.observeUnit({ suite: s.name, path: u.path }, u.ms * r.unitRates![i], !u.ok, r.cold));
       o.history.observeOverhead(o.variant(s.name), r.residualMs * rate, r.batch.units.length, r.batch.workers, o.adapters.get(s.name)!.perUnitOverheadPriorMs, r.cold);
       // A batch of under a second is mostly start-up; its weight says little about the suite.
       // A cold batch waited for the disk, which looks like a worker that waits (w < 1): after a
