@@ -293,6 +293,8 @@ def ingest(log=print, reprocess: bool = False) -> Result:
             }
             if t is None:
                 t = cat.create_table(p.table, schema=data.schema)
+                if b.on_create_table:
+                    b.on_create_table(p.table)
             if st:
                 props["pdp.reason"] = "reprocess" if st["sha"] == sha else "replace"
                 t.overwrite(data, overwrite_filter=EqualTo("_source_file", fname), snapshot_properties=props)

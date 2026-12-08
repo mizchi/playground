@@ -4,6 +4,7 @@ inbox
 warehouse
 examples
 cloudflare
+templates
 scripts
 **/__pycache__
 profiles/*.env

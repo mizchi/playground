@@ -135,11 +135,11 @@ Iceberg にするのは、性能のためではなく、スナップショット
 
 ### カタログ
 
-- **Amazon S3 Tables**: マネージドな Iceberg と REST カタログ。compaction も任せられる。手元の DuckDB からは REST カタログで、Athena からは Glue Data Catalog と統合して読む
-- **Cloudflare Basin Catalog** (2026-10 に R2 Data Catalog から改名): データは R2 に置く。R2 は転送料がかからず、Worker と Containers で入口まで Cloudflare の中に作れる ([CLOUDFLARE.md](CLOUDFLARE.md))。ただ、個人の規模なら S3 も無料枠 (月 100 GB の転送) に収まることが多いので、転送料は決め手にはなりにくい
+- **Amazon S3 Tables**: マネージドな Iceberg と REST カタログ。compaction などの手入れは既定でオン (スナップショットは既定で 5 日しか残らないので、pdp が延ばす)。手元の DuckDB からは REST カタログで、Athena からは Glue Data Catalog と統合して読む
+- **Cloudflare Basin Catalog** (2026-10 に R2 Data Catalog から改名): データは R2 に置く。R2 は転送料がかからず、Worker と Containers で入口まで Cloudflare の中に作れる ([CLOUDFLARE.md](CLOUDFLARE.md))。手入れ (compaction、スナップショットの削除) は自分でオンにする。個人の規模なら転送量が小さいので、転送料そのものは決め手になりにくい
 - **自前の REST カタログ** (Lakekeeper、Apache Polaris): 自由度は高いが運用がいる。手元で試すだけなら、Iceberg の REST カタログのテスト用サーバと RustFS で足りた ([MIGRATION.md](MIGRATION.md))
 
-どれも Iceberg の REST カタログなので、`pdp` から見た差は認証 (SigV4 かトークンか) と、元ファイルを置く場所だけ。迷ったら S3 Tables にする。Athena (DuckDB) を使う道が一番素直で、運用するものがない。入口 (MCP) まで含めてサーバを持たずに済ませたいなら Cloudflare にする。
+どれも Iceberg の REST カタログなので、`pdp` から見た差は認証 (SigV4 かトークンか) と、元ファイルを置く場所だけ。自分用なら Cloudflare (R2 + Basin Catalog) がいちばん楽で、手元の DuckDB から使うだけなら、持つのはバケットとトークンだけになる。もう AWS にいるとき、IAM や Lake Formation で細かく権限を分けたいとき、Athena で書き込みまでしたいときは S3 Tables にする。比べた表と費用の目安は [MIGRATION.md](MIGRATION.md) の「どこに置くか」、立てるテンプレートは [templates/](templates/) (Cloudflare は `cf`、AWS は Terraform)。
 
 ### エンジン
 

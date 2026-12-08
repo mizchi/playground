@@ -2,7 +2,7 @@
 
 自分用のデータ分析基盤の設計と、ローカルで動く最小の試作。
 
-「足回りは DuckDB、S3、Iceberg でよい。主戦場はその上のコンテキスト層」「データ基盤の競争は Engine から State へ移る」という議論を、自分用の基盤に当てはめるとどうなるかを考えた。設計の理由と、これから決めることは [DESIGN.md](DESIGN.md) に書いた。S3 Tables に移す手順は [MIGRATION.md](MIGRATION.md)、Cloudflare (R2 と Basin Catalog) で組むパターンは [CLOUDFLARE.md](CLOUDFLARE.md)、ダミーデータで 1 か月回してみた記録は [OPERATIONS.md](OPERATIONS.md)。
+「足回りは DuckDB、S3、Iceberg でよい。主戦場はその上のコンテキスト層」「データ基盤の競争は Engine から State へ移る」という議論を、自分用の基盤に当てはめるとどうなるかを考えた。設計の理由と、これから決めることは [DESIGN.md](DESIGN.md) に書いた。S3 Tables に移す手順は [MIGRATION.md](MIGRATION.md)、Cloudflare (R2 と Basin Catalog) で組むパターンは [CLOUDFLARE.md](CLOUDFLARE.md)、ダミーデータで 1 か月回してみた記録は [OPERATIONS.md](OPERATIONS.md)。Cloudflare と AWS に立てるテンプレートは [templates/](templates/) に、どちらに置くかの比べは [MIGRATION.md](MIGRATION.md) の「どこに置くか」にある。
 
 ## まとめ
 
@@ -12,6 +12,7 @@
 - 合成データで試すと、コンテキストなしの素朴な SQL は 2026-06 の支出を **2.4 倍** に数えた (624,630 円。正しくは 259,700 円)。睡眠の日付の意味を 1 日取り違えると、「睡眠が短い日は外食が倍になる」という傾向が見えなくなった
 - **ダミーデータで 12 月の 1 か月を回してみた。** アプリの更新による形式の変更、ファイル名の違う取り直し、新しいデータソース (件名に人の名前が入るカレンダー) を、送った場の検査、`pdp forget`、`--reprocess`、secret の列で扱えた。賞与で貯蓄率が跳ねたのは、lint ではなく分析で見つかった context の誤りで、caveat を足して直した
 - **移すときは、テーブルではなく元ファイルを移して取り込み直す。** 手元のエミュレータ (S3 互換の RustFS + Iceberg の REST カタログ) に移し、metric と検証済みのクエリ 20 件がローカルとすべて一致した。S3 Tables と Cloudflare の本物では試していない
+- **クラウドに立てるテンプレートを 2 つ作った。** Cloudflare は `cf` CLI の `./setup.sh` 1 本 (R2 + Basin Catalog + Worker + コンテナ)、AWS は Terraform の `terraform apply` 1 回 (S3 Tables + Lambda + Function URL + スケジューラ)。どちらも同じ pdp のイメージを動かす。自分用なら、動くものを置かずに済む Cloudflare (R2 + Basin) が楽
 
 ## 構成
 
@@ -28,7 +29,7 @@ pdp/                CLI と MCP サーバ
   context.py          context の読み込み、model.* の VIEW、metric のコンパイル、doc の書き写し
   lint.py             context と実データの食い違いの検査
   bundle.py           LLM に渡す Markdown
-  mcp_server.py       get_context / query_metric / run_sql (読み取り専用)。stdio と HTTP
+  mcp_server.py       get_context / query_metric / run_sql (読み取り専用)。stdio と HTTP (PDP_MCP_TOKEN があれば Bearer 認証)
 profiles/           backend の設定 (PDP_PROFILE=<name> で読む。秘密は入れない)
   emulator.env        手元のエミュレータ
   s3tables.env.example, basin.env.example
@@ -45,8 +46,11 @@ scripts/
   compare_backends.py metric と検証済みのクエリを 2 つの backend で実行して比べる
   emulator/           RustFS と Iceberg の REST カタログを手元で起動する (up.sh / down.sh)
   aws/s3tables_setup.py  S3 Tables のテーブルバケットと raw のバケットを作る (未実行)
-Dockerfile          pdp mcp --http のイメージ (Cloudflare Containers 用)
-cloudflare/         Worker (認証、cron、コンテナへの中継)
+Dockerfile          pdp mcp --http のイメージ (Cloudflare Containers と Lambda の土台)
+cloudflare/         Worker (認証、cron、コンテナへの中継)。wrangler で組んだ最初の版で、運用の練習が使う
+templates/          コピペで立てるテンプレート
+  cloudflare/         Cloudflare (cf CLI)。setup.sh がバケット、カタログ、トークン、手入れ、デプロイまでやる
+  aws/                AWS (Terraform)。S3 Tables、raw の S3、ECR、Lambda (Function URL とスケジューラ)、SSM のトークン
 examples/
   bundle.md           pdp bundle の出力例
   drill-log.txt       scripts/drill/run.py --pdp docker の出力
@@ -119,6 +123,13 @@ PDP_PROFILE=emulator uv run pdp metric spending_jpy --by month
 ```
 
 データは `.emulator/` に残る。消すときは `rm -rf .emulator/rustfs-data .emulator/rest-catalog/catalog.db`。S3 Tables と Cloudflare に移すときは、同じ `migrate.sh` に `s3tables` か `basin` を渡す ([MIGRATION.md](MIGRATION.md)、[CLOUDFLARE.md](CLOUDFLARE.md))。
+
+### クラウドに立てる
+
+入口 (MCP、元ファイルのアップロード、毎日の取り込み) までクラウドに立てるときは、テンプレートを使う。手順はそれぞれの README にある。
+
+- Cloudflare: [templates/cloudflare](templates/cloudflare) (`npm install`、`npx cf auth login`、`./setup.sh`)
+- AWS: [templates/aws](templates/aws) (`terraform init`、`terraform apply`)
 
 ## 結果
 
@@ -211,9 +222,23 @@ warn  datasets.transactions.fields.category: 説明のない値がある: ポイ
 
 詳しくは [OPERATIONS.md](OPERATIONS.md)。エージェントの役は台本で、LLM は動かしていない。
 
+### クラウドのテンプレート
+
+本物のアカウントは使わず、手元で確かめられるところまで確かめた。詳しくはそれぞれの README の最後。
+
+| | 確かめたこと | 結果 |
+|---|---|---|
+| Cloudflare (`cf`) | 型、`cf build`、`cf deploy --dry-run`。`cf dev` で Worker → Durable Object → 手元の Docker のコンテナ | MCP が動いた (初回 13 秒)。401、400、422、cron の `/ingest` が想定どおり。deprecated の警告なし |
+| Cloudflare (`setup.sh`) | 決まった JSON を返す偽の `cf` で 2 回 | 1 回目は全部作り、2 回目はあるものを使う。秘密は画面に出ない |
+| AWS (Terraform) | `validate`、`fmt`、`terraform test` (AWS のプロバイダを mock にして plan を見る) | 5 件通った。わざと違う期待にすると落ちる |
+| AWS (イメージ) | Lambda の Runtime Interface Emulator + Lambda Web Adapter で、読み取り専用、root でない利用者。トークンは moto の SSM から | Function URL の形のイベントで MCP が動き、スケジューラの形のイベントで取り込みが走った |
+| AWS (`build_push.sh`) | 偽の `aws` と手元のレジストリ | ビルドして送り、2 回目は何もしない。送ったのは OCI のイメージのマニフェスト |
+
+作る途中で、イメージに uv のキャッシュ (370 MB) が残っていたのを消し (1.55 GB → 1.04 GB)、DuckDB の avro 拡張を足した (iceberg が使う。読み取り専用の Lambda では、あとからダウンロードできずに `run_sql` が落ちた)。
+
 ## 注意
 
-- S3 Tables と Cloudflare (Basin Catalog、Containers) の本物では動かしていない。AWS の認証情報と Cloudflare のアカウントを使わなかったので、共通部分 (Iceberg の REST カタログ + S3 互換ストレージ) を RustFS と REST カタログのテスト用サーバで試しただけ。認証 (SigV4、API トークン)、カタログからの鍵の発行、マネージドな手入れは確かめていない
+- S3 Tables と Cloudflare (Basin Catalog、Containers) と Lambda の本物では動かしていない。テンプレートの `setup.sh` と `terraform apply` も、本物のアカウントでは回していない。AWS の認証情報と Cloudflare のアカウントを使わなかったので、共通部分 (Iceberg の REST カタログ + S3 互換ストレージ) を RustFS と REST カタログのテスト用サーバで試しただけ。認証 (SigV4、API トークン)、カタログからの鍵の発行、マネージドな手入れは確かめていない
 - データは合成。実データの癖はもっと多いはずで、caveats がどこまで増えるかはわからない
 - `context/model.yaml` の形は Apache Ossie (旧 Open Semantic Interchange) に寄せただけで、準拠はしていない
-- 使ったもの: DuckDB 2.0.1 (iceberg、httpfs 拡張)、PyIceberg 0.12.0、MCP Python SDK 2.3.0、RustFS 1.0.7、Iceberg 1.12.0 (`RESTCatalogServer`)、wrangler 4.171.0、`@cloudflare/containers` 0.3.7
+- 使ったもの: DuckDB 2.0.1 (iceberg、avro、httpfs、aws 拡張)、PyIceberg 0.12.0、MCP Python SDK 2.3.0、RustFS 1.0.7、Iceberg 1.12.0 (`RESTCatalogServer`)、wrangler 4.171.0、`@cloudflare/containers` 0.3.7、cf 1.0.0-rc.9、Terraform 1.17.3 (hashicorp/aws 6.75.0)、Lambda Web Adapter 1.1.0

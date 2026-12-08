@@ -1,0 +1,7 @@
+node_modules/
+.cloudflare/
+.wrangler/
+.dev.vars
+# setup.sh が書く。settings.json は秘密ではないが、アカウントごとの値なのでコミットしない
+settings.json
+.secrets/

@@ -8,6 +8,9 @@ sensitivity: secret のデータセットと列は、VIEW にも get_context に
 import datetime as dt
 import decimal
 import functools
+import hashlib
+import hmac
+import os
 import re
 from typing import Any
 
@@ -105,9 +108,11 @@ def run_sql(sql: str, max_rows: int = 200) -> dict[str, Any]:
 
 
 def serve_http(host: str, port: int, allow_ingest: bool = False) -> None:
-    """MCP を streamable HTTP で出す。Cloudflare Containers など、Worker の後ろで動かすとき用。
+    """MCP を streamable HTTP で出す。Cloudflare Containers (Worker の後ろ) や AWS Lambda で動かすとき用。
 
-    認証はしない。前に立つもの (Worker + Cloudflare Access など) が受け持つ前提で、直接インターネットに出さない。
+    環境変数 PDP_MCP_TOKEN があれば、/healthz 以外は Authorization: Bearer <PDP_MCP_TOKEN> を確かめる
+    (前に Worker を置かない AWS Lambda の Function URL など)。なければ認証はせず、前に立つもの
+    (Worker + Cloudflare Access など) が受け持つ前提で、直接インターネットに出さない。
     allow_ingest なら、書き込みの 2 つを有効にする。どちらも MCP のツールにはしない (エージェントには書かせない)。
       PUT /inbox/<name>  元ファイルを検査して、通れば raw に置く。通らなければ 422 で理由を返し、置かない
       POST /ingest       取り込み (Worker の cron から呼ぶ)。?reprocess=1 で古いパイプラインの分も入れ直す
@@ -147,11 +152,30 @@ def serve_http(host: str, port: int, allow_ingest: bool = False) -> None:
         server.custom_route("/ingest", methods=["POST"])(run_ingest)
         server.custom_route("/inbox/{name}", methods=["PUT"])(upload)
 
-    server.run(
-        "streamable-http",
-        host=host,
-        port=port,
+    import uvicorn
+
+    app = server.streamable_http_app(
         stateless_http=True,  # コンテナは止まったり入れ替わったりするので、セッションを持たない
         json_response=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        host=host,
     )
+    token = os.environ.get("PDP_MCP_TOKEN", "")
+    uvicorn.run(_require_bearer(app, token) if token else app, host=host, port=port, log_level="info")
+
+
+def _require_bearer(app, token: str):
+    """/healthz 以外に Authorization: Bearer <token> を求める ASGI のラッパー。比べる時間は中身によらない。"""
+    from starlette.responses import JSONResponse
+
+    want = hashlib.sha256(token.encode()).digest()
+
+    async def wrapped(scope, receive, send):
+        if scope["type"] == "http" and scope["path"] != "/healthz":
+            got = dict(scope["headers"]).get(b"authorization", b"")
+            if not (got.startswith(b"Bearer ") and hmac.compare_digest(hashlib.sha256(got[7:]).digest(), want)):
+                await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                return
+        await app(scope, receive, send)
+
+    return wrapped

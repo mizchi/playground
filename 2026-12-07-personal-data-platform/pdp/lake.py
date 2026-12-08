@@ -13,12 +13,17 @@ profile には秘密を書かない。鍵は環境変数か、AWS なら通常�
 
 `PDP_HOME` を指定すると、context/、pipelines/、inbox/、warehouse/ をそこから読む (既定はこのリポジトリ)。
 運用の練習 (scripts/drill/) のように、コードはそのままで、別のコンテキストで動かすとき用。
+
+S3 Tables は、既定ではスナップショットを 120 時間 (5 日) しか残さない。`PDP_S3TABLES_SNAPSHOT_MAX_AGE_HOURS`
+(と `PDP_S3TABLES_MIN_SNAPSHOTS`、既定 10) があれば、pdp がテーブルを作ったときにその長さにする
+(取り込みの履歴と `pdp forget` の記録はスナップショットに残るので)。
 """
 
 import datetime as dt
 import json
 import os
 import pathlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import duckdb
@@ -61,6 +66,8 @@ class Backend:
     attached: bool  # True ならテーブルは lake.<ns>.<table> (ATTACH)、False なら iceberg_scan
     sandbox_allow: list[str] = field(default_factory=list)  # sandbox でも触れてよい場所 (テーブルの場所は自動で足す)
     raw_s3: dict | None = None  # raw_root がオブジェクトストレージのとき、boto3.client("s3", **raw_s3) で書き込む
+    # テーブルを作った直後に呼ぶ (S3 Tables のスナップショットの設定)
+    on_create_table: Callable[[str], None] | None = None
 
     def describe(self) -> dict:
         """秘密を伏せた設定。"""
@@ -68,6 +75,33 @@ class Backend:
             k: ("***" if any(s in k.upper() for s in ("SECRET", "TOKEN")) else v) for k, v in self.catalog_props.items()
         }
         return {"backend": self.name, "catalog": props, "raw_root": self.raw_root}
+
+
+def _s3tables_snapshot_setter(arn: str, region: str) -> Callable[[str], None] | None:
+    """PDP_S3TABLES_SNAPSHOT_MAX_AGE_HOURS があれば、作ったテーブルのスナップショットの残し方を変える関数。"""
+    hours = os.environ.get("PDP_S3TABLES_SNAPSHOT_MAX_AGE_HOURS")
+    if not hours:
+        return None
+    keep = int(os.environ.get("PDP_S3TABLES_MIN_SNAPSHOTS", "10"))
+
+    def put(table: str) -> None:
+        import boto3
+
+        ns, name = table.split(".")
+        boto3.client("s3tables", region_name=region).put_table_maintenance_configuration(
+            tableBucketARN=arn,
+            namespace=ns,
+            name=name,
+            type="icebergSnapshotManagement",
+            value={
+                "status": "enabled",
+                "settings": {
+                    "icebergSnapshotManagement": {"minSnapshotsToKeep": keep, "maxSnapshotAgeHours": int(hours)}
+                },
+            },
+        )
+
+    return put
 
 
 def _s3_compatible_secret(name: str, endpoint: str, key: str, secret: str, region: str) -> str:
@@ -157,6 +191,7 @@ def backend() -> Backend:
             attached=True,
             sandbox_allow=[f"https://s3tables.{region}.amazonaws.com/"],
             raw_s3={"region_name": region},  # 元ファイルはふつうの S3 バケット (テーブルバケットには置けない)
+            on_create_table=_s3tables_snapshot_setter(arn, region),
         )
 
     if kind == "basin":
