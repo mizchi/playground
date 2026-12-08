@@ -14,7 +14,9 @@
 //
 // Under a lease (QUEUE_BEAT_MS), the process beats every QUEUE_BEAT_MS so that the coordinator
 // keeps its files; a lane whose claim comes back with `wait` (files are out that may come back)
-// asks again.
+// asks again. A claim may come back with `report` instead: the lane that had the last result did
+// not say it posted the status, so this one posts it. A lane that fails to post the status exits
+// with an error, so that the run fails and the watchdog workflow runs.
 // Plain JavaScript (no build step): the emulator copies it into the repository under test.
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -32,15 +34,21 @@ async function post(path, body) {
 }
 
 let failed = false;
+let reportFailed = false;
 const beat = Number(process.env.QUEUE_BEAT_MS ?? 0);
 if (beat > 0) setInterval(() => post('/beat', { job }).catch(() => {}), beat).unref();
 
-async function report({ total, failed: n }) {
+async function report({ total, failed: n }, lane) {
   const auth = { authorization: `Bearer ${process.env.QUEUE_TOKEN ?? ''}`, accept: 'application/vnd.github+json', 'content-type': 'application/json' };
   if (process.env.QUEUE_STATUS_URL) {
     const body = { state: n ? 'failure' : 'success', context: 'tests (queue)', description: `${total} files, ${n} failed` };
-    const r = await fetch(process.env.QUEUE_STATUS_URL, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    const r = await fetch(process.env.QUEUE_STATUS_URL, { method: 'POST', headers: auth, body: JSON.stringify(body) }).catch((e) => ({ ok: false, status: String(e) }));
     console.log('STATUS', body.state, r.status);
+    if (!r.ok) {
+      reportFailed = true;
+      return;
+    }
+    await post('/reported', { job, lane });
   }
   if (process.env.QUEUE_CANCEL_URL) {
     const r = await fetch(process.env.QUEUE_CANCEL_URL, { method: 'POST', headers: auth });
@@ -52,8 +60,12 @@ async function lane(i) {
   const project = vitest.getRootProject();
   await post('/ready', { job, lane: i });
   for (;;) {
-    const { file, wait } = await post('/claim', { job, lane: i });
+    const { file, wait, report: duty } = await post('/claim', { job, lane: i });
     if (wait) continue;
+    if (duty) {
+      await report(duty, i);
+      continue;
+    }
     if (!file) break;
     const path = resolve(file);
     const t0 = performance.now();
@@ -67,10 +79,10 @@ async function lane(i) {
     if (!ok) failed = true;
     console.log('UNIT', file, Math.round(ms), ok ? 'passed' : state, Math.round(laneMs));
     const answer = await post('/done', { job, lane: i, file, ms, laneMs, ok });
-    if (answer.last) await report(answer);
+    if (answer.last) await report(answer, i);
   }
   await vitest.close();
 }
 
 await Promise.all(Array.from({ length: Number(values.workers) }, (_, i) => lane(i)));
-process.exit(failed ? 1 : 0);
+process.exit(failed || reportFailed ? 1 : 0);

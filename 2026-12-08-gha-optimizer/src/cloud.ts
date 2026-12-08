@@ -6,7 +6,7 @@
 // Runners are separate machines, so a job's own time does not depend on the other jobs: the
 // makespan of a plan is a composition of independent job times and the cloud's random waits.
 import type { CloudModel, Delay, LogNormal, Plan } from './model.ts';
-import { runnerOf } from './model.ts';
+import { runnerOf, watchdogRunner } from './model.ts';
 import { normal, quantile, rng } from './random.ts';
 import type { Rng } from './random.ts';
 
@@ -34,6 +34,11 @@ const drawQueue = (d: LogNormal, corr: number, z: number, r: Rng) => d.medianMs 
 export function drawDelays(plan: Plan, cloud: CloudModel, r: Rng): Delay[] {
   const z = normal(r);
   return plan.jobs.map((j) => ({ queueMs: drawQueue(cloud.queue[j.runner], cloud.queueCorr, z, r), setupMs: draw(cloud.setup[j.runner], r) }));
+}
+
+/** The queue wait of a plan's watchdog workflow: a separate run after the plan's, so its own draw. */
+export function drawWatchdogQueue(cloud: CloudModel, r: Rng): number {
+  return draw(cloud.queue[watchdogRunner], r);
 }
 
 /** One draw of the cloud for a plan whose jobs take jobMs(id) on their runner. */

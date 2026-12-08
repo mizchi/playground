@@ -8,6 +8,8 @@
 //   POST .../claim {job, lane}   -> {file}, {file: null} when nothing is left, {file: null, wait: true}: ask again
 //   POST .../done {job, lane, file, ms, laneMs, ok}   -> {last: true, total, failed} once every file has a result
 //   POST .../beat {job}   (with a lease)
+//   POST .../reported {job}   the lane that posted the commit status says so
+//   POST .../result   -> {total, results, failed, reported}: for the watchdog workflow
 //
 // The coordinator holds no GitHub credentials: the lane that gets `last` posts the suite's result
 // as a commit status with the workflow's own token (runner/queue-run.mjs), so the result does not
@@ -20,15 +22,21 @@
 // asks `left` while files are out and no lane is waiting counts them, so that someone is there to
 // take them if they come back. The first result of a file counts; a later one (from a job that
 // lost its lease but was alive) is logged as a duplicate.
+//
+// Under a lease, the waiting lanes are let go only once the lane that brought the last result
+// says it posted the status (`reported`). If it does not within reportMs (it was lost on the way),
+// the first waiting lane gets {file: null, report: {total, failed}} and posts the status instead;
+// with no lane waiting, `left` counts 1, so that a job that starts later does. A run that ends
+// without a status is left to the watchdog workflow, which asks `result`.
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { leaseTickMs, parkMs } from './model.ts';
+import { leaseTickMs, parkMs, reportMs as defaultReportMs } from './model.ts';
 
 export interface QueueEvent {
   /** ms from the run's start; a claim's is when it was answered */
   t: number;
-  kind: 'left' | 'ready' | 'claim' | 'done' | 'last' | 'beat' | 'expire';
+  kind: 'left' | 'ready' | 'claim' | 'done' | 'last' | 'beat' | 'expire' | 'reported' | 'handoff' | 'result';
   job: string;
   lane?: number;
   file?: string | null;
@@ -48,6 +56,10 @@ export interface CoordinatorOptions {
   latencyMs?: number;
   /** 0 or unset: no lease, a lane that finds the queue empty ends */
   leaseMs?: number;
+  /** the plan posts a commit status (under a lease, the waiting lanes wait for it to be posted) */
+  report?: boolean;
+  /** how long the lane that hands in the last result has to say it posted the status (default reportMs) */
+  reportMs?: number;
   /** called for every logged event (the emulator injects failures from it) */
   onEvent?: (e: QueueEvent) => void;
 }
@@ -61,7 +73,7 @@ export interface Coordinator {
 }
 
 export async function startCoordinator(order: string[], opts: CoordinatorOptions = {}): Promise<Coordinator> {
-  const { latencyMs = 0, leaseMs = 0, onEvent } = opts;
+  const { latencyMs = 0, leaseMs = 0, report = false, reportMs = defaultReportMs, onEvent } = opts;
   const files = [...order];
   const events: QueueEvent[] = [];
   const done = new Map<string, boolean>();
@@ -69,6 +81,14 @@ export async function startCoordinator(order: string[], opts: CoordinatorOptions
   const held = new Map<string, { job: string; lane: number }>();
   const heard = new Map<string, number>();
   const parked: { job: string; lane: number; asked: number; res: ServerResponse; timer: NodeJS.Timeout }[] = [];
+  /** who is to post the commit status, since when, and whether it said it did */
+  let reporter: { job: string; lane: number; at: number } | undefined;
+  let reported = false;
+  const failedCount = () => [...done.values()].filter((ok) => !ok).length;
+  const complete = () => done.size === order.length;
+  /** every file has a result and the status is still to be posted (only waited for under a lease) */
+  const unreported = () => !!leaseMs && report && complete() && !reported;
+  const overdue = (t: number) => unreported() && !!reporter && t - reporter.at > reportMs;
   let t0 = performance.now();
   const now = () => performance.now() - t0;
   const log = (e: QueueEvent) => {
@@ -88,14 +108,23 @@ export async function startCoordinator(order: string[], opts: CoordinatorOptions
     log({ t, kind: 'claim', job, lane, file, ...(t - asked > 1 ? { asked } : {}) });
     reply(res, { file });
   };
-  // the parked lanes: hand them files that came back, or let them go when nothing is out
+  // the parked lanes: hand them files that came back, or the status when its lane is overdue, or
+  // let them go when every file has a result and the status is posted
   const serveParked = () => {
     while (parked.length && files.length) {
       const p = parked.shift()!;
       clearTimeout(p.timer);
       give(p.job, p.lane, p.asked, p.res);
     }
-    if (outstanding() === 0 && files.length === 0)
+    if (overdue(now()) && parked.length) {
+      const p = parked.shift()!;
+      clearTimeout(p.timer);
+      const t = now();
+      log({ t, kind: 'handoff', job: p.job, lane: p.lane, file: null, asked: p.asked });
+      reporter = { job: p.job, lane: p.lane, at: t };
+      reply(p.res, { file: null, report: { total: order.length, failed: failedCount() } });
+    }
+    if (outstanding() === 0 && files.length === 0 && !unreported())
       for (const p of parked.splice(0)) {
         clearTimeout(p.timer);
         log({ t: now(), kind: 'claim', job: p.job, lane: p.lane, file: null, asked: p.asked });
@@ -124,8 +153,9 @@ export async function startCoordinator(order: string[], opts: CoordinatorOptions
       const job: string = b.job ?? u.searchParams.get('job') ?? '?';
       heard.set(job, t);
       if (u.pathname.endsWith('/left')) {
-        // with a lease, files out count while no lane waits to take them if they come back
-        const left = files.length + (leaseMs && parked.length === 0 ? outstanding() : 0);
+        // with a lease, files out count while no lane waits to take them if they come back, and so
+        // does an overdue status
+        const left = files.length + (leaseMs && parked.length === 0 ? outstanding() + (overdue(t) ? 1 : 0) : 0);
         log({ t, kind: 'left', job, left });
         reply(res, left);
       } else if (u.pathname.endsWith('/ready')) {
@@ -134,9 +164,21 @@ export async function startCoordinator(order: string[], opts: CoordinatorOptions
       } else if (u.pathname.endsWith('/beat')) {
         log({ t, kind: 'beat', job });
         reply(res, {});
+      } else if (u.pathname.endsWith('/reported')) {
+        reported = true;
+        log({ t, kind: 'reported', job, lane: b.lane });
+        reply(res, {});
+        serveParked();
+      } else if (u.pathname.endsWith('/result')) {
+        log({ t, kind: 'result', job });
+        reply(res, { total: order.length, results: done.size, failed: failedCount(), reported });
       } else if (u.pathname.endsWith('/claim')) {
         if (files.length) give(job, b.lane, t, res);
-        else if (leaseMs && outstanding() > 0) {
+        else if (overdue(t)) {
+          log({ t, kind: 'handoff', job, lane: b.lane, file: null });
+          reporter = { job, lane: b.lane, at: t };
+          reply(res, { file: null, report: { total: order.length, failed: failedCount() } });
+        } else if (leaseMs && (outstanding() > 0 || unreported())) {
           const timer = setTimeout(() => {
             const i = parked.findIndex((p) => p.res === res);
             if (i < 0) return;
@@ -161,8 +203,9 @@ export async function startCoordinator(order: string[], opts: CoordinatorOptions
         }
         if (held.get(b.file)?.job === job) held.delete(b.file);
         if (first && done.size === order.length) {
-          const failed = [...done.values()].filter((ok) => !ok).length;
+          const failed = failedCount();
           out = { last: true, total: order.length, failed };
+          reporter = { job, lane: b.lane, at: t };
           log({ t, kind: 'last', job, lane: b.lane, ok: failed === 0 });
         }
         reply(res, out);

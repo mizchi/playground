@@ -15,16 +15,16 @@
 // goes away mid-file; under a lease the coordinator hands that file to another lane.
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import type { CloudModel, Delay, JobSpec, Plan } from './model.ts';
-import { runnerOf } from './model.ts';
+import { runnerOf, watchdogRunner } from './model.ts';
 import { startFakeGitHub } from './fakegithub.ts';
 import type { ApiEvent } from './fakegithub.ts';
 import { startCoordinator } from './queue.ts';
 import type { QueueEvent } from './queue.ts';
-import { STEP, workflowYaml } from './workflow.ts';
+import { STEP, watchdogYaml, workflowYaml } from './workflow.ts';
 import type { EmulationOptions } from './workflow.ts';
 
 export interface UnitResult {
@@ -70,13 +70,31 @@ export interface RaceJob extends JobResult {
   crashed?: boolean;
 }
 
-/** lose job's runner delayMs after the coordinator hands it its afterClaims-th file */
+/**
+ * lose job's runner delayMs after the coordinator hands it its afterClaims-th file; job 'last': the
+ * runner of the lane that hands in the suite's last result, right then (before it posts the status)
+ */
 export interface Crash {
   job: string;
   afterClaims: number;
   delayMs: number;
-  /** when the runner was killed, from the run's start (set by the race) */
+  /** when the runner was killed, from the run's start, and whose it was (set by the race) */
   atMs?: number;
+  lost?: string;
+}
+
+/** the plan's watchdog workflow (on: workflow_run, completed), for plans that post a commit status */
+export interface RaceWatchdog {
+  /** the plan's run, as GitHub would conclude it: the watchdog runs unless success or cancelled */
+  conclusion: 'success' | 'failure' | 'cancelled';
+  ran: boolean;
+  /** its queue wait after the run ended (drawn), and when it started and ended, from the run's start */
+  queueMs: number;
+  spawnMs?: number;
+  endMs?: number;
+  ok?: boolean;
+  /** the status it posted (none: the run had posted one) */
+  state?: string;
 }
 
 export interface RaceRun {
@@ -92,8 +110,10 @@ export interface RaceRun {
   api?: ApiEvent[];
   /** every job has ended (or been dropped) */
   makespanMs: number;
-  /** when the commit status came (report = status or cancel) */
+  /** when the commit status came (report = status or cancel), and who posted it */
   statusMs?: number;
+  statusBy?: 'lane' | 'handoff' | 'watchdog';
+  watchdog?: RaceWatchdog;
   /** report = cancel: the assumed time from the cancel request to the jobs being stopped */
   cancelMs?: number;
   crash?: Crash;
@@ -102,11 +122,15 @@ export interface RaceRun {
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const actrun = join(root, 'node_modules/.bin/actrun');
 
-function commitWorkflow(repo: string, yaml: string) {
+function commitWorkflow(repo: string, yaml: string, watchdog?: string) {
   const dir = join(repo, '.github/workflows');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'plan.yml'), yaml);
   copyFileSync(join(root, 'src/runner/queue-run.mjs'), join(repo, '.github/queue-run.mjs'));
+  if (watchdog) {
+    writeFileSync(join(dir, 'watchdog.yml'), watchdog);
+    copyFileSync(join(root, 'src/runner/queue-watchdog.mjs'), join(repo, '.github/queue-watchdog.mjs'));
+  } else rmSync(join(dir, 'watchdog.yml'), { force: true });
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
   git('add', '.github');
   try {
@@ -116,10 +140,10 @@ function commitWorkflow(repo: string, yaml: string) {
   }
 }
 
-function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheRoot: string, onSpawn?: (p: ChildProcess) => void): Promise<JobResult & { cpus: number[] }> {
+function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheRoot: string, onSpawn?: (p: ChildProcess) => void, workflow = 'plan.yml'): Promise<JobResult & { cpus: number[] }> {
   const dir = join(out, job.id);
   mkdirSync(dir, { recursive: true });
-  const args = ['-c', cores.join(','), actrun, 'workflow', 'run', '.github/workflows/plan.yml', '--job', job.id,
+  const args = ['-c', cores.join(','), actrun, 'workflow', 'run', `.github/workflows/${workflow}`, '--job', job.id,
     '--run-root', join(dir, 'runs'), '--workspace', join(dir, 'ws'), '--cache-root', cacheRoot, '--trust', '--workspace-mode', 'tmp'];
   const t0 = performance.now();
   return new Promise((resolve) => {
@@ -200,42 +224,52 @@ export async function emulate(plan: Plan, cloud: CloudModel, repo: string, out: 
  * Run all jobs of the plan at once, job i starting after delays[i].queueMs and sleeping
  * delays[i].setupMs after its local setup. Queue jobs take files from a coordinator in `order`.
  */
-export async function race(plan: Plan, cloud: CloudModel, repo: string, out: string, cacheRoot: string, delays: Delay[], order: string[], draw: RaceRun['draw'], crash?: Crash): Promise<RaceRun> {
+export async function race(plan: Plan, cloud: CloudModel, repo: string, out: string, cacheRoot: string, delays: Delay[], order: string[], draw: RaceRun['draw'], crash?: Crash, watchdogQueueMs = 0): Promise<RaceRun> {
   const machine = availableParallelism();
   const need = plan.jobs.reduce((a, j) => a + runnerOf(cloud, j.runner).cores, 0);
   if (need > machine) throw new Error(`${plan.name} needs ${need} cores at once, this machine has ${machine}`);
   const hasQueue = plan.jobs.some((j) => j.queue);
+  const reports = hasQueue && !!plan.report && plan.report !== 'run';
   const pending = new Map<number, () => void>();
   const running = new Map<number, ChildProcess>();
   const stopped = new Set<number>();
   const lost = new Set<number>();
   const crashed = crash ? { ...crash } : undefined;
-  const crashIndex = crash ? plan.jobs.findIndex((j) => j.id === crash.job) : -1;
-  if (crash && crashIndex < 0) throw new Error(`no job ${crash.job} to crash in ${plan.name}`);
+  if (crash && crash.job !== 'last' && !plan.jobs.some((j) => j.id === crash.job)) throw new Error(`no job ${crash.job} to crash in ${plan.name}`);
+  if (crash?.job === 'last' && !reports) throw new Error(`${plan.name} posts no status: nothing to lose with the reporter`);
+  const kill = (job: string) => {
+    const i = plan.jobs.findIndex((j) => j.id === job);
+    const p = running.get(i);
+    if (!p || !crashed) return;
+    crashed.atMs = performance.now() - t0;
+    crashed.lost = job;
+    lost.add(i);
+    try {
+      process.kill(-p.pid!, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  };
   let claims = 0;
   const coord = hasQueue
     ? await startCoordinator(order, {
         leaseMs: plan.leaseMs,
+        report: reports,
         onEvent: (e) => {
-          if (!crashed || e.kind !== 'claim' || e.job !== crashed.job || !e.file || ++claims !== crashed.afterClaims) return;
-          setTimeout(() => {
-            const p = running.get(crashIndex);
-            if (!p) return;
-            crashed.atMs = performance.now() - t0;
-            lost.add(crashIndex);
-            try {
-              process.kill(-p.pid!, 'SIGKILL');
-            } catch {
-              // already gone
-            }
-          }, crashed.delayMs);
+          if (!crashed || crashed.atMs !== undefined) return;
+          // the reporter: killed before the coordinator answers its last result (it never posts)
+          if (crashed.job === 'last') return void (e.kind === 'last' && kill(e.job));
+          if (e.kind !== 'claim' || e.job !== crashed.job || !e.file || ++claims !== crashed.afterClaims) return;
+          setTimeout(() => kill(crashed.job), crashed.delayMs);
         },
       })
     : undefined;
   // a cancel request: after cloud.cancelMs, drop the queued jobs and stop the running ones
   let t0 = performance.now();
   let cancelledAt: number | undefined;
-  const cancel = () =>
+  let cancelAsked = false;
+  const cancel = () => {
+    cancelAsked = true;
     setTimeout(() => {
       cancelledAt = performance.now() - t0;
       for (const drop of [...pending.values()]) drop();
@@ -248,11 +282,12 @@ export async function race(plan: Plan, cloud: CloudModel, repo: string, out: str
         }
       }
     }, cloud.cancelMs);
-  const api = hasQueue && plan.report && plan.report !== 'run' ? await startFakeGitHub(cancel) : undefined;
-  const emu: EmulationOptions = { queueUrl: coord?.url, githubApi: api?.url, setupMs: Object.fromEntries(plan.jobs.map((j, i) => [j.id, delays[i].setupMs])) };
-  commitWorkflow(repo, workflowYaml(plan, cloud, emu));
-  mkdirSync(out, { recursive: true });
+  };
+  const api = reports ? await startFakeGitHub(cancel) : undefined;
   const startedAt = new Date().toISOString();
+  const emu: EmulationOptions = { queueUrl: coord?.url, githubApi: api?.url, runStartedAt: startedAt, setupMs: Object.fromEntries(plan.jobs.map((j, i) => [j.id, delays[i].setupMs])) };
+  commitWorkflow(repo, workflowYaml(plan, cloud, emu), reports ? watchdogYaml(plan, emu) : undefined);
+  mkdirSync(out, { recursive: true });
   t0 = performance.now();
   coord?.start(t0);
   api?.start(t0);
@@ -281,14 +316,30 @@ export async function race(plan: Plan, cloud: CloudModel, repo: string, out: str
       });
     }),
   );
+  const makespanMs = Math.max(...jobs.map((j) => j.endMs));
+  let watchdog: RaceWatchdog | undefined;
+  if (reports) {
+    // GitHub's conclusion: a failed or lost job fails the run, unless the run was cancelled
+    const conclusion = cancelAsked ? 'cancelled' : jobs.some((j) => !j.ok && !j.cancelled) ? 'failure' : 'success';
+    watchdog = { conclusion, ran: conclusion === 'failure', queueMs: watchdogQueueMs };
+    if (watchdog.ran) {
+      await new Promise((r) => setTimeout(r, Math.max(0, makespanMs + watchdogQueueMs - (performance.now() - t0))));
+      const spawnMs = performance.now() - t0;
+      const wj: JobSpec = { id: 'watchdog', runner: watchdogRunner, files: [] };
+      const r = await runJob(repo, out, wj, [0], cacheRoot, undefined, 'watchdog.yml');
+      const state = api!.events.find((e) => e.kind === 'status' && e.by === 'emulated-watchdog')?.state;
+      Object.assign(watchdog, { spawnMs, endMs: spawnMs + r.wallMs, ok: r.ok, ...(state ? { state } : {}) });
+    }
+  }
   await coord?.close();
   await api?.close();
-  const run: RaceRun = { plan, startedAt, draw, jobs, makespanMs: Math.max(...jobs.map((j) => j.endMs)) };
+  const run: RaceRun = { plan, startedAt, draw, jobs, makespanMs };
   if (coord) Object.assign(run, { order, events: coord.events });
   if (crashed) run.crash = crashed;
   if (api) {
     const status = api.events.find((e) => e.kind === 'status');
-    Object.assign(run, { api: api.events, statusMs: status?.t });
+    Object.assign(run, { api: api.events, statusMs: status?.t, watchdog });
+    if (status) run.statusBy = status.by === 'emulated-watchdog' ? 'watchdog' : coord!.events.some((e) => e.kind === 'handoff' && e.t <= status.t) ? 'handoff' : 'lane';
     if (plan.report === 'cancel') run.cancelMs = cloud.cancelMs;
   }
   writeFileSync(join(out, 'result.json'), JSON.stringify(run, null, 2) + '\n');

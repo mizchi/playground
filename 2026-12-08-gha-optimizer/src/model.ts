@@ -52,6 +52,13 @@ export const beatMs = (leaseMs: number) => leaseMs / 5;
 export const leaseTickMs = 250;
 /** a parked claim is answered "ask again" after this long, so that no request waits for minutes */
 export const parkMs = 20_000;
+/**
+ * under a lease: the lane that brings the last result has this long to confirm that it posted the
+ * commit status; after that, a waiting lane is asked to post it
+ */
+export const reportMs = 5000;
+/** the runner of the watchdog workflow, which posts the status when a run ended without one */
+export const watchdogRunner = 'linux-1c';
 
 /** median * exp(sigma * N(0, 1)), in ms */
 export interface LogNormal {

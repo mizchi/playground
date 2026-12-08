@@ -66,8 +66,10 @@ interface QueueObs {
   file: { path: string; ms: number }[];
   skip: number[];
   tail: number[];
-  /** the last result to the commit status */
+  /** the last result to the commit status (posted by its lane) */
   status: number[];
+  /** the watchdog job's start to the status it posted */
+  watchdog: number[];
 }
 
 /** the test step of a job (named in newer runs, the 5th in the first ones) */
@@ -82,7 +84,7 @@ export class History {
   fits = new Map<string, Fit>();
   /** actrun's own time per job (process wall minus its steps) */
   actrun: number[] = [];
-  queue: QueueObs = { check: [], pre: new Map(), file: [], skip: [], tail: [], status: [] };
+  queue: QueueObs = { check: [], pre: new Map(), file: [], skip: [], tail: [], status: [], watchdog: [] };
 
   observe(run: EmulatedRun | RaceRun, fx: Fixture) {
     for (const j of run.jobs) if (j.ok && !('cancelled' in j && j.cancelled)) this.actrun.push(j.wallMs - j.steps.reduce((a, s) => a + s.ms, 0));
@@ -113,7 +115,9 @@ export class History {
   private observeQueue(run: RaceRun) {
     const ev = run.events!;
     const last = ev.find((e) => e.kind === 'last');
-    if (last && run.statusMs !== undefined) this.queue.status.push(run.statusMs - last.t);
+    if (last && run.statusMs !== undefined && (run.statusBy ?? 'lane') === 'lane') this.queue.status.push(run.statusMs - last.t);
+    const wd = run.watchdog;
+    if (wd?.spawnMs !== undefined && run.statusBy === 'watchdog') this.queue.watchdog.push(run.statusMs! - wd.spawnMs);
     for (const j of run.jobs) {
       // a job the cancellation stopped did not end on its own
       if (!j.queue || !j.ok || j.cancelled || j.crashed || j.spawnMs === null) continue;
@@ -157,6 +161,7 @@ export class History {
       skipMs: mean(q.skip, 600),
       tailMs: mean(q.tail, 500),
       statusMs: mean(q.status, 100),
+      watchdogMs: mean(q.watchdog, 3000),
       offsetMs: offset === 'cloud' ? this.actrunMs() : 0,
     };
   }

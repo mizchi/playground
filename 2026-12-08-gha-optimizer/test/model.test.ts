@@ -62,7 +62,7 @@ test('lpt splits by the history, longest first', () => {
 test('queue jobs take the next file when a lane is free; a job that finds the queue empty skips', () => {
   const c = fixed();
   const plan: Plan = { name: 'q', jobs: ['t1', 't2', 't3'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true })) };
-  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, watchdogMs: 3000, statusMs: 0, offsetMs: 0 };
   const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
   // t1 starts at 0, t2 at 2s, t3 at 20s (after everything is handed out)
   const sim = simulateQueue(plan, c, [0, 2000, 20_000].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p);
@@ -76,7 +76,7 @@ test('queue jobs take the next file when a lane is free; a job that finds the qu
 
 test('a status reports when the last file is done; a cancel drops the jobs still queued and stops the running ones', () => {
   const c = { ...fixed(), cancelMs: 1000 };
-  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, watchdogMs: 3000, statusMs: 0, offsetMs: 0 };
   const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
   const jobs = ['t1', 't2', 't3'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
   const sim = (report: Plan['report'], late: number) => simulateQueue({ name: 'q', jobs, report }, c, [0, 2000, late].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p);
@@ -126,7 +126,7 @@ test('the coordinator tells the lane that brings the last first result, with the
 
 test('under a lease, a lost runner\'s file comes back and a waiting lane takes it; without one, no status comes', () => {
   const c = fixed();
-  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, watchdogMs: 3000, statusMs: 0, offsetMs: 0 };
   const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
   const jobs = ['t1', 't2'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
   const sim = (leaseMs?: number) => simulateQueue({ name: 'q', jobs, report: 'status', leaseMs }, c, [0, 0].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p, { job: 0, atMs: 1000 });
@@ -146,7 +146,7 @@ test('under a lease, a lost runner\'s file comes back and a waiting lane takes i
 
 test('under a lease, a lane that finds the queue empty waits for the files still out', () => {
   const c = fixed();
-  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, watchdogMs: 3000, statusMs: 0, offsetMs: 0 };
   const jobs = ['t1', 't2'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
   const sim = (leaseMs?: number) => simulateQueue({ name: 'q', jobs, leaseMs }, c, [0, 0].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b'], (f) => (f === 'a' ? 4000 : 3000), p);
   assert.deepEqual(sim(undefined).jobs.map((j) => j.endMs), [4000, 3000]);
@@ -174,4 +174,78 @@ test('the coordinator takes back the files of a job it has not heard from, and c
   } finally {
     await q.close();
   }
+});
+
+test('under a lease, waiting lanes wait for the status; if its lane is silent, the first waiting lane posts it', async () => {
+  const q = await startCoordinator(['a', 'b'], { leaseMs: 2000, report: true, reportMs: 300 });
+  const post = (path: string, body: object) => fetch(q.url + path, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    assert.deepEqual(await post('/claim', { job: 't1', lane: 0 }), { file: 'a' });
+    assert.deepEqual(await post('/claim', { job: 't2', lane: 0 }), { file: 'b' });
+    assert.deepEqual(await post('/done', { job: 't2', lane: 0, file: 'b', ok: true }), {});
+    const waiting = post('/claim', { job: 't2', lane: 0 });
+    assert.deepEqual(await post('/done', { job: 't1', lane: 0, file: 'a', ok: false }), { last: true, total: 2, failed: 1 });
+    // t1 never says it posted the status: t2 gets the duty after reportMs
+    const t = performance.now();
+    assert.deepEqual(await waiting, { file: null, report: { total: 2, failed: 1 } });
+    assert.ok(performance.now() - t >= 250);
+    assert.deepEqual(await post('/result', {}), { total: 2, results: 2, failed: 1, reported: false });
+    assert.deepEqual(await post('/reported', { job: 't2', lane: 0 }), {});
+    assert.deepEqual(await post('/claim', { job: 't2', lane: 0 }), { file: null });
+    assert.equal((await post('/result', {})).reported, true);
+    assert.equal(q.events.filter((e) => e.kind === 'handoff').length, 1);
+  } finally {
+    await q.close();
+  }
+});
+
+test('under a lease, a waiting lane is let go once the status is posted in time', async () => {
+  const q = await startCoordinator(['a', 'b'], { leaseMs: 2000, report: true, reportMs: 5000 });
+  const post = (path: string, body: object) => fetch(q.url + path, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    await post('/claim', { job: 't1', lane: 0 });
+    await post('/claim', { job: 't2', lane: 0 });
+    await post('/done', { job: 't2', lane: 0, file: 'b', ok: true });
+    const waiting = post('/claim', { job: 't2', lane: 0 });
+    assert.deepEqual(await post('/done', { job: 't1', lane: 0, file: 'a', ok: true }), { last: true, total: 2, failed: 0 });
+    // a job that starts now finds nothing to do (the status is not overdue)
+    assert.equal(await post('/left?job=t3', {}), 0);
+    await post('/reported', { job: 't1', lane: 0 });
+    assert.deepEqual(await waiting, { file: null });
+    assert.equal(q.events.filter((e) => e.kind === 'handoff').length, 0);
+  } finally {
+    await q.close();
+  }
+});
+
+test('a lost reporter: a waiting lane posts the status under a lease; without one the watchdog does, after the run', () => {
+  const c = fixed();
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 200, watchdogMs: 3000, offsetMs: 0 };
+  const ms: Record<string, number> = { a: 4000, b: 3000 };
+  const jobs = ['t1', 't2'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
+  const delays = [0, 0].map((q) => ({ queueMs: q, setupMs: 0 }));
+  const sim = (leaseMs: number | undefined, crash: Parameters<typeof simulateQueue>[6], watchdog?: { queueMs: number }) =>
+    simulateQueue({ name: 'q', jobs, report: 'cancel', leaseMs }, c, delays, ['a', 'b'], (f) => ms[f], p, crash, watchdog);
+  // t2 runs b by 3s and waits for a; t1 hands in a at 4s and is lost before it posts; the status is
+  // overdue at 4s + 5s, seen at the next tick (+0.125s), and t2 posts it 0.2s later
+  const handed = sim(10_000, { job: 'last' }, { queueMs: 10_000 });
+  assert.equal(handed.statusBy, 'handoff');
+  assert.equal(handed.statusMs, 9325);
+  assert.equal(handed.jobs[1].endMs, 9325);
+  assert.equal(handed.conclusion, 'cancelled');
+  assert.equal(handed.watchdog, undefined);
+  // no lease: t2 ends at 3s, the run at 4s (failed: t1 lost); the watchdog waits 10s and takes 3s
+  const watched = sim(undefined, { job: 'last' }, { queueMs: 10_000 });
+  assert.equal(watched.makespanMs, 4000);
+  assert.equal(watched.conclusion, 'failure');
+  assert.equal(watched.statusBy, 'watchdog');
+  assert.equal(watched.statusMs, 17_000);
+  assert.equal(watched.complete, true);
+  assert.equal(watched.cost, sim(undefined, { job: 'last' }).cost + 1); // its minute on linux-1c
+  assert.equal(sim(undefined, { job: 'last' }).resultMs, Infinity);
+  // a runner lost mid-file without a lease: the watchdog posts failure (a file has no result)
+  const lost = sim(undefined, { job: 0, atMs: 1000 }, { queueMs: 10_000 });
+  assert.equal(lost.statusBy, 'watchdog');
+  assert.equal(lost.complete, false);
+  assert.equal(lost.statusMs, 3000 + 10_000 + 3000);
 });

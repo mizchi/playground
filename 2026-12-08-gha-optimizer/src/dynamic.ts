@@ -11,6 +11,13 @@
 // plan.leaseMs: lanes that find the queue empty wait while files are out; a lost runner's files
 // come back to the front of the queue when its lease runs out, and a waiting lane (or a job that
 // starts later) takes them. Without a lease, a lost runner's file never gets a result.
+// A plan that reports and leases: the waiting lanes also wait for the status to be posted; if the
+// lane that should post it is lost, after reportMs the first waiting lane (or the first lane to
+// ask after then) posts it instead.
+//
+// watchdog: the plan's watchdog workflow, which runs when the run ends neither successful nor
+// cancelled (a lost runner fails it), after its own queue wait, and posts the status from the
+// coordinator's results if the run did not: failure when some file has none.
 //
 // The parameters are what the emulated queue jobs showed (History.queueParams), times counted
 // from the actrun process's start.
@@ -18,7 +25,7 @@ import type { CloudRun } from './cloud.ts';
 import { drawDelays } from './cloud.ts';
 import type { CloudSummary } from './cloud.ts';
 import type { CloudModel, Delay, Plan } from './model.ts';
-import { beatMs, leaseTickMs, runnerOf } from './model.ts';
+import { beatMs, leaseTickMs, reportMs, runnerOf, watchdogRunner } from './model.ts';
 import { quantile, rng } from './random.ts';
 
 export interface QueueParams {
@@ -34,6 +41,8 @@ export interface QueueParams {
   tailMs: number;
   /** the last file's result to the commit status */
   statusMs: number;
+  /** the watchdog job's start to the status it posts */
+  watchdogMs: number;
   /**
    * subtracted from every job's time: actrun's own overhead, which a job on GitHub does not have
    * (0 to compare with the emulation, the emulator's mean to compare with the static plans' composition)
@@ -59,8 +68,13 @@ export interface QueueJobSim {
 export interface QueueSim extends Omit<CloudRun, 'jobs'> {
   /** the last file's end */
   testsDoneMs: number;
-  /** the commit status (report = status or cancel) */
+  /** the commit status (report = status or cancel), who posted it, and whether every file had a result */
   statusMs?: number;
+  statusBy?: 'lane' | 'handoff' | 'watchdog';
+  /** the run as GitHub concludes it (report plans): a lost runner fails it, a cancel request cancels it */
+  conclusion?: 'success' | 'failure' | 'cancelled';
+  /** the watchdog job, when it ran (billed in cost) */
+  watchdog?: { startMs: number; endMs: number; billedMin: number };
   /** what the plan's result waits for: the status, or the run's end (Infinity: no status comes) */
   resultMs: number;
   /** every file has a result */
@@ -74,15 +88,17 @@ type Event =
   | { t: number; kind: 'free'; job: number; lane: number; done?: string }
   | { t: number; kind: 'crash'; job: number }
   /** the lease of a lost job's files runs out */
-  | { t: number; kind: 'expire'; job: number };
+  | { t: number; kind: 'expire'; job: number }
+  /** the status is overdue (its lane was lost): the coordinator hands the duty on */
+  | { t: number; kind: 'overdue'; job: -1 };
 
-/** lose a job's runner at atMs (the simulation's own time, before offsetMs is taken off) */
-export interface SimCrash {
-  job: number;
-  atMs: number;
-}
+/**
+ * lose a job's runner at atMs (the simulation's own time, before offsetMs is taken off); job 'last':
+ * the runner of the job that hands in the last result, right then (before it posts the status)
+ */
+export type SimCrash = { job: number; atMs: number } | { job: 'last' };
 
-export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], order: string[], unitMs: (f: string) => number, p: QueueParams, crash?: SimCrash): QueueSim {
+export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], order: string[], unitMs: (f: string) => number, p: QueueParams, crash?: SimCrash, watchdog?: { queueMs: number }): QueueSim {
   if (plan.jobs.length > cloud.concurrency) throw new Error(`${plan.name}: more jobs than the concurrency limit (${cloud.concurrency}), not modelled for queue plans`);
   const lease = plan.leaseMs ?? 0;
   const events: Event[] = plan.jobs.map((_, i) => ({ t: delays[i].queueMs + p.checkMs, kind: 'check', job: i }));
@@ -92,7 +108,10 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
     events.splice(i, 0, e);
   };
   events.sort((a, b) => a.t - b.t);
-  if (crash) push({ t: crash.atMs, kind: 'crash', job: crash.job });
+  if (crash && crash.job !== 'last') push({ t: crash.atMs, kind: 'crash', job: crash.job });
+  const report = plan.report ?? 'run';
+  // under a lease, the waiting lanes wait for the status too
+  const waitReport = !!lease && report !== 'run';
   const jobs: QueueJobSim[] = plan.jobs.map((j, i) => ({ id: j.id, startMs: delays[i].queueMs, endMs: 0, skipped: false, files: [], billedMin: 0 }));
   const lanesLeft = plan.jobs.map(() => 0);
   const lastClaim = plan.jobs.map(() => 0);
@@ -105,6 +124,10 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
   /** the last time the coordinator heard from each job (check, claim, done) */
   const heard = plan.jobs.map(() => -Infinity);
   let testsDoneMs = 0;
+  /** when a lane posted the status (simulation time), and whether it took the duty over */
+  let postedAt: number | undefined;
+  let handoff = false;
+  let overdue = false;
   const end = (job: number, lane: number, t: number) => {
     lastClaim[job] = Math.max(lastClaim[job], t);
     if (--lanesLeft[job] === 0) jobs[job].endMs = lastClaim[job] + p.tailMs;
@@ -118,15 +141,34 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
     jobs[job].work![1] = Math.max(jobs[job].work![1], fin);
     push({ t: fin, kind: 'free', job, lane, done: f });
   };
+  const lose = (i: number, t: number) => {
+    dead[i] = true;
+    Object.assign(jobs[i], { endMs: t, crashed: true });
+    for (let k = parked.length - 1; k >= 0; k--) if (parked[k].job === i) parked.splice(k, 1);
+  };
+  /** a lane posts the status at t: the waiting lanes end once it says so */
+  const post = (t: number) => {
+    postedAt = t + p.statusMs;
+    for (const w of parked.splice(0)) end(w.job, w.lane, postedAt);
+  };
   while (events.length) {
     const e = events.shift()!;
+    if (e.kind === 'overdue') {
+      if (postedAt !== undefined) continue;
+      overdue = true;
+      const w = parked.shift();
+      if (w) {
+        handoff = true;
+        post(e.t);
+        end(w.job, w.lane, postedAt!);
+      }
+      continue;
+    }
     if (e.kind === 'crash') {
       const job = jobs[e.job];
       // a runner lost before it was picked up, or after its job ended, changes nothing
       if (e.t < job.startMs || (job.endMs > 0 && job.endMs <= e.t)) continue;
-      dead[e.job] = true;
-      Object.assign(job, { endMs: e.t, crashed: true });
-      for (let i = parked.length - 1; i >= 0; i--) if (parked[i].job === e.job) parked.splice(i, 1);
+      lose(e.job, e.t);
       // last heard from: its last request, or its last beat (half a beat before, on average);
       // the coordinator looks every leaseTickMs
       if (lease) push({ t: Math.max(heard[e.job], e.t - beatMs(lease) / 2) + lease + leaseTickMs / 2, kind: 'expire', job: e.job });
@@ -148,7 +190,8 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
     const cores = runnerOf(cloud, j.runner).cores;
     if (e.kind === 'check') {
       // under a lease, files still out count while no lane waits to take them back
-      const left = queue.length + (lease && parked.length === 0 ? out.size : 0);
+      // (and, once the status is overdue, the duty of posting it)
+      const left = queue.length + (lease && parked.length === 0 ? out.size + (overdue && postedAt === undefined ? 1 : 0) : 0);
       if (left === 0) {
         jobs[e.job].skipped = true;
         jobs[e.job].endMs = delays[e.job].queueMs + p.skipMs;
@@ -164,19 +207,33 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
       done.add(e.done);
       out.delete(e.done);
       testsDoneMs = Math.max(testsDoneMs, e.t);
-      if (lease && done.size === order.length) for (const w of parked.splice(0)) end(w.job, w.lane, e.t);
+      if (done.size === order.length) {
+        if (crash?.job === 'last') {
+          // the reporter is lost before it posts; the coordinator notices at a tick after reportMs
+          lose(e.job, e.t);
+          if (waitReport) push({ t: e.t + reportMs + leaseTickMs / 2, kind: 'overdue', job: -1 });
+          continue;
+        }
+        if (report !== 'run') post(e.t);
+        else if (lease) for (const w of parked.splice(0)) end(w.job, w.lane, e.t);
+      }
     }
     if (queue.length) give(e.job, e.lane, e.t);
-    else if (lease && out.size > 0) parked.push({ job: e.job, lane: e.lane });
-    else end(e.job, e.lane, e.t);
+    else if (lease && (out.size > 0 || (waitReport && done.size === order.length && postedAt === undefined && !overdue))) parked.push({ job: e.job, lane: e.lane });
+    else if (overdue && postedAt === undefined) {
+      // the first lane to ask once the status is overdue posts it
+      handoff = true;
+      post(e.t);
+      end(e.job, e.lane, postedAt!);
+    } else end(e.job, e.lane, e.t);
   }
   const complete = done.size === order.length;
   for (const job of jobs) job.endMs -= p.offsetMs;
   testsDoneMs -= p.offsetMs;
-  const report = plan.report ?? 'run';
-  // without every file's result there is no status (a lost runner's file, without a lease)
-  const statusMs = report === 'run' ? undefined : complete ? testsDoneMs + p.statusMs : Infinity;
-  if (report === 'cancel' && complete) {
+  // without every file's result no lane posts a status (a lost runner's file without a lease, or a lost reporter)
+  let statusMs = report === 'run' ? undefined : postedAt !== undefined ? postedAt - p.offsetMs : Infinity;
+  let statusBy: QueueSim['statusBy'] = report === 'run' || postedAt === undefined ? undefined : handoff ? 'handoff' : 'lane';
+  if (report === 'cancel' && postedAt !== undefined) {
     const at = statusMs! + cloud.cancelMs;
     for (const job of jobs) {
       if (job.startMs > at) Object.assign(job, { cancelled: 'queued', endMs: at, skipped: false });
@@ -189,7 +246,25 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
     cost += job.billedMin * runnerOf(cloud, plan.jobs[i].runner).rate;
   }
   const makespanMs = Math.max(...jobs.map((j) => j.endMs));
-  return { makespanMs, testsDoneMs: complete ? testsDoneMs : Infinity, statusMs, resultMs: statusMs ?? makespanMs, complete, billedMin: jobs.reduce((a, j) => a + j.billedMin, 0), cost, jobs };
+  const sim: QueueSim = { makespanMs, testsDoneMs: complete ? testsDoneMs : Infinity, statusMs, resultMs: 0, complete, billedMin: jobs.reduce((a, j) => a + j.billedMin, 0), cost, jobs };
+  if (report !== 'run') {
+    sim.conclusion = report === 'cancel' && postedAt !== undefined ? 'cancelled' : jobs.some((j) => j.crashed) ? 'failure' : 'success';
+    if (watchdog && sim.conclusion === 'failure') {
+      const startMs = makespanMs + watchdog.queueMs;
+      const endMs = startMs + p.watchdogMs - p.offsetMs;
+      const billedMin = Math.ceil(Math.max(1, endMs - startMs) / 60000);
+      sim.watchdog = { startMs, endMs, billedMin };
+      sim.billedMin += billedMin;
+      sim.cost += billedMin * runnerOf(cloud, watchdogRunner).rate;
+      if (statusMs === Infinity) {
+        statusMs = endMs;
+        statusBy = 'watchdog';
+      }
+    }
+    Object.assign(sim, { statusMs, statusBy });
+  }
+  sim.resultMs = statusMs ?? makespanMs;
+  return sim;
 }
 
 /** Monte Carlo of a queue plan (the same seed draws the same waits as cloudSummary). */

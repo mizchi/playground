@@ -2,11 +2,12 @@
 // node src/cli.ts plan [cloud flags]     candidates with predicted p50/p90/cost, and the Pareto front
 // node src/cli.ts validate [cloud flags] each saved run: predicted vs measured job times (history
 //                                        from the other runs), and the cloud outcome of both
-// node src/cli.ts race [--draws 6] [--seed 1] [--crash t2:3[:1]] <plan>...
+// node src/cli.ts race [--draws 6] [--seed 1] [--crash t2:3[:1] | last] <plan>...
 //                                        run the plans at once on emulated runners, each job after
 //                                        its own drawn queue wait and setup (the same draws for
 //                                        every plan), save to results/races/; --crash loses job
-//                                        t2's runner 1s after its 3rd file
+//                                        t2's runner 1s after its 3rd file, or (last) the runner
+//                                        that hands in the last result, before it posts the status
 // node src/cli.ts race-report [cloud flags]
 //                                        each race: measured vs predicted makespan (history from
 //                                        the other runs and races), and the plans side by side
@@ -21,11 +22,11 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { cloudSummary, drawDelays } from './cloud.ts';
+import { cloudSummary, drawDelays, drawWatchdogQueue } from './cloud.ts';
 import { simulateQueue } from './dynamic.ts';
 import { emulate, race } from './emulator.ts';
 import type { Crash, EmulatedRun, RaceRun } from './emulator.ts';
-import { defaultCloud, runnerOf } from './model.ts';
+import { defaultCloud, runnerOf, watchdogRunner } from './model.ts';
 import type { CloudModel, Report } from './model.ts';
 import { candidates, evaluate, pareto, parseShape, buildPlan } from './planner.ts';
 import { History, loadFixture, queueOrder } from './predict.ts';
@@ -130,7 +131,7 @@ if (cmd === 'emulate') {
   let crash: Crash | undefined;
   if (values.crash) {
     const [job, after, delay] = values.crash.split(':');
-    crash = { job, afterClaims: Number(after ?? 3), delayMs: Number(delay ?? 1) * 1000 };
+    crash = job === 'last' ? { job, afterClaims: 0, delayMs: 0 } : { job, afterClaims: Number(after ?? 3), delayMs: Number(delay ?? 1) * 1000 };
   }
   for (let d = 0; d < draws; d++) {
     // rotate the plans' order from draw to draw, so that drift does not favour one
@@ -144,19 +145,24 @@ if (cmd === 'emulate') {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const draw = { seed, index: d, queue: `${values['queue-s']}s σ${values['queue-sigma']} corr ${values['queue-corr']}`, setup: `${values['setup-s']}s σ${values['setup-sigma']}` };
       const tag = `${stamp}-d${d}-${name}${crash ? `-crash-${crash.job}` : ''}`;
-      const run = await race(plan, cloud, repo, join(root, 'work/race', tag), join(root, 'work/cache'), delays, order, draw, crash);
+      // the watchdog workflow's queue wait (a run of its own, after the plan's)
+      const watchdogQueueMs = drawWatchdogQueue(cloud, rng(seed * 1000 + d + 500));
+      const run = await race(plan, cloud, repo, join(root, 'work/race', tag), join(root, 'work/cache'), delays, order, draw, crash, watchdogQueueMs);
       writeFileSync(join(racesDir, `${tag}.json`), JSON.stringify(run, null, 2) + '\n');
       // queue plans: the coordinator's first results (a lost runner may not have printed its files)
       const ran = run.events ? run.events.filter((e) => e.kind === 'done' && !e.dup).map((e) => e.file!) : run.jobs.flatMap((j) => j.units.map((u) => u.path));
       const bad = run.jobs.filter((j) => !j.ok).map((j) => j.id);
       const missing = ran.length !== fx.files.length || new Set(ran).size !== fx.files.length;
       const what = (j: RaceRun['jobs'][number]) =>
-        j.crashed ? `LOST at ${s(run.crash!.atMs!)} (${j.units.length} files)` : j.cancelled ? `cancelled (${j.cancelled}, ${j.units.length} files)` : j.skipped ? 'skipped' : `${j.units.length} files`;
+        j.crashed ? `LOST at ${s(run.crash!.atMs!)} (${j.units.length} files${run.crash!.job === 'last' ? ', the reporter' : ''})` : j.cancelled ? `cancelled (${j.cancelled}, ${j.units.length} files)` : j.skipped ? 'skipped' : `${j.units.length} files`;
       const expired = (run.events ?? []).filter((e) => e.kind === 'expire').map((e) => `${e.file} of ${e.job} back at ${s(e.t)}`);
       const dups = (run.events ?? []).filter((e) => e.kind === 'done' && e.dup).length;
       const jobs = run.jobs.map((j) => `${j.id} q ${s(j.delay.queueMs)} setup ${s(j.delay.setupMs)} end ${s(j.endMs)} ${what(j)}`).join(', ');
-      const status = !run.api ? '' : run.statusMs === undefined ? ' (NO STATUS)' : ` (status ${s(run.statusMs)} ${run.api.find((e) => e.kind === 'status')!.state})`;
-      console.log(`d${d} ${name}: ${s(run.makespanMs)}${status}; ${jobs}${bad.length ? `; FAILED ${bad.join(' ')}` : ''}${missing ? `; RAN ${ran.length} files (${new Set(ran).size} distinct) of ${fx.files.length}` : ''}${expired.length ? `; ${expired.join(', ')}` : ''}${dups ? `; ${dups} duplicate results` : ''}`);
+      const st = run.api?.find((e) => e.kind === 'status');
+      const status = !run.api ? '' : !st ? ' (NO STATUS)' : ` (status ${s(st.t)} ${st.state} by ${run.statusBy}${run.statusBy === 'lane' ? '' : `: ${st.description}`})`;
+      const wd = run.watchdog;
+      const watch = !wd ? '' : !wd.ran ? `; watchdog skipped (${wd.conclusion})` : `; watchdog (${wd.conclusion}) q ${s(wd.queueMs)} ${s(wd.spawnMs!)}-${s(wd.endMs!)} ${wd.state ?? 'found the status'}${wd.ok ? '' : ' FAILED'}`;
+      console.log(`d${d} ${name}: ${s(run.makespanMs)}${status}; ${jobs}${bad.length ? `; FAILED ${bad.join(' ')}` : ''}${missing ? `; RAN ${ran.length} files (${new Set(ran).size} distinct) of ${fx.files.length}` : ''}${expired.length ? `; ${expired.join(', ')}` : ''}${dups ? `; ${dups} duplicate results` : ''}${watch}`);
     }
   }
 } else if (cmd === 'race-report') {
@@ -164,7 +170,7 @@ if (cmd === 'emulate') {
   const races = loadRaces();
   const runs = loadRuns();
   // measured / predicted = what the result waits for: the run's end, or the commit status
-  const rows: { scenario: string; draw: string; plan: string; measured: number; predicted: number; runEnd: number; predictedRunEnd: number; cost: number; predictedCost: number }[] = [];
+  const rows: { scenario: string; draw: string; plan: string; measured: number; predicted: number; by: string; runEnd: number; predictedRunEnd: number; cost: number; predictedCost: number }[] = [];
   for (const run of races) {
     const { h, fx } = historyOf([...runs, ...races.filter((r) => r.file !== run.file)]);
     // a job the cancellation dropped from the queue was never spawned: its drawn wait stands in
@@ -173,14 +179,19 @@ if (cmd === 'emulate') {
     let predicted: number;
     let predictedRunEnd: number;
     let predictedCost: number;
+    // who posted the status, measured / predicted (report plans)
+    let by = '';
     if (run.plan.jobs.some((j) => j.queue)) {
       const c = { ...cloud, cancelMs: run.cancelMs ?? cloud.cancelMs };
       // a lost runner: at the time it was killed
-      const crash = run.crash ? { job: run.plan.jobs.findIndex((j) => j.id === run.crash!.job), atMs: run.crash.atMs! } : undefined;
-      const sim = simulateQueue(run.plan, c, run.jobs.map((j) => ({ queueMs: start(j), setupMs: j.delay.setupMs })), run.order!, (f) => h.unitMs(f), h.queueParams('emulation'), crash);
+      // (the reporter: when it hands in the last result)
+      const crash = !run.crash ? undefined : run.crash.job === 'last' ? { job: 'last' as const } : { job: run.plan.jobs.findIndex((j) => j.id === run.crash!.job), atMs: run.crash.atMs! };
+      const watchdog = run.watchdog ? { queueMs: run.watchdog.queueMs } : undefined;
+      const sim = simulateQueue(run.plan, c, run.jobs.map((j) => ({ queueMs: start(j), setupMs: j.delay.setupMs })), run.order!, (f) => h.unitMs(f), h.queueParams('emulation'), crash, watchdog);
       predicted = sim.resultMs;
       predictedRunEnd = sim.makespanMs;
       predictedCost = sim.cost;
+      if (run.api) by = `${run.statusBy ?? 'none'} / ${sim.statusBy ?? 'none'}`;
     } else {
       const ends = run.plan.jobs.map((pj, i) => {
         const j = run.jobs[i];
@@ -190,16 +201,17 @@ if (cmd === 'emulate') {
       predictedCost = ends.reduce((a, e) => a + billed(e.end - start(e.j), e.j.runner), 0);
     }
     // a job dropped from the queue is not billed
-    const cost = run.jobs.reduce((a, j) => a + (j.spawnMs === null ? 0 : billed(j.endMs - j.spawnMs, j.runner)), 0);
+    const wd = run.watchdog;
+    const cost = run.jobs.reduce((a, j) => a + (j.spawnMs === null ? 0 : billed(j.endMs - j.spawnMs, j.runner)), 0) + (wd?.ran ? billed(wd.endMs! - wd.spawnMs!, watchdogRunner) : 0);
     // a plan that reports a status but got none (a lost runner's file without a lease): Infinity
     const measured = run.plan.report && run.plan.report !== 'run' ? (run.statusMs ?? Infinity) : run.makespanMs;
-    const plan = `${run.plan.name}${run.crash ? ` (${run.crash.job} lost)` : ''}`;
-    rows.push({ scenario: `queue ${run.draw.queue}, setup ${run.draw.setup}, seed ${run.draw.seed}`, draw: `d${run.draw.index}`, plan, measured, predicted, runEnd: run.makespanMs, predictedRunEnd, cost, predictedCost });
+    const plan = `${run.plan.name}${run.crash ? ` (${run.crash.job === 'last' ? 'reporter' : run.crash.job} lost)` : ''}`;
+    rows.push({ scenario: `queue ${run.draw.queue}, setup ${run.draw.setup}, seed ${run.draw.seed}`, draw: `d${run.draw.index}`, plan, measured, predicted, by, runEnd: run.makespanMs, predictedRunEnd, cost, predictedCost });
   }
   const s = (ms: number) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : 'none');
   const err = (a: number, b: number) => (!Number.isFinite(a) || !Number.isFinite(b) ? (a === b ? 'ok' : 'MISS') : `${a >= b ? '+' : ''}${(((a - b) / b) * 100).toFixed(1)}%`);
-  console.log('| queue wait | draw | plan | result: measured | predicted | error | run end: measured | predicted | cost: measured | predicted |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|');
-  for (const r of rows) console.log(`| ${r.scenario.split(',')[0].replace('queue ', '')} | ${r.draw} | ${r.plan} | ${s(r.measured)} | ${s(r.predicted)} | ${err(r.predicted, r.measured)} | ${s(r.runEnd)} | ${s(r.predictedRunEnd)} | ${r.cost} | ${r.predictedCost} |`);
+  console.log('| queue wait | draw | plan | result: measured | predicted | error | status by | run end: measured | predicted | cost: measured | predicted |\n|---|---|---|---:|---:|---:|---|---:|---:|---:|---:|');
+  for (const r of rows) console.log(`| ${r.scenario.split(',')[0].replace('queue ', '')} | ${r.draw} | ${r.plan} | ${s(r.measured)} | ${s(r.predicted)} | ${err(r.predicted, r.measured)} | ${r.by} | ${s(r.runEnd)} | ${s(r.predictedRunEnd)} | ${r.cost} | ${r.predictedCost} |`);
   const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
   // the plans side by side, per scenario (the same draws for every plan)
   for (const sc of [...new Set(rows.map((r) => r.scenario))]) {
