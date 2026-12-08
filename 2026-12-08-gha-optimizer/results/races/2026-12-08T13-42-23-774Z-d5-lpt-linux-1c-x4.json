@@ -1,0 +1,729 @@
+{
+  "plan": {
+    "name": "lpt-linux-1c-x4",
+    "jobs": [
+      {
+        "id": "t1",
+        "runner": "linux-1c",
+        "files": [
+          "tests/area1/t07.test.ts",
+          "tests/area2/t02.test.ts",
+          "tests/area2/t04.test.ts",
+          "tests/area2/t07.test.ts",
+          "tests/area2/t08.test.ts",
+          "tests/area3/t01.test.ts",
+          "tests/area3/t04.test.ts",
+          "tests/area3/t07.test.ts",
+          "tests/area4/t08.test.ts",
+          "tests/area5/t03.test.ts",
+          "tests/area6/t04.test.ts",
+          "tests/area6/t05.test.ts",
+          "tests/area7/t01.test.ts",
+          "tests/area7/t04.test.ts",
+          "tests/area7/t07.test.ts",
+          "tests/area8/t08.test.ts"
+        ]
+      },
+      {
+        "id": "t2",
+        "runner": "linux-1c",
+        "files": [
+          "tests/area1/t01.test.ts",
+          "tests/area1/t02.test.ts",
+          "tests/area1/t03.test.ts",
+          "tests/area1/t04.test.ts",
+          "tests/area1/t05.test.ts",
+          "tests/area4/t01.test.ts",
+          "tests/area4/t03.test.ts",
+          "tests/area4/t04.test.ts",
+          "tests/area4/t07.test.ts",
+          "tests/area5/t08.test.ts",
+          "tests/area6/t01.test.ts",
+          "tests/area6/t02.test.ts",
+          "tests/area6/t07.test.ts",
+          "tests/area8/t01.test.ts",
+          "tests/area8/t03.test.ts",
+          "tests/area8/t06.test.ts"
+        ]
+      },
+      {
+        "id": "t3",
+        "runner": "linux-1c",
+        "files": [
+          "tests/area2/t01.test.ts",
+          "tests/area2/t03.test.ts",
+          "tests/area2/t05.test.ts",
+          "tests/area2/t06.test.ts",
+          "tests/area3/t03.test.ts",
+          "tests/area3/t05.test.ts",
+          "tests/area4/t02.test.ts",
+          "tests/area5/t06.test.ts",
+          "tests/area5/t07.test.ts",
+          "tests/area6/t08.test.ts",
+          "tests/area7/t02.test.ts",
+          "tests/area7/t03.test.ts",
+          "tests/area7/t05.test.ts",
+          "tests/area8/t02.test.ts",
+          "tests/area8/t04.test.ts",
+          "tests/area8/t07.test.ts"
+        ]
+      },
+      {
+        "id": "t4",
+        "runner": "linux-1c",
+        "files": [
+          "tests/area1/t06.test.ts",
+          "tests/area1/t08.test.ts",
+          "tests/area3/t02.test.ts",
+          "tests/area3/t06.test.ts",
+          "tests/area3/t08.test.ts",
+          "tests/area4/t05.test.ts",
+          "tests/area4/t06.test.ts",
+          "tests/area5/t01.test.ts",
+          "tests/area5/t02.test.ts",
+          "tests/area5/t04.test.ts",
+          "tests/area5/t05.test.ts",
+          "tests/area6/t03.test.ts",
+          "tests/area6/t06.test.ts",
+          "tests/area7/t06.test.ts",
+          "tests/area7/t08.test.ts",
+          "tests/area8/t05.test.ts"
+        ]
+      }
+    ]
+  },
+  "startedAt": "2026-12-08T13:42:23.832Z",
+  "draw": {
+    "seed": 1,
+    "index": 5,
+    "queue": "8s σ1 corr 0",
+    "setup": "20s σ0.3"
+  },
+  "jobs": [
+    {
+      "id": "t1",
+      "runner": "linux-1c",
+      "cores": 1,
+      "files": [
+        "tests/area1/t07.test.ts",
+        "tests/area2/t02.test.ts",
+        "tests/area2/t04.test.ts",
+        "tests/area2/t07.test.ts",
+        "tests/area2/t08.test.ts",
+        "tests/area3/t01.test.ts",
+        "tests/area3/t04.test.ts",
+        "tests/area3/t07.test.ts",
+        "tests/area4/t08.test.ts",
+        "tests/area5/t03.test.ts",
+        "tests/area6/t04.test.ts",
+        "tests/area6/t05.test.ts",
+        "tests/area7/t01.test.ts",
+        "tests/area7/t04.test.ts",
+        "tests/area7/t07.test.ts",
+        "tests/area8/t08.test.ts"
+      ],
+      "wallMs": 51212.335301999934,
+      "steps": [
+        {
+          "id": "t1/step_1",
+          "status": "success",
+          "ms": 54
+        },
+        {
+          "id": "t1/step_2",
+          "status": "success",
+          "ms": 27
+        },
+        {
+          "id": "t1/step_3",
+          "status": "success",
+          "ms": 22
+        },
+        {
+          "id": "t1/step_4",
+          "status": "success",
+          "ms": 1107
+        },
+        {
+          "id": "t1/emulated-setup",
+          "status": "success",
+          "ms": 17647
+        },
+        {
+          "id": "t1/test",
+          "status": "success",
+          "ms": 31690
+        },
+        {
+          "id": "t1/step_3__post",
+          "status": "success",
+          "ms": 81
+        },
+        {
+          "id": "t1/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area1/t07.test.ts",
+          "ms": 8977.551513671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t02.test.ts",
+          "ms": 3206.056396484375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t04.test.ts",
+          "ms": 1535.030517578125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t07.test.ts",
+          "ms": 1777.579345703125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t08.test.ts",
+          "ms": 2461.0234375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t01.test.ts",
+          "ms": 1169.1240234375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t04.test.ts",
+          "ms": 749.40625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t07.test.ts",
+          "ms": 1062.388427734375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t08.test.ts",
+          "ms": 340.549072265625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t03.test.ts",
+          "ms": 2795.442626953125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t04.test.ts",
+          "ms": 333.301513671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t05.test.ts",
+          "ms": 559.427734375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t01.test.ts",
+          "ms": 135.463623046875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t04.test.ts",
+          "ms": 411.15625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t07.test.ts",
+          "ms": 87.348388671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t08.test.ts",
+          "ms": 3911.850341796875,
+          "status": "passed"
+        }
+      ],
+      "ok": true,
+      "delay": {
+        "queueMs": 2934.329719524982,
+        "setupMs": 17631.725913505077
+      },
+      "spawnMs": 2936.6800029999577,
+      "endMs": 54149.01530499989,
+      "skipped": false
+    },
+    {
+      "id": "t2",
+      "runner": "linux-1c",
+      "cores": 1,
+      "files": [
+        "tests/area1/t01.test.ts",
+        "tests/area1/t02.test.ts",
+        "tests/area1/t03.test.ts",
+        "tests/area1/t04.test.ts",
+        "tests/area1/t05.test.ts",
+        "tests/area4/t01.test.ts",
+        "tests/area4/t03.test.ts",
+        "tests/area4/t04.test.ts",
+        "tests/area4/t07.test.ts",
+        "tests/area5/t08.test.ts",
+        "tests/area6/t01.test.ts",
+        "tests/area6/t02.test.ts",
+        "tests/area6/t07.test.ts",
+        "tests/area8/t01.test.ts",
+        "tests/area8/t03.test.ts",
+        "tests/area8/t06.test.ts"
+      ],
+      "wallMs": 52992.6983419999,
+      "steps": [
+        {
+          "id": "t2/step_1",
+          "status": "success",
+          "ms": 49
+        },
+        {
+          "id": "t2/step_2",
+          "status": "success",
+          "ms": 28
+        },
+        {
+          "id": "t2/step_3",
+          "status": "success",
+          "ms": 21
+        },
+        {
+          "id": "t2/step_4",
+          "status": "success",
+          "ms": 1118
+        },
+        {
+          "id": "t2/emulated-setup",
+          "status": "success",
+          "ms": 19817
+        },
+        {
+          "id": "t2/test",
+          "status": "success",
+          "ms": 31266
+        },
+        {
+          "id": "t2/step_3__post",
+          "status": "success",
+          "ms": 88
+        },
+        {
+          "id": "t2/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area1/t01.test.ts",
+          "ms": 3532.916748046875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t02.test.ts",
+          "ms": 1130.924560546875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t03.test.ts",
+          "ms": 2642.57861328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t04.test.ts",
+          "ms": 1755.07763671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t05.test.ts",
+          "ms": 1033.76318359375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t01.test.ts",
+          "ms": 193.496826171875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t03.test.ts",
+          "ms": 486.36328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t04.test.ts",
+          "ms": 440.91064453125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t07.test.ts",
+          "ms": 1430.199462890625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t08.test.ts",
+          "ms": 3060.337890625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t01.test.ts",
+          "ms": 400.187255859375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t02.test.ts",
+          "ms": 263.104736328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t07.test.ts",
+          "ms": 727.77197265625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t01.test.ts",
+          "ms": 2060.975830078125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t03.test.ts",
+          "ms": 5924.1240234375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t06.test.ts",
+          "ms": 4068.3701171875,
+          "status": "passed"
+        }
+      ],
+      "ok": true,
+      "delay": {
+        "queueMs": 27422.397605930757,
+        "setupMs": 19802.266899973052
+      },
+      "spawnMs": 27438.090927999932,
+      "endMs": 80430.78926999983,
+      "skipped": false
+    },
+    {
+      "id": "t3",
+      "runner": "linux-1c",
+      "cores": 1,
+      "files": [
+        "tests/area2/t01.test.ts",
+        "tests/area2/t03.test.ts",
+        "tests/area2/t05.test.ts",
+        "tests/area2/t06.test.ts",
+        "tests/area3/t03.test.ts",
+        "tests/area3/t05.test.ts",
+        "tests/area4/t02.test.ts",
+        "tests/area5/t06.test.ts",
+        "tests/area5/t07.test.ts",
+        "tests/area6/t08.test.ts",
+        "tests/area7/t02.test.ts",
+        "tests/area7/t03.test.ts",
+        "tests/area7/t05.test.ts",
+        "tests/area8/t02.test.ts",
+        "tests/area8/t04.test.ts",
+        "tests/area8/t07.test.ts"
+      ],
+      "wallMs": 52691.21918200003,
+      "steps": [
+        {
+          "id": "t3/step_1",
+          "status": "success",
+          "ms": 48
+        },
+        {
+          "id": "t3/step_2",
+          "status": "success",
+          "ms": 27
+        },
+        {
+          "id": "t3/step_3",
+          "status": "success",
+          "ms": 19
+        },
+        {
+          "id": "t3/step_4",
+          "status": "success",
+          "ms": 1211
+        },
+        {
+          "id": "t3/emulated-setup",
+          "status": "success",
+          "ms": 18869
+        },
+        {
+          "id": "t3/test",
+          "status": "success",
+          "ms": 31855
+        },
+        {
+          "id": "t3/step_3__post",
+          "status": "success",
+          "ms": 75
+        },
+        {
+          "id": "t3/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area2/t01.test.ts",
+          "ms": 2273.5478515625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t03.test.ts",
+          "ms": 5675.6376953125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t05.test.ts",
+          "ms": 3793.46435546875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t06.test.ts",
+          "ms": 1347.810302734375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t03.test.ts",
+          "ms": 547.28662109375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t05.test.ts",
+          "ms": 1014.537841796875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t02.test.ts",
+          "ms": 430.198486328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t06.test.ts",
+          "ms": 3162.586669921875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t07.test.ts",
+          "ms": 2689.961669921875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t08.test.ts",
+          "ms": 749.7109375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t02.test.ts",
+          "ms": 364.39501953125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t03.test.ts",
+          "ms": 314.947509765625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t05.test.ts",
+          "ms": 134.828125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t02.test.ts",
+          "ms": 4494.328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t04.test.ts",
+          "ms": 1227.489990234375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t07.test.ts",
+          "ms": 1514.92626953125,
+          "status": "passed"
+        }
+      ],
+      "ok": true,
+      "delay": {
+        "queueMs": 11489.483366039472,
+        "setupMs": 18854.74202381404
+      },
+      "spawnMs": 11490.321088999975,
+      "endMs": 64181.540271000005,
+      "skipped": false
+    },
+    {
+      "id": "t4",
+      "runner": "linux-1c",
+      "cores": 1,
+      "files": [
+        "tests/area1/t06.test.ts",
+        "tests/area1/t08.test.ts",
+        "tests/area3/t02.test.ts",
+        "tests/area3/t06.test.ts",
+        "tests/area3/t08.test.ts",
+        "tests/area4/t05.test.ts",
+        "tests/area4/t06.test.ts",
+        "tests/area5/t01.test.ts",
+        "tests/area5/t02.test.ts",
+        "tests/area5/t04.test.ts",
+        "tests/area5/t05.test.ts",
+        "tests/area6/t03.test.ts",
+        "tests/area6/t06.test.ts",
+        "tests/area7/t06.test.ts",
+        "tests/area7/t08.test.ts",
+        "tests/area8/t05.test.ts"
+      ],
+      "wallMs": 45383.69945199997,
+      "steps": [
+        {
+          "id": "t4/step_1",
+          "status": "success",
+          "ms": 53
+        },
+        {
+          "id": "t4/step_2",
+          "status": "success",
+          "ms": 26
+        },
+        {
+          "id": "t4/step_3",
+          "status": "success",
+          "ms": 20
+        },
+        {
+          "id": "t4/step_4",
+          "status": "success",
+          "ms": 1118
+        },
+        {
+          "id": "t4/emulated-setup",
+          "status": "success",
+          "ms": 11934
+        },
+        {
+          "id": "t4/test",
+          "status": "success",
+          "ms": 31567
+        },
+        {
+          "id": "t4/step_3__post",
+          "status": "success",
+          "ms": 86
+        },
+        {
+          "id": "t4/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area1/t06.test.ts",
+          "ms": 5309.1337890625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t08.test.ts",
+          "ms": 1607.123779296875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t02.test.ts",
+          "ms": 842.758056640625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t06.test.ts",
+          "ms": 1253.219482421875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t08.test.ts",
+          "ms": 640.828369140625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t05.test.ts",
+          "ms": 1235.779296875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t06.test.ts",
+          "ms": 365.857666015625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t01.test.ts",
+          "ms": 2844.150390625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t02.test.ts",
+          "ms": 2386.138916015625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t04.test.ts",
+          "ms": 2712.2451171875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t05.test.ts",
+          "ms": 4897.807373046875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t03.test.ts",
+          "ms": 483.6328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t06.test.ts",
+          "ms": 853.006103515625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t06.test.ts",
+          "ms": 255.036376953125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t08.test.ts",
+          "ms": 256.9560546875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t05.test.ts",
+          "ms": 3416.970458984375,
+          "status": "passed"
+        }
+      ],
+      "ok": true,
+      "delay": {
+        "queueMs": 10353.444713464805,
+        "setupMs": 11920.614707711611
+      },
+      "spawnMs": 10360.449079999933,
+      "endMs": 55744.148531999905,
+      "skipped": false
+    }
+  ],
+  "makespanMs": 80430.78926999983
+}
