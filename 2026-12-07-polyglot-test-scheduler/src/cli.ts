@@ -179,9 +179,9 @@ function analyze(st: Setup): string {
   out.push(`service startup: ${svc || '(none observed)'}`);
   // work above is at the anchor k; f(k) scales it
   const stretch = Object.entries(st.history.data.stretch ?? {}).map(
-    ([s, v]) => `${s} k=${v.anchor}: 1${Object.entries(v.f).map(([k, f]) => `, k=${k}: ${f.f.toFixed(2)}${f.cold ? ' (cold)' : ''}`).join('')}`,
+    ([s, v]) => `${s} n=${v.anchor}: 1${Object.entries(v.f).map(([k, f]) => `, n=${k}: ${f.f.toFixed(2)}${f.cold ? ' (cold)' : ''}`).join('')}`,
   );
-  out.push(`unit stretch f(k): ${stretch.join('; ') || '(none observed)'}`);
+  out.push(`unit stretch f(n), n = the suite's workers at once: ${stretch.join('; ') || '(none observed)'}`);
   return out.join('\n');
 }
 

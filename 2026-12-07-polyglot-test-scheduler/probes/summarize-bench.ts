@@ -43,7 +43,7 @@ for (const [label, rs] of group(strat, (r) => r.label)) {
 }
 
 if (strat.some((r) => r.est_flat !== undefined)) {
-  console.log('\n### the same plans estimated with unit durations that do not depend on k (the stretch f(k) ignored)\n\n| strategy | actual (median) | estimated | error | flat | error |\n|---|---:|---:|---:|---:|---:|');
+  console.log('\n### the same plans estimated with unit durations that do not depend on k (the stretch f(n) ignored)\n\n| strategy | actual (median) | estimated | error | flat | error |\n|---|---:|---:|---:|---:|---:|');
   for (const [label, rs] of group(strat, (r) => r.label)) {
     const m = median(rs.map((r) => r.wallMs));
     const e = median(rs.map((r) => r.estMs));

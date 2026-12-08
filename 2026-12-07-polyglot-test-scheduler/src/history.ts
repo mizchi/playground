@@ -15,10 +15,10 @@
 // contention correction (1.12x, 1.46x, 1.80x before it). The correction takes
 // out the time spent waiting for a CPU; what is left is more work per unit
 // (e2e used 8.3s of CPU at k = 1, 11.2s at k = 4) and waiting for something
-// else. It is the same with the workers in separate invocations: e2e split in
-// 3 batches of k = 1 run side by side took 1.24-1.48x (with 1.5-1.9 other e2e
-// workers on average) at rates near 0.9, and 0.87-0.94x next to 2 Playwright
-// workers. So the history keeps, per suite, the stretch f(n): a unit's
+// else. It is the same with the workers in separate invocations: of e2e split
+// in 3 batches of k = 1 run side by side, the two that started later took
+// 1.06-1.48x (5 of 6 over 1.24; 1.5-1.9 other e2e workers on average) at rates
+// near 0.9, and e2e took 0.87-0.94x next to 2 Playwright workers. So the history keeps, per suite, the stretch f(n): a unit's
 // duration with n of the suite's workers running over its duration at the
 // anchor n, the first n the suite was seen at (f = 1 there). One batch alone
 // has n = k. Unit durations are stored at the anchor (observed / f(n)), and a

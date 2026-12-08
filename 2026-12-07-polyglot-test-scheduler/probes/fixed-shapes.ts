@@ -1,5 +1,5 @@
 // Run plans with pinned shapes and compare the actual makespan with the estimate,
-// with the stretch f(k) and without it (estFlatMs in plan.json).
+// with the stretch f(n) and without it (estFlatMs in plan.json).
 //
 //   node probes/fixed-shapes.ts [reps=3] '<label>|<shapes>|<admit>' ...
 //   e.g. 'rigid k=4|vitest=1x3,playwright=1x4,e2e=1x3,pytest=1x1,go=1x4|1'
@@ -33,7 +33,7 @@ for (let rep = 0; rep < reps; rep++)
   }
 const s = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 const err = (e: number, a: number) => `${e >= a ? '+' : ''}${(((e - a) / a) * 100).toFixed(0)}%`;
-console.log('| plan | shapes, admit | actual (median) | runs | with f(k) | error | flat | error |\n|---|---|---:|---|---:|---:|---:|---:|');
+console.log('| plan | shapes, admit | actual (median) | runs | with f(n) | error | flat | error |\n|---|---|---:|---|---:|---:|---:|---:|');
 for (const p of plans) {
   const rs = rows.filter((r) => r.label === p.label);
   const a = med(rs.map((r) => r.wallMs));
