@@ -21,16 +21,21 @@ export interface PlanShape {
   split: Split;
   /** queue plans: how the result is reported (run = when every job has ended) */
   report?: Report;
+  /** queue plans: the coordinator's lease, in ms (see Plan.leaseMs) */
+  leaseMs?: number;
 }
 
-export const shapeName = (s: PlanShape) => `${s.split}-${s.runner}-x${s.jobs}${s.workers ? `-w${s.workers}` : ''}${s.report && s.report !== 'run' ? `-${s.report}` : ''}`;
+export const shapeName = (s: PlanShape) =>
+  `${s.split}-${s.runner}-x${s.jobs}${s.workers ? `-w${s.workers}` : ''}${s.report && s.report !== 'run' ? `-${s.report}` : ''}${s.leaseMs ? `-lease${s.leaseMs / 1000}` : ''}`;
 
-/** "lpt-linux-2c-x4-w2" -> shape; queue plans may end in -status or -cancel */
+/** "lpt-linux-2c-x4-w2" -> shape; queue plans may end in -status or -cancel, then -leaseS (seconds) */
 export function parseShape(name: string): PlanShape {
-  const m = /^(shard|name|lpt|queue)-(.+?)-x(\d+)(?:-w(\d+))?(?:-(status|cancel))?$/.exec(name);
-  if (!m) throw new Error(`bad plan name ${name} (want split-runner-xN[-wK], e.g. lpt-linux-2c-x4, queue-linux-2c-x4-cancel)`);
-  if (m[5] && m[1] !== 'queue') throw new Error(`${name}: only queue plans report a status`);
-  return { split: m[1] as Split, runner: m[2], jobs: Number(m[3]), workers: m[4] ? Number(m[4]) : undefined, report: m[5] as Report | undefined };
+  const m = /^(shard|name|lpt|queue)-(.+?)-x(\d+)(?:-w(\d+))?(?:-(status|cancel))?(?:-lease(\d+))?$/.exec(name);
+  if (!m) throw new Error(`bad plan name ${name} (want split-runner-xN[-wK], e.g. lpt-linux-2c-x4, queue-linux-2c-x4-cancel-lease10)`);
+  if ((m[5] || m[6]) && m[1] !== 'queue') throw new Error(`${name}: only queue plans report a status or have a lease`);
+  const shape: PlanShape = { split: m[1] as Split, runner: m[2], jobs: Number(m[3]), workers: m[4] ? Number(m[4]) : undefined, report: m[5] as Report | undefined };
+  if (m[6]) shape.leaseMs = Number(m[6]) * 1000;
+  return shape;
 }
 
 /** Split the suite's files into the jobs of a shape. */
@@ -60,6 +65,7 @@ export function buildPlan(shape: PlanShape, fx: Fixture, history: History): Plan
   }
   const plan: Plan = { name: shapeName(shape), jobs: jobs.filter((j) => j.shard || j.queue || j.files.length) };
   if (shape.report && shape.report !== 'run') plan.report = shape.report;
+  if (shape.leaseMs) plan.leaseMs = shape.leaseMs;
   return plan;
 }
 

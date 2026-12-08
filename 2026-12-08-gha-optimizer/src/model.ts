@@ -39,7 +39,19 @@ export interface Plan {
   name: string;
   jobs: JobSpec[];
   report?: Report;
+  /**
+   * queue plans: a job's files go back to the queue when the job has not been heard from for this
+   * long (it beats every leaseMs / 5), and lanes that find the queue empty wait while files are
+   * still out, to take them if they come back. Without it, a lost runner's file never gets a result
+   */
+  leaseMs?: number;
 }
+
+/** how often a queue job beats under a lease, and how often the coordinator looks for expired ones */
+export const beatMs = (leaseMs: number) => leaseMs / 5;
+export const leaseTickMs = 250;
+/** a parked claim is answered "ask again" after this long, so that no request waits for minutes */
+export const parkMs = 20_000;
 
 /** median * exp(sigma * N(0, 1)), in ms */
 export interface LogNormal {

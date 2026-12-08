@@ -123,3 +123,55 @@ test('the coordinator tells the lane that brings the last first result, with the
     await q.close();
   }
 });
+
+test('under a lease, a lost runner\'s file comes back and a waiting lane takes it; without one, no status comes', () => {
+  const c = fixed();
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const ms: Record<string, number> = { a: 4000, b: 3000, c: 2000, d: 1000 };
+  const jobs = ['t1', 't2'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
+  const sim = (leaseMs?: number) => simulateQueue({ name: 'q', jobs, report: 'status', leaseMs }, c, [0, 0].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b', 'c', 'd'], (f) => ms[f], p, { job: 0, atMs: 1000 });
+  // t1 takes a and is lost at 1s; t2 runs b, c, d by 6s, then waits; a comes back at
+  // 1s - beat/2 (1s) + 10s + tick/2 = 10.125s, and t2 runs it to 14.125s
+  const leased = sim(10_000);
+  assert.equal(leased.jobs[0].crashed, true);
+  assert.equal(leased.jobs[0].endMs, 1000);
+  assert.deepEqual(leased.jobs[1].files, ['b', 'c', 'd', 'a']);
+  assert.equal(leased.statusMs, 14_125);
+  assert.equal(leased.complete, true);
+  const bare = sim(undefined);
+  assert.equal(bare.complete, false);
+  assert.equal(bare.resultMs, Infinity);
+  assert.equal(bare.jobs[1].endMs, 6000); // t2 ends when the queue is empty
+});
+
+test('under a lease, a lane that finds the queue empty waits for the files still out', () => {
+  const c = fixed();
+  const p: QueueParams = { checkMs: 0, preMs: () => 0, fileMs: 0, skipMs: 500, tailMs: 0, statusMs: 0, offsetMs: 0 };
+  const jobs = ['t1', 't2'].map((id) => ({ id, runner: 'linux-1c', files: [], queue: true }));
+  const sim = (leaseMs?: number) => simulateQueue({ name: 'q', jobs, leaseMs }, c, [0, 0].map((q) => ({ queueMs: q, setupMs: 0 })), ['a', 'b'], (f) => (f === 'a' ? 4000 : 3000), p);
+  assert.deepEqual(sim(undefined).jobs.map((j) => j.endMs), [4000, 3000]);
+  assert.deepEqual(sim(10_000).jobs.map((j) => j.endMs), [4000, 4000]);
+});
+
+test('the coordinator takes back the files of a job it has not heard from, and counts the first result', async () => {
+  const q = await startCoordinator(['a', 'b'], { leaseMs: 300 });
+  const post = (path: string, body: object) => fetch(q.url + path, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    assert.deepEqual(await post('/claim', { job: 't1', lane: 0 }), { file: 'a' });
+    assert.deepEqual(await post('/claim', { job: 't2', lane: 0 }), { file: 'b' });
+    // both files are out and no lane waits: a new job should come and stand by
+    assert.equal(await post('/left?job=t3', {}), 2);
+    assert.deepEqual(await post('/done', { job: 't2', lane: 0, file: 'b', ok: true }), {});
+    // t2 waits; t1 is silent, so a comes back to t2 after the lease
+    const t = performance.now();
+    assert.deepEqual(await post('/claim', { job: 't2', lane: 0 }), { file: 'a' });
+    assert.ok(performance.now() - t >= 250);
+    assert.deepEqual(await post('/done', { job: 't2', lane: 0, file: 'a', ok: true }), { last: true, total: 2, failed: 0 });
+    // t1 was alive after all: its result is a duplicate
+    assert.deepEqual(await post('/done', { job: 't1', lane: 0, file: 'a', ok: false }), {});
+    assert.equal(q.events.filter((e) => e.kind === 'done' && e.dup).length, 1);
+    assert.deepEqual(await post('/claim', { job: 't1', lane: 0 }), { file: null });
+  } finally {
+    await q.close();
+  }
+});

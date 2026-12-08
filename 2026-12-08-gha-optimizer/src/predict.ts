@@ -8,6 +8,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { QueueParams } from './dynamic.ts';
 import type { EmulatedRun, RaceRun } from './emulator.ts';
+import type { QueueEvent } from './queue.ts';
 import type { CloudModel, JobSpec } from './model.ts';
 import { defaultWorkers, runnerOf } from './model.ts';
 import { STEP } from './workflow.ts';
@@ -115,7 +116,7 @@ export class History {
     if (last && run.statusMs !== undefined) this.queue.status.push(run.statusMs - last.t);
     for (const j of run.jobs) {
       // a job the cancellation stopped did not end on its own
-      if (!j.queue || !j.ok || j.cancelled || j.spawnMs === null) continue;
+      if (!j.queue || !j.ok || j.cancelled || j.crashed || j.spawnMs === null) continue;
       const spawnMs = j.spawnMs;
       const mine = ev.filter((e) => e.job === j.id);
       const check = mine.find((e) => e.kind === 'left');
@@ -124,14 +125,16 @@ export class History {
         this.queue.skip.push(j.endMs - spawnMs);
         continue;
       }
-      const claims = mine.filter((e) => e.kind === 'claim');
+      // a claim's t is when it was answered, asked when it was asked (if it waited); "ask again" answers aside
+      const claims = mine.filter((e) => e.kind === 'claim' && !e.wait);
+      const asked = (c: QueueEvent) => c.asked ?? c.t;
       const lanes = [...new Set(claims.map((c) => c.lane))];
       const pre = this.queue.pre.get(j.cores) ?? [];
       let last = 0;
       for (const l of lanes) {
         const cs = claims.filter((c) => c.lane === l).sort((a, b) => a.t - b.t);
-        pre.push(cs[0].t - spawnMs - j.delay.setupMs);
-        for (let k = 0; k + 1 < cs.length; k++) if (cs[k].file) this.queue.file.push({ path: cs[k].file!, ms: cs[k + 1].t - cs[k].t });
+        pre.push(asked(cs[0]) - spawnMs - j.delay.setupMs);
+        for (let k = 0; k + 1 < cs.length; k++) if (cs[k].file) this.queue.file.push({ path: cs[k].file!, ms: asked(cs[k + 1]) - cs[k].t });
         last = Math.max(last, cs[cs.length - 1].t);
       }
       this.queue.pre.set(j.cores, pre);

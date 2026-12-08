@@ -10,7 +10,9 @@
 // the work through the coordinator, so their times depend on when each one starts. A queue plan
 // that reports its result as a commit status talks to a stand-in GitHub API (fakegithub.ts); when
 // it asks to cancel the run, the jobs still queued are dropped and the running ones stopped after
-// cloud.cancelMs, as GitHub would.
+// cloud.cancelMs, as GitHub would. A race can lose a runner on purpose (`crash`): the job's
+// actrun process group is killed (SIGKILL) a moment after the job's k-th file, as when a runner
+// goes away mid-file; under a lease the coordinator hands that file to another lane.
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -64,6 +66,17 @@ export interface RaceJob extends JobResult {
   skipped: boolean;
   /** stopped by the run's cancellation: before a runner picked it up, or while it ran */
   cancelled?: 'queued' | 'running';
+  /** its runner was lost on purpose (RaceRun.crash) */
+  crashed?: boolean;
+}
+
+/** lose job's runner delayMs after the coordinator hands it its afterClaims-th file */
+export interface Crash {
+  job: string;
+  afterClaims: number;
+  delayMs: number;
+  /** when the runner was killed, from the run's start (set by the race) */
+  atMs?: number;
 }
 
 export interface RaceRun {
@@ -83,6 +96,7 @@ export interface RaceRun {
   statusMs?: number;
   /** report = cancel: the assumed time from the cancel request to the jobs being stopped */
   cancelMs?: number;
+  crash?: Crash;
 }
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -186,16 +200,39 @@ export async function emulate(plan: Plan, cloud: CloudModel, repo: string, out: 
  * Run all jobs of the plan at once, job i starting after delays[i].queueMs and sleeping
  * delays[i].setupMs after its local setup. Queue jobs take files from a coordinator in `order`.
  */
-export async function race(plan: Plan, cloud: CloudModel, repo: string, out: string, cacheRoot: string, delays: Delay[], order: string[], draw: RaceRun['draw']): Promise<RaceRun> {
+export async function race(plan: Plan, cloud: CloudModel, repo: string, out: string, cacheRoot: string, delays: Delay[], order: string[], draw: RaceRun['draw'], crash?: Crash): Promise<RaceRun> {
   const machine = availableParallelism();
   const need = plan.jobs.reduce((a, j) => a + runnerOf(cloud, j.runner).cores, 0);
   if (need > machine) throw new Error(`${plan.name} needs ${need} cores at once, this machine has ${machine}`);
   const hasQueue = plan.jobs.some((j) => j.queue);
-  const coord = hasQueue ? await startCoordinator(order) : undefined;
-  // a cancel request: after cloud.cancelMs, drop the queued jobs and stop the running ones
   const pending = new Map<number, () => void>();
   const running = new Map<number, ChildProcess>();
   const stopped = new Set<number>();
+  const lost = new Set<number>();
+  const crashed = crash ? { ...crash } : undefined;
+  const crashIndex = crash ? plan.jobs.findIndex((j) => j.id === crash.job) : -1;
+  if (crash && crashIndex < 0) throw new Error(`no job ${crash.job} to crash in ${plan.name}`);
+  let claims = 0;
+  const coord = hasQueue
+    ? await startCoordinator(order, {
+        leaseMs: plan.leaseMs,
+        onEvent: (e) => {
+          if (!crashed || e.kind !== 'claim' || e.job !== crashed.job || !e.file || ++claims !== crashed.afterClaims) return;
+          setTimeout(() => {
+            const p = running.get(crashIndex);
+            if (!p) return;
+            crashed.atMs = performance.now() - t0;
+            lost.add(crashIndex);
+            try {
+              process.kill(-p.pid!, 'SIGKILL');
+            } catch {
+              // already gone
+            }
+          }, crashed.delayMs);
+        },
+      })
+    : undefined;
+  // a cancel request: after cloud.cancelMs, drop the queued jobs and stop the running ones
   let t0 = performance.now();
   let cancelledAt: number | undefined;
   const cancel = () =>
@@ -232,6 +269,7 @@ export async function race(plan: Plan, cloud: CloudModel, repo: string, out: str
             const test = r.steps.find((s) => s.id === `${j.id}/${STEP.test}`);
             const job: RaceJob = { ...r, delay: delays[i], spawnMs, endMs: spawnMs + r.wallMs, skipped: !!j.queue && test?.status === 'skipped' };
             if (stopped.has(i)) Object.assign(job, { cancelled: 'running', ok: r.units.every((u) => u.status === 'passed') });
+            if (lost.has(i)) Object.assign(job, { crashed: true, ok: false });
             resolve(job);
           });
         }, delays[i].queueMs);
@@ -247,6 +285,7 @@ export async function race(plan: Plan, cloud: CloudModel, repo: string, out: str
   await api?.close();
   const run: RaceRun = { plan, startedAt, draw, jobs, makespanMs: Math.max(...jobs.map((j) => j.endMs)) };
   if (coord) Object.assign(run, { order, events: coord.events });
+  if (crashed) run.crash = crashed;
   if (api) {
     const status = api.events.find((e) => e.kind === 'status');
     Object.assign(run, { api: api.events, statusMs: status?.t });

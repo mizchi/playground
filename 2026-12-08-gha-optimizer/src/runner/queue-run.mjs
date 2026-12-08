@@ -11,6 +11,10 @@
 // result does not wait for the jobs the cloud picks up late:
 //   QUEUE_STATUS_URL  POST a commit status there (context "tests (queue)") with QUEUE_TOKEN
 //   QUEUE_CANCEL_URL  then POST there to cancel the rest of the workflow run (jobs still queued)
+//
+// Under a lease (QUEUE_BEAT_MS), the process beats every QUEUE_BEAT_MS so that the coordinator
+// keeps its files; a lane whose claim comes back with `wait` (files are out that may come back)
+// asks again.
 // Plain JavaScript (no build step): the emulator copies it into the repository under test.
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -28,6 +32,8 @@ async function post(path, body) {
 }
 
 let failed = false;
+const beat = Number(process.env.QUEUE_BEAT_MS ?? 0);
+if (beat > 0) setInterval(() => post('/beat', { job }).catch(() => {}), beat).unref();
 
 async function report({ total, failed: n }) {
   const auth = { authorization: `Bearer ${process.env.QUEUE_TOKEN ?? ''}`, accept: 'application/vnd.github+json', 'content-type': 'application/json' };
@@ -46,7 +52,8 @@ async function lane(i) {
   const project = vitest.getRootProject();
   await post('/ready', { job, lane: i });
   for (;;) {
-    const { file } = await post('/claim', { job, lane: i });
+    const { file, wait } = await post('/claim', { job, lane: i });
+    if (wait) continue;
     if (!file) break;
     const path = resolve(file);
     const t0 = performance.now();
