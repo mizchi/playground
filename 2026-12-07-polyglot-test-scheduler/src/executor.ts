@@ -86,6 +86,13 @@ export interface ExecOptions {
   learn: boolean;
   /** learn the share each suite gets alone, even if learn is false (the bench's sequential runs) */
   learnAlone?: boolean;
+  /**
+   * false: do not learn the share alone, even when learning the rest. For runs alone at a k other
+   * than the runner's default (the calibration): the correction divides by the share alone at the
+   * default k, so that a batch alone at another k is corrected for its own threads' contention
+   * there (src/history.ts, stretch), and mixing k would undo that.
+   */
+  learnAloneShare?: boolean;
   /** Extra env for every child, e.g. PTS_CHROMIUM for suites that launch their own browser. */
   env: Record<string, string>;
   log: (line: string) => void;
@@ -331,7 +338,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const busyMs = Math.max(0, r.residualMs) + b * r.units.length * (1 - 1 / k) + r.units.reduce((a, u) => a + u.ms, 0);
     if (r.cpu?.cpuMs !== undefined && busyMs > 0) r.cpu.weight = (r.cpu.cpuMs + r.cpu.serviceCpuMs) / (rate * busyMs);
   }
-  if (o.learn || o.learnAlone) {
+  if ((o.learn || o.learnAlone) && o.learnAloneShare !== false) {
     for (const [v, share] of runSolo) o.history.observeAloneShare(v, share, true);
     for (const [v, share] of runAlone) if (!runSolo.has(v)) o.history.observeAloneShare(v, share);
   }
@@ -339,16 +346,16 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     // Units by suite and n, the suite's workers running at once, pooled over the run's batches: the
     // stretch f(n) is learned per run (src/history.ts). A cold batch (stalled on the disk) fills
     // gaps in the history but does not overwrite warm values.
-    const byN = new Map<string, { suite: string; n: number; cold: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
+    const byN = new Map<string, { suite: string; n: number; cold: boolean; solo: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
     results.forEach((r, i) => {
       const n = concurrentWorkers(results, i);
-      const key = `${r.batch.suite}\0${n}\0${!!r.cold}`;
-      const g = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, units: [] };
+      const key = `${r.batch.suite}\0${n}\0${!!r.cold}\0${!!r.solo}`;
+      const g = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, solo: !!r.solo, units: [] };
       byN.set(key, g);
       const stretch = r.rate! >= MIN_RATE_FOR_STRETCH;
       r.units.forEach((u, j) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![j], failed: !u.ok, stretch }));
     });
-    for (const g of byN.values()) if (g.units.length) o.history.observeUnits(g.suite, g.n, g.units, g.cold);
+    for (const g of byN.values()) if (g.units.length) o.history.observeUnits(g.suite, g.n, g.units, g.cold, g.solo);
     for (const r of results) {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);

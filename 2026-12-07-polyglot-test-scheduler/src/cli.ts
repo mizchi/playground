@@ -4,8 +4,10 @@
 //   node src/cli.ts plan  [--strategy S] [--cores N] [--own-browser] [--admit F,F,...] [--cpu-model M]
 //   node src/cli.ts run   [--strategy S] [--cores N] [--own-browser] [--admit F,F,...] [--cpu-model M] [--no-learn]
 //   node src/cli.ts analyze                        bottleneck report from history
+//   node src/cli.ts calibrate [--ks K,K,...]       every suite alone at its default k, then at each k (learns)
 //   node src/cli.ts bench [--reps N]               experiments for the README
 //
+// --shapes suite=MxK,...: optimized keeps these shapes (M batches of K workers) instead of searching them
 // S = sequential | parallel | optimized (default optimized)
 // --admit: admission caps the optimizer may pick from, as multiples of the core count
 //          (default 1,1.5,2,inf). --admit 1 = rigid list scheduling, never oversubscribe.
@@ -23,9 +25,9 @@ import { adapterFor } from './adapters.ts';
 import { execute } from './executor.ts';
 import type { RunResult } from './executor.ts';
 import { History } from './history.ts';
-import type { Config, Plan, Strategy, Unit } from './model.ts';
+import type { Config, Plan, Strategy, SuiteSpec, Unit } from './model.ts';
 import { coresOf } from './model.ts';
-import { lowerBound, makeBatches, makespan, plan as makePlan, simulate } from './planner.ts';
+import { lowerBound, makeBatches, makespan, maxWorkers, plan as makePlan, simulate } from './planner.ts';
 import type { PlanContext, Priority, Shape } from './planner.ts';
 import { chromeTrace, planGantt, runGantt, summarizePlan } from './report.ts';
 
@@ -46,6 +48,8 @@ const { values: flags, positionals } = parseArgs({
     quiet: { type: 'boolean', default: false },
     /** optimized: keep these shapes instead of searching them, e.g. vitest=1x3,e2e=2x1 */
     shapes: { type: 'string' },
+    /** calibrate: the k to run every suite alone at, besides its default (default 1..cores) */
+    ks: { type: 'string' },
   },
 });
 
@@ -119,6 +123,7 @@ async function discover(config: Config, adapters: Map<string, Adapter>, refresh:
   return new Map(entries);
 }
 
+const range = (lo: number, hi: number) => Array.from({ length: Math.max(0, hi - lo + 1) }, (_, i) => lo + i);
 const parseAdmit = (v: string) => v.split(',').map((x) => (x.trim() === 'inf' ? Infinity : Number(x)));
 const parseShapes = (v?: string): Record<string, Shape> | undefined =>
   v
@@ -131,13 +136,18 @@ const parseShapes = (v?: string): Record<string, Shape> | undefined =>
       )
     : undefined;
 
-async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; learnAlone?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel }) {
-  const plan = makePlan(st.ctx(undefined, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!), fixed: parseShapes(flags.shapes) });
+async function runOnce(
+  st: Setup,
+  strategy: Strategy,
+  opts: { learn: boolean; learnAlone?: boolean; learnAloneShare?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel; config?: Config },
+) {
+  // config: plan for these suites (and their defaultWorkers) instead of the whole config
+  const plan = makePlan(st.ctx(opts.config, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!), fixed: parseShapes(flags.shapes) });
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${strategy}${opts.label ? '-' + opts.label : ''}`;
   const runDir = join(stateDir, 'runs', runId);
   mkdirSync(runDir, { recursive: true });
   // estFlatMs: the same plan with unit durations that do not depend on k (for comparison)
-  writeFileSync(join(runDir, 'plan.json'), JSON.stringify({ ...plan, estFlatMs: flatEstimate(st, plan, opts.model ?? 'learned') }, null, 2));
+  writeFileSync(join(runDir, 'plan.json'), JSON.stringify({ ...plan, estFlatMs: flatEstimate(st, plan, opts.model ?? 'learned', opts.config) }, null, 2));
   const epoch = Date.now();
   const result = await execute({
     root,
@@ -150,6 +160,7 @@ async function runOnce(st: Setup, strategy: Strategy, opts: { learn: boolean; le
     variant: st.variant,
     learn: opts.learn,
     learnAlone: opts.learnAlone,
+    learnAloneShare: opts.learnAloneShare,
     env: st.chromium ? { PTS_CHROMIUM: st.chromium } : {},
     log: (l) => opts.quiet || console.error(`  [${((Date.now() - epoch) / 1000).toFixed(1).padStart(5)}s] ${l}`),
   });
@@ -227,6 +238,13 @@ async function main() {
     return;
   }
 
+  if (cmd === 'calibrate') {
+    for (const { k, result } of await calibrate(st, flags.ks ? flags.ks.split(',').map(Number) : undefined, flags.quiet!))
+      console.log(`sequential ${k}: ${(result.wallMs / 1000).toFixed(1)}s ok=${result.ok}`);
+    console.log(analyze(st));
+    return;
+  }
+
   if (cmd === 'bench') {
     await bench(st, Number(flags.reps));
     return;
@@ -234,9 +252,34 @@ async function main() {
   throw new Error(`unknown command ${cmd}`);
 }
 
+/**
+ * Every suite alone at each k, learning: first a sequential run at the runners' default k, which
+ * teaches the share alone and is the anchor of the stretch f(n) (src/history.ts), then one
+ * sequential run per k in ks (default 1..C) with the suites that can use a k not yet run, which
+ * teaches f(n) from batches alone (outranking crowded runs) and everything else but the share
+ * alone. Costs about four sequential runs on 4 cores.
+ */
+async function calibrate(st: Setup, ks?: number[], quiet = true) {
+  const ctx = st.ctx();
+  const kOf = (s: SuiteSpec, k: number) => Math.max(1, Math.min(k, maxWorkers(ctx, s)));
+  const defaults = new Map(st.config.suites.map((s) => [s.name, kOf(s, s.defaultWorkers ?? st.config.cores)]));
+  const done = new Map(st.config.suites.map((s) => [s.name, new Set([defaults.get(s.name)!])]));
+  const out: { k: string; plan: Plan; result: RunResult }[] = [];
+  const first = await runOnce(st, 'sequential', { learn: true, quiet, label: 'calibrate' });
+  out.push({ k: 'default k', ...first });
+  for (const k of ks ?? range(1, st.config.cores)) {
+    const suites = st.config.suites.filter((s) => !done.get(s.name)!.has(kOf(s, k))).map((s) => ({ ...s, defaultWorkers: kOf(s, k) }));
+    if (!suites.length) continue;
+    for (const s of suites) done.get(s.name)!.add(s.defaultWorkers);
+    const r = await runOnce(st, 'sequential', { learn: true, learnAloneShare: false, quiet, label: `calibrate-k${k}`, config: { ...st.config, suites } });
+    out.push({ k: `k=${k} (${suites.map((s) => s.name).join(', ')})`, ...r });
+  }
+  return out;
+}
+
 /** The same plan (shapes, priority, admission) estimated with unit durations that do not depend on k. */
-function flatEstimate(st: Setup, plan: Plan, model: CpuModel): number {
-  const ctx = st.ctx(undefined, model, true);
+function flatEstimate(st: Setup, plan: Plan, model: CpuModel, cfg?: Config): number {
+  const ctx = st.ctx(cfg, model, true);
   const search = (plan as { search?: { shapes: Record<string, Shape>; priority: Priority; admitFactor: number } }).search;
   if (!search) return makePlan(ctx, plan.strategy).estMakespanMs;
   const batches = st.config.suites.filter((s) => search.shapes[s.name]).flatMap((s) => makeBatches(ctx, s, search.shapes[s.name]));
@@ -245,10 +288,10 @@ function flatEstimate(st: Setup, plan: Plan, model: CpuModel): number {
 
 /**
  * Experiments:
- *  1. learn: one sequential run, each suite at the k its runner uses by default and alone, which
- *     teaches the share each suite gets alone (src/executor.ts) and is the anchor of the stretch
- *     f(k) (src/history.ts), then three optimized runs to fill the history (priors ->
- *     measurements, CPU weights included) and teach f at the k they choose.
+ *  1. learn: the calibration (calibrate: every suite alone, at the k its runner uses by default,
+ *     which teaches the share each suite gets alone and is the anchor of the stretch f(n), then at
+ *     each other k, which teaches f(n) alone), then three optimized runs to fill the history
+ *     (priors -> measurements, CPU weights included).
  *  2. strategies: sequential / parallel / optimized (rigid and with admission search), interleaved,
  *     all planned with the learned CPU model, plus the searched optimizer planned with the old
  *     model (k cores per batch). For sequential and parallel, whose batches do not depend on the
@@ -273,10 +316,7 @@ async function bench(st: Setup, reps: number) {
     console.error(`${exp.padEnd(10)} ${label.padEnd(38)} actual ${(r.wallMs / 1000).toFixed(1)}s  est ${(plan.estMakespanMs / 1000).toFixed(1)}s${others}  lb ${(plan.lowerBound.ms / 1000).toFixed(1)}s ok=${r.ok}`);
   };
   console.error('# 1. learning (history starts from priors)');
-  {
-    const { plan, result } = await runOnce(st, 'sequential', { learn: true, quiet: true, label: 'calibrate' });
-    record('calibrate', 'sequential (calibration)', plan, result);
-  }
+  for (const { k, plan, result } of await calibrate(st)) record('calibrate', `sequential, ${k}`, plan, result);
   for (let i = 0; i < 3; i++) {
     const { plan, result } = await runOnce(st, 'optimized', { learn: true, quiet: true, label: `learn${i}` });
     record('learn', `optimized #${i + 1}`, plan, result);

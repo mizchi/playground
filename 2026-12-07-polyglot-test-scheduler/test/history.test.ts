@@ -98,3 +98,24 @@ test('units marked as not teaching the stretch are stored but leave f(k) alone',
   assert.equal(h.stretchAt('s', 4), 1);
   assert.equal(h.data.units['s:a'].ms, 2000); // EWMA of 1000 and 3000 / f(4) = 3000
 });
+
+test('a stretch learned from batches that ran alone outranks one from crowded runs', () => {
+  const h = new History(join(mkdtempSync(join(tmpdir(), 'pts-h-')), 'h.json'));
+  const at = (ms: number[]) => ms.map((ms, i) => ({ path: `u${i}`, ms, failed: false }));
+  h.observeUnits('e2e', 2, at([1000, 1000, 1000]), false, true); // the anchor, alone
+  h.observeUnits('e2e', 1, at([700, 700, 700])); // crowded, nothing known at n=1: fills the gap
+  assert.equal(h.stretchAt('e2e', 1), 0.7);
+  h.observeUnits('e2e', 1, at([900, 900, 900]), false, true); // alone: replaces it
+  assert.equal(h.stretchAt('e2e', 1), 0.9);
+  assert.equal(h.data.stretch!.e2e.f['1'].solo, true);
+  h.observeUnits('e2e', 1, at([500, 500, 500])); // crowded again: does not overwrite
+  assert.equal(h.stretchAt('e2e', 1), 0.9);
+  h.observeUnits('e2e', 1, at([1500, 1500, 1500]), true, true); // cold, even alone: does not overwrite a warm value
+  assert.equal(h.stretchAt('e2e', 1), 0.9);
+  h.observeUnits('e2e', 3, at([1300, 1300, 1300]), true, true); // cold alone fills a gap
+  assert.equal(h.data.stretch!.e2e.f['3'].cold, true);
+  const base = h.data.units['e2e:u0'].ms; // crowded runs still teach the durations (/ f)
+  h.observeUnits('e2e', 3, at([1200, 1200, 1200])); // warm crowded outranks cold: replaces it
+  assert.equal(h.data.stretch!.e2e.f['3'].cold, undefined);
+  assert.equal(h.stretchAt('e2e', 3), 1200 / base);
+});

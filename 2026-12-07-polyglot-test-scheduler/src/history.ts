@@ -28,6 +28,14 @@
 // linearly between the n seen, flat beyond them (the old assumption: no
 // change).
 //
+// Learned from crowded runs, f is off by up to 0.24 (e2e f(1) 0.73, 0.91
+// alone), and the error goes into the stored durations too: the units seen
+// at that n are divided by it. So, as for the share alone, an f(n) learned
+// from batches that ran alone outranks one from crowded runs: a crowded
+// observation fills a gap but never overwrites a solo value, and the first
+// solo one replaces crowded ones. The calibration (`calibrate`) runs every
+// suite alone at each k to get them.
+//
 // Observations made while the machine was stalled on the disk ("cold": the
 // first run after a boot reads every runner and toolchain from disk) are
 // outranked by warm ones: a cold observation fills a gap but never overwrites
@@ -54,6 +62,8 @@ interface Factor {
   n: number;
   /** learned from cold observations only */
   cold?: boolean;
+  /** learned from batches that ran alone, start to end */
+  solo?: boolean;
 }
 
 interface OverheadStat {
@@ -112,17 +122,20 @@ export function fitOverhead(obs: { x: number; r: number }[], bPrior: number): { 
   return { a, b };
 }
 
-/** EWMA with the same cold rules as unit durations */
-function observeFactor(table: Record<string, Factor>, key: string, f: number, cold: boolean) {
+/**
+ * EWMA where a better kind of observation replaces the worse and the worse never overwrites
+ * the better: warm over cold (as for unit durations), then, among those, solo over crowded (as
+ * for the share alone).
+ */
+function observeFactor(table: Record<string, Factor>, key: string, f: number, cold: boolean, solo: boolean) {
+  const rank = (x: { cold?: boolean; solo?: boolean }) => (x.cold ? 0 : 2) + (x.solo ? 1 : 0);
+  const obs = { f, n: 1, ...(cold ? { cold } : {}), ...(solo ? { solo } : {}) };
   const e = table[key];
-  if (!e) table[key] = { f, n: 1, ...(cold ? { cold } : {}) };
+  if (!e) table[key] = obs;
+  else if (rank(obs) > rank(e)) table[key] = { ...obs, n: e.n + 1 };
   else {
     e.n++;
-    if (cold && !e.cold) return;
-    if (!cold && e.cold) {
-      e.f = f;
-      delete e.cold;
-    } else e.f = ALPHA * f + (1 - ALPHA) * e.f;
+    if (rank(obs) === rank(e)) e.f = ALPHA * f + (1 - ALPHA) * e.f;
   }
 }
 
@@ -157,8 +170,9 @@ export class History {
    * Units of one suite run with n of its workers at once (one run: pool its batches at the same n).
    * Teaches f(n) from the units already known, then stores each unit at the anchor.
    * stretch: false for a unit that should not teach f(n) (its batch was too crowded to correct well).
+   * solo: the units' batches ran alone, start to end; their f(n) outranks one from crowded runs.
    */
-  observeUnits(suite: string, n: number, units: { path: string; ms: number; failed: boolean; stretch?: boolean }[], cold = false) {
+  observeUnits(suite: string, n: number, units: { path: string; ms: number; failed: boolean; stretch?: boolean }[], cold = false, solo = false) {
     const st = ((this.data.stretch ??= {})[suite] ??= { anchor: n, f: {} });
     if (n !== st.anchor) {
       // a unit learned from cold runs says little to a warm one
@@ -166,7 +180,7 @@ export class History {
         const base = this.data.units[unitId({ suite, path: x.path })];
         return base && !x.failed && x.stretch !== false && base.ms > 0 && (cold || !base.cold) ? [x.ms / base.ms] : [];
       });
-      if (ratios.length) observeFactor(st.f, String(n), median(ratios), cold);
+      if (ratios.length) observeFactor(st.f, String(n), median(ratios), cold, solo);
     }
     const f = this.stretchAt(suite, n);
     for (const x of units) this.observeUnit({ suite, path: x.path }, x.ms / f, x.failed, cold);
