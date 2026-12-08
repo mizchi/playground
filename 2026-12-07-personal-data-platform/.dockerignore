@@ -1,0 +1,12 @@
+.venv
+.emulator
+inbox
+warehouse
+examples
+cloudflare
+templates
+scripts
+**/__pycache__
+profiles/*.env
+!profiles/emulator.env
+.drill

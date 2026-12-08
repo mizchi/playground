@@ -1,0 +1,17 @@
+{
+  "name": "pdp-template-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "./setup.sh",
+    "deploy": "cf deploy",
+    "dev": "cf dev",
+    "build": "cf build",
+    "typecheck": "cf workers types && tsc --noEmit"
+  },
+  "devDependencies": {
+    "cf": "1.0.0-rc.9",
+    "typescript": "^5.9.0",
+    "wrangler": "4.171.0"
+  }
+}

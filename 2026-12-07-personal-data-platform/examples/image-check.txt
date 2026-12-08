@@ -1,0 +1,30 @@
+# pdp:dev
+
+起動まで 1.6 秒、/healthz: {'ok': True, 'backend': 'rest'}
+get_context のデータセット: model.transactions, model.daily
+12 月の明細の件数: [[92]]
+calendar.events の件数: error: Error executing tool run_sql: 読めないテーブル: calendar.events (使えるのは finance.transactions, health.daily, model.daily, model.tr
+calendar.events の件名: error: Error executing tool run_sql: 読めないテーブル: calendar.events (使えるのは finance.transactions, health.daily, model.daily, model.tr
+PUT /inbox/health_2026-12.csv -> 422: weight_kg: 全部 NULL になった (これまでは 54%)。元ファイルの形式が変わっていないか
+PUT /inbox/calendar_2026.csv -> 422: どのパイプラインの '-- source:' にも当たらない (inbox/money_*.csv, inbox/health_*.csv)
+POST /ingest: 入れた []、止めた []、版の違い ['finance.transactions', 'health.daily']
+pdp lint (コンテナの中) -> 終了コード 0
+  warn  datasets.transactions.fields.category: 説明のない値がある: 医療
+  warn  catalog: テーブル calendar.events が context にない。エージェントには見せない (context/model.yaml に足す)
+  warn  pipelines/finance.transactions.sql: 12 ファイルが、いまのパイプラインと違う版で入っている (money_2026-01.csv, money_2026-02.csv, money_2026-03.csv など)。パイプラインを直したのなら pdp 
+  warn  pipelines/health.daily.sql: 12 ファイルが、いまのパイプラインと違う版で入っている (health_2026-01.csv, health_2026-02.csv, health_2026-03.csv など)。パイプラインを直したのなら pdp inges
+  error 0, warn 4
+
+# pdp:drill
+
+起動まで 1.6 秒、/healthz: {'ok': True, 'backend': 'rest'}
+get_context のデータセット: model.transactions, model.daily, model.events
+12 月の明細の件数: [[92]]
+calendar.events の件数: [[514]]
+calendar.events の件名: error: Error executing tool run_sql: Binder Error: Referenced column "title" not found in FROM clause!
+Candidate bindings: "cal
+PUT /inbox/health_2026-12.csv -> 200: 同じ中身のファイルがもう入っている (取り込んでも何も変わらない)
+PUT /inbox/calendar_2026.csv -> 200: 同じ中身のファイルがもう入っている (取り込んでも何も変わらない)
+POST /ingest: 入れた []、止めた []、版の違い []
+pdp lint (コンテナの中) -> 終了コード 0
+  error 0, warn 0

@@ -1,0 +1,47 @@
+--- a/context/caveats.yaml
++++ b/context/caveats.yaml
+@@ -31,3 +31,13 @@
+       旅行中で歩数計を着けておらず、この期間は行がない (0 歩ではない)。
+       平均は記録がある日だけで取っているので、期間の合計を日数で割った値とは違う。
+     noticed: 2026-08-20
++
++  - id: bonus-december
++    dataset: transactions
++    period: { from: 2026-12-01, to: 2026-12-31 }
++    action: warn
++    metrics: [income_jpy, savings_rate]
++    note: >-
++      12 月は給与に加えて賞与が入る。収入と貯蓄率は、ほかの月と並べると跳ねて見える。
++      ふだんの月と比べるなら、賞与の行 (merchant が「賞与」で始まる) を除くか、年単位で見る。
++    noticed: 2027-01-02
+--- a/context/glossary.md
++++ b/context/glossary.md
+@@ -1,7 +1,7 @@
+ # 用語
+ 
+ - **支出**: 生活のために出ていったお金。返品は差し引く。カード引き落としと貯蓄への移動は含めない (二重に数えないため)。metric は `spending_jpy`。
+-- **収入**: 給与。貯蓄預金からの移動は含めない。metric は `income_jpy`。
++- **収入**: 給与と賞与。貯蓄預金からの移動は含めない。metric は `income_jpy`。
+ - **貯蓄率**: 1 - 支出 / 収入。metric は `savings_rate`。月単位以上で見る。
+ - **振替**: 自分の口座の間でお金を動かしただけのもの。`is_transfer = true`。
+ - **固定費**: 家賃 (`住居`) とサブスク (`サブスク`)。
+--- a/context/model.yaml
++++ b/context/model.yaml
+@@ -47,7 +47,7 @@
+           医療: 病院、歯科、薬局の自己負担分 (2026-12 から家計簿アプリのカテゴリに増えた)
+           サブスク: 毎月の定額サービス
+           住居: 家賃
+-          収入: 給与
++          収入: 給与と賞与
+           振替: 自分の口座間の移動 (is_transfer = true)
+           カード引き落とし: 銀行からのカード代金の支払い (is_transfer = true)。中身はカード側の明細と同じ
+       - name: amount_jpy
+@@ -62,7 +62,7 @@
+         filter: "NOT is_transfer AND category <> '収入'"
+         ai_context: { synonyms: [支出, 出費, 使った金額, 生活費] }
+       - name: income_jpy
+-        description: 収入 (円)。給与のみ。
++        description: 収入 (円)。給与と賞与 (12 月)。
+         expression: { sql: "SUM(amount_jpy)" }
+         filter: "category = '収入'"
+       - name: savings_rate

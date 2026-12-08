@@ -1,0 +1,289 @@
+
+## 準備: エミュレータを空にして、11 月までのデータを入れる
+.drill/phone/: 家計簿 途中 27 行 / 12 月分 92 行、健康 31 行、予定 514 件
+$ pdp catalog
+  finance.transactions      955 行   11 スナップショット  最終取り込み 2026-12-07T15:13:29 (money_2026-11.csv)
+  health.daily              327 行   11 スナップショット  最終取り込み 2026-12-07T15:13:31 (health_2026-11.csv)
+コンテナ pdp-drill: イメージ pdp:dev (abe7891d4704、1.55 GB)
+
+Worker (wrangler dev) → Docker のコンテナの pdp mcp --http → エミュレータ、とつないだ。
+
+## 12/10 夜: スマホから、家計簿の途中のエクスポートを送る
+  ✓ 違うトークンは断られる (401)
+$ PUT /inbox/money_2026-12.csv (1737 バイト) -> 200
+  table: finance.transactions
+  rows: 27
+  period: ['2026-12-01', '2026-12-10']
+  stored: s3://raw/inbox/money_2026-12.csv
+  warn:  category: context にない値 医療 (context/model.yaml に説明を足す)
+  ✓ 検査を通って raw に置かれる (27 行)
+
+夜の cron (Worker の scheduled) が取り込みを走らせる。
+$ GET /cdn-cgi/handler/scheduled -> 200
+  pdp history finance.transactions の最後: 2026-12-07T15:13:37  append    +27   -0    計 982   money_2026-12.csv
+  ✓ cron で 12 月の途中の分が入った
+
+エージェントに「今月ここまでの支出は、先月の同じ時期と比べてどうか」と聞かれた想定で、MCP を呼ぶ。
+$ MCP query_metric({"name": "spending_jpy", "start": "2026-12-01", "end": "2026-12-10"})
+  columns: ['spending_jpy']
+  [62070]
+$ MCP query_metric({"name": "spending_jpy", "start": "2026-11-01", "end": "2026-11-10"})
+  columns: ['spending_jpy']
+  [54220]
+
+## 12/31: ヘルスケアの 12 月分を送る (アプリが更新されていた)
+$ PUT /inbox/health_2026-12.csv (1066 バイト) -> 422
+  table: health.daily
+  rows: 31
+  period: ['2026-12-01', '2026-12-31']
+  error: weight_kg: 全部 NULL になった (これまでは 53%)。元ファイルの形式が変わっていないか
+  ✓ 体重が全部 NULL になるので、検査で止まり、raw には置かれない
+
+元ファイルを見ると、体重が 66.2kg のように単位つきになっていた。パイプラインを直す。
+$ patch -p1 < scripts/drill/changes/01-health-weight-unit.patch
+  変えたファイル: pipelines/health.daily.sql
+$ PUT /inbox/health_2026-12.csv (1066 バイト) -> 200
+  table: health.daily
+  rows: 31
+  period: ['2026-12-01', '2026-12-31']
+  stored: s3://raw/inbox/health_2026-12.csv
+  ✓ 直したパイプラインで検査を通る
+
+## 12/31: 家計簿の 12 月分を取り直して送る (これもアプリが更新されていた)
+$ PUT /inbox/money_2026-12_full.csv (5755 バイト) -> 422
+  table: finance.transactions
+  error: finance.transactions.sql で変換できない: Invalid Input Error: Could not parse string "2026-12-01" according to format specifier "%Y/%m/%d"
+  ✓ 日付の形式が変わっていて、変換できない
+$ patch -p1 < scripts/drill/changes/02-money-date-format.patch
+  変えたファイル: pipelines/finance.transactions.sql
+$ PUT /inbox/money_2026-12_full.csv (5755 バイト) -> 422
+  table: finance.transactions
+  rows: 92
+  period: ['2026-12-01', '2026-12-31']
+  error: 主キー (txn_id) の 27 件が、入っている money_2026-12.csv の行と重なる。money_2026-12.csv の取り直しなら `pdp forget money_2026-12.csv` で前のファイルを外してから入れる
+  warn:  category: context にない値 医療 (context/model.yaml に説明を足す)
+  ✓ 途中のエクスポートと ID が重なるので止まる (ファイル名が違うので置き換えにならない)
+
+途中のエクスポートは、12 月分の取り直しに含まれている。PC で前のファイルを外してから送り直す。
+$ pdp forget money_2026-12.csv
+  finance.transactions: money_2026-12.csv の 27 行を外した
+$ PUT /inbox/money_2026-12_full.csv (5755 バイト) -> 200
+  table: finance.transactions
+  rows: 92
+  period: ['2026-12-01', '2026-12-31']
+  stored: s3://raw/inbox/money_2026-12_full.csv
+  warn:  category: context にない値 医療 (context/model.yaml に説明を足す)
+  ✓ 通る。新しいカテゴリ「医療」の注意つき
+
+## 1/1 朝: 取り込み
+$ POST /ingest -> 200
+  finance.transactions: money_2026-12_full.csv: 注意: category: context にない値 医療 (context/model.yaml に説明を足す)
+  finance.transactions: money_2026-12_full.csv を追記 (92 行)
+  finance.transactions: 11 ファイルが、いまの finance.transactions.sql と違う版で入っている (直したのなら --reprocess で入れ直す)
+  health.daily: health_2026-12.csv を追記 (31 行)
+  health.daily: 11 ファイルが、いまの health.daily.sql と違う版で入っている (直したのなら --reprocess で入れ直す)
+  ✓ 12 月分の 2 ファイルが入る
+  ✓ 直す前のパイプラインで入った 1〜11 月分を知らせる
+$ pdp lint
+  warn  datasets.transactions.fields.category: 説明のない値がある: 医療
+  warn  pipelines/finance.transactions.sql: 11 ファイルが、いまのパイプラインと違う版で入っている (money_2026-01.csv, money_2026-02.csv, money_2026-03.csv など)。パイプラインを直したのなら pdp ingest --reprocess で入れ直す。動いているもの (コンテナ) が古いなら、先にデプロイする
+  warn  pipelines/health.daily.sql: 11 ファイルが、いまのパイプラインと違う版で入っている (health_2026-01.csv, health_2026-02.csv, health_2026-03.csv など)。パイプラインを直したのなら pdp ingest --reprocess で入れ直す。動いているもの (コンテナ) が古いなら、先にデプロイする
+  info  caveats.card-switch-duplicates: 32 行を model.transactions から除いている
+  info  relationships.transactions_on_day: transactions の 998/1015 行に相手がいる
+  
+  error 0, warn 3
+
+lint の指摘を直す: 医療の説明を足し、古いパイプラインの分を入れ直す。
+$ patch -p1 < scripts/drill/changes/03-category-medical.patch
+  変えたファイル: context/model.yaml
+$ POST /ingest?reprocess=1 -> 200
+  finance.transactions: money_2026-01.csv を入れ直し (パイプラインが変わった) (96 行)
+  finance.transactions: money_2026-02.csv を入れ直し (パイプラインが変わった) (75 行)
+  finance.transactions: money_2026-03.csv を入れ直し (パイプラインが変わった) (87 行)
+  finance.transactions: money_2026-04.csv を入れ直し (パイプラインが変わった) (78 行)
+  finance.transactions: money_2026-05.csv を入れ直し (パイプラインが変わった) (91 行)
+  finance.transactions: money_2026-06.csv を入れ直し (パイプラインが変わった) (114 行)
+  finance.transactions: money_2026-07.csv を入れ直し (パイプラインが変わった) (80 行)
+  finance.transactions: money_2026-08.csv を入れ直し (パイプラインが変わった) (82 行)
+  finance.transactions: money_2026-09.csv を入れ直し (パイプラインが変わった) (82 行)
+  finance.transactions: money_2026-10.csv を入れ直し (パイプラインが変わった) (89 行)
+  finance.transactions: money_2026-11.csv を入れ直し (パイプラインが変わった) (81 行)
+  health.daily: health_2026-01.csv を入れ直し (パイプラインが変わった) (31 行)
+  health.daily: health_2026-02.csv を入れ直し (パイプラインが変わった) (28 行)
+  health.daily: health_2026-03.csv を入れ直し (パイプラインが変わった) (31 行)
+  health.daily: health_2026-04.csv を入れ直し (パイプラインが変わった) (30 行)
+  health.daily: health_2026-05.csv を入れ直し (パイプラインが変わった) (31 行)
+  health.daily: health_2026-06.csv を入れ直し (パイプラインが変わった) (30 行)
+  health.daily: health_2026-07.csv を入れ直し (パイプラインが変わった) (31 行)
+  health.daily: health_2026-08.csv を入れ直し (パイプラインが変わった) (24 行)
+  health.daily: health_2026-09.csv を入れ直し (パイプラインが変わった) (30 行)
+  health.daily: health_2026-10.csv を入れ直し (パイプラインが変わった) (31 行)
+  health.daily: health_2026-11.csv を入れ直し (パイプラインが変わった) (30 行)
+  ✓ 1〜11 月の 22 ファイルを入れ直す
+$ pdp lint
+  info  caveats.card-switch-duplicates: 32 行を model.transactions から除いている
+  info  relationships.transactions_on_day: transactions の 998/1015 行に相手がいる
+  
+  error 0, warn 0
+  ✓ lint がきれいになる
+$ pdp metric spending_jpy --by month --from 2026-10-01
+  ┌────────────┬──────────────┐
+  │   month    │ spending_jpy │
+  │    date    │    int128    │
+  ├────────────┼──────────────┤
+  │ 2026-10-01 │       320990 │
+  │ 2026-11-01 │       270070 │
+  │ 2026-12-01 │       291500 │
+  └────────────┴──────────────┘
+  ✓ 12 月の支出が月別に出る
+
+## 1/2: 新しいデータソース (カレンダー) を足す
+$ PUT /inbox/calendar_2026.csv (39445 バイト) -> 422
+  error: どのパイプラインの '-- source:' にも当たらない (inbox/money_*.csv, inbox/health_*.csv)
+  ✓ まだパイプラインがないので受け付けない
+
+パイプライン、データセット (件名は secret)、関係、検証済みのクエリ、用語を足す。
+$ patch -p1 < scripts/drill/changes/04-add-calendar.patch
+  変えたファイル: context/glossary.md, context/model.yaml, context/queries/busy_days_eating_out.sql, pipelines/calendar.events.sql
+$ pdp lint
+  error datasets.events: テーブル calendar.events がカタログにない
+  info  caveats.card-switch-duplicates: 32 行を model.transactions から除いている
+  info  relationships.transactions_on_day: transactions の 998/1015 行に相手がいる
+  error context/queries/busy_days_eating_out.sql: 実行できない: Catalog Error: Table with name events does not exist!
+  Did you mean "information_schema.referential_constraints"?
+  
+  error 2, warn 0
+  ✓ 取り込む前なので、テーブルがないと lint が言う
+$ PUT /inbox/calendar_2026.csv (39445 バイト) -> 200
+  table: calendar.events
+  rows: 514
+  period: ['2026-01-01', '2026-12-30']
+  stored: s3://raw/inbox/calendar_2026.csv
+  ✓ 受け付ける
+$ POST /ingest -> 200
+  calendar.events: calendar_2026.csv を追記 (514 行)
+  ✓ カレンダーが入る
+$ pdp sync-docs
+  calendar.events.event_id
+  calendar.events.event_date
+  calendar.events.start_time
+  calendar.events.duration_minutes
+  calendar.events.title
+  calendar.events.calendar
+  calendar.events (properties)
+$ pdp lint
+  info  caveats.card-switch-duplicates: 32 行を model.transactions から除いている
+  info  relationships.transactions_on_day: transactions の 998/1015 行に相手がいる
+  info  relationships.events_on_day: events の 504/514 行に相手がいる
+  
+  error 0, warn 0
+  ✓ lint がきれいになる
+
+## 1/2: エージェントに分析させる (Worker 経由の MCP)
+$ MCP get_context -> 6547 文字
+  - 期間: 2026-01-01 〜 2026-12-31 (1015 行)
+  - 期間: 2026-01-01 〜 2026-12-31 (358 行)
+  - 期間: 2026-01-01 〜 2026-12-30 (514 行)
+  | `title` | string | 件名。人の名前が入る。数えるときは calendar を使う。 (secret: エージェントには見せない。SQL でも読めない) |
+  ✓ 件名は secret とだけ書かれ、値の例は出ない
+$ MCP query_metric({"name": "spending_jpy", "by": ["month"], "start": "2026-10-01"})
+  columns: ['month', 'spending_jpy']
+  ['2026-10-01', 320990]
+  ['2026-11-01', 270070]
+  ['2026-12-01', 291500]
+$ MCP query_metric({"name": "avg_weight_kg", "by": ["month"], "start": "2026-10-01"})
+  columns: ['month', 'avg_weight_kg']
+  ['2026-10-01', 66.9]
+  ['2026-11-01', 66.5]
+  ['2026-12-01', 66.1]
+  ✓ 12 月の体重も読めている (単位つきの形式を直した分)
+$ MCP query_metric({"name": "savings_rate", "by": ["month"], "start": "2026-10-01"})
+  columns: ['month', 'savings_rate']
+  ['2026-10-01', 0.088]
+  ['2026-11-01', 0.233]
+  ['2026-12-01', 0.666]
+  ✓ 12 月の貯蓄率が跳ねている (0.666)
+
+貯蓄率が跳ねた理由を、エージェントが調べる。
+$ MCP run_sql({"sql": "SELECT date_trunc('month', txn_date)::DATE AS month, merchant, SUM(amount_jpy) AS jpy FROM model.transactions WHERE category = '収入' AND txn_date >= DATE '2026-10-01' GROUP BY ALL ORDER BY ALL"})
+  columns: ['month', 'merchant', 'jpy']
+  ['2026-10-01', '給与 サンプル株式会社', 352000]
+  ['2026-11-01', '給与 サンプル株式会社', 352000]
+  ['2026-12-01', '給与 サンプル株式会社', 352000]
+  ['2026-12-01', '賞与 サンプル株式会社', 520000]
+
+12 月は賞与が入っていた。context は「収入 = 給与」と書いていたので、直して caveat を足す (エージェントが PR を出す想定)。
+$ patch -p1 < scripts/drill/changes/05-bonus-caveat.patch
+  変えたファイル: context/caveats.yaml, context/glossary.md, context/model.yaml
+$ pdp lint
+  info  caveats.card-switch-duplicates: 32 行を model.transactions から除いている
+  info  relationships.transactions_on_day: transactions の 998/1015 行に相手がいる
+  info  relationships.events_on_day: events の 504/514 行に相手がいる
+  
+  error 0, warn 0
+  ✓ lint は通る
+$ MCP query_metric({"name": "savings_rate", "by": ["month"], "start": "2026-10-01"})
+  columns: ['month', 'savings_rate']
+  ['2026-10-01', 0.088]
+  ['2026-11-01', 0.233]
+  ['2026-12-01', 0.666]
+  caveat: [bonus-december] 12 月は給与に加えて賞与が入る。収入と貯蓄率は、ほかの月と並べると跳ねて見える。ふだんの月と比べるなら、賞与の行 (m…
+  ✓ 貯蓄率に、賞与の注意が添えられる
+$ MCP query_metric({"name": "spending_jpy", "start": "2026-12-01"})
+  columns: ['spending_jpy']
+  [291500]
+  ✓ 支出には添えない (metrics で絞った)
+$ MCP query_metric({"name": "work_hours_in_meetings", "by": ["month"], "start": "2026-10-01"})
+  columns: ['month', 'work_hours_in_meetings']
+  ['2026-10-01', 37.5]
+  ['2026-11-01', 30.5]
+  ['2026-12-01', 30.0]
+
+検証済みのクエリ「仕事の予定が多い日は、外食が増えるか」(gen_dummy.py がわざと入れた傾向を見つけられるか)。
+  (23 行の SQL)
+$ MCP run_sql(...)
+  columns: ['work_events', 'days', 'eat_out_per_day']
+  ['2 件以下', 294, 0.31]
+  ['3 件以上', 64, 0.52]
+
+件名を読もうとすると断られる。
+$ MCP run_sql({"sql": "SELECT title FROM model.events LIMIT 3"})
+  error: Error executing tool run_sql: Binder Error: Referenced column "title" not found in FROM clause!
+Candidate bindings: "calendar", "start_time", "duration_minutes"
+  ✓ run_sql で件名に触れない
+$ MCP run_sql({"sql": "SELECT * FROM lake.calendar.events LIMIT 3"})
+  error: Error executing tool run_sql: 読めないテーブル: lake.calendar.events (使えるのは calendar.events, finance.transactions, health.daily, model.daily, model.events, model.transactions)
+  ✓ run_sql で件名に触れない
+$ MCP run_sql({"sql": "SELECT * FROM read_csv('s3://raw/inbox/calendar_2026.csv')"})
+  error: Error executing tool run_sql: 読めないテーブル: read_csv() (使えるのは calendar.events, finance.transactions, health.daily, model.daily, model.events, model.transactions)
+  ✓ run_sql で件名に触れない
+$ MCP query_metric({"name": "event_count", "where": "title LIKE '%佐藤%'"})
+  error: Error executing tool query_metric: Binder Error: Referenced column "title" not found in FROM clause!
+Candidate bindings: "calendar", "start_time", "duration_minutes"
+  ✓ query_metric で件名に触れない
+
+自分 (CLI) からは件名も読める。
+$ pdp sql SELECT title, COUNT(*) AS n FROM calendar.events GROUP BY ALL ORDER BY n DESC LIMIT 3
+  ┌─────────────────┬───────┐
+  │      title      │   n   │
+  │     varchar     │ int64 │
+  ├─────────────────┼───────┤
+  │ レビュー        │    97 │
+  │ 定例            │    76 │
+  │ 鈴木さんと 1on1 │    23 │
+  └─────────────────┴───────┘
+
+## 振り返り: 何が起きたかは Iceberg のスナップショットに残っている
+$ pdp history finance.transactions (12 月の分)
+  2026-12-07T15:13:37  append    +27   -0    計 982   money_2026-12.csv
+  2026-12-07T15:13:40  overwrite +0    -27   計 955   外した money_2026-12.csv
+  2026-12-07T15:13:40  append    +92   -0    計 1047  money_2026-12_full.csv
+  ほか、入れ直し (reprocess) が 22 スナップショット
+$ pdp catalog
+  calendar.events           514 行    1 スナップショット  最終取り込み 2026-12-07T15:13:53 (calendar_2026.csv)
+  finance.transactions     1047 行   36 スナップショット  最終取り込み 2026-12-07T15:13:46 (money_2026-11.csv)
+  health.daily              358 行   34 スナップショット  最終取り込み 2026-12-07T15:13:49 (health_2026-11.csv)
+$ POST /ingest -> 200
+  ✓ もう一度取り込んでも何も変わらない (忘れたファイルも入らない)
+
+想定と違ったこと: 0 件
