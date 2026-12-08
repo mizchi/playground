@@ -266,6 +266,7 @@ PR のレビュー (CodeRabbit) の指摘を確かめて直した。主なもの
 ## 注意
 
 - エミュレータの REST カタログ (Iceberg の `RESTCatalogServer`) は 0.0.0.0:8181 で待ち受ける。待ち受けるアドレスを設定できず、認証もないので、外から 8181 番に届くマシンでは動かさない
+- 取り込む前の検査は、列がまるごと NULL のファイルを止める (アプリの形式が変わって、変換が黙って NULL を返すのを見つけるため)。体重を 1 日も測らなかった月の健康のファイルも、この検査で止まる。いまはそのままにしている
 - S3 Tables と Cloudflare (Basin Catalog、Containers) と Lambda の本物では動かしていない。テンプレートの `setup.sh` と `terraform apply` も、本物のアカウントでは回していない。AWS の認証情報と Cloudflare のアカウントを使わなかったので、共通部分 (Iceberg の REST カタログ + S3 互換ストレージ) を RustFS と REST カタログのテスト用サーバで試しただけ。認証 (SigV4、API トークン)、カタログからの鍵の発行、マネージドな手入れは確かめていない
 - データは合成。実データの癖はもっと多いはずで、caveats がどこまで増えるかはわからない
 - `context/model.yaml` の形は Apache Ossie (旧 Open Semantic Interchange) に寄せただけで、準拠はしていない
