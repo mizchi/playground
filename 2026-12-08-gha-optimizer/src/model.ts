@@ -1,0 +1,77 @@
+// The cloud the optimizer plans for: runner types (cores, price), the jobs of a plan, and what
+// the cloud adds around a job that a local runner (actrun) does not show: the wait in the queue
+// and the part of the setup that actrun emulates locally (boot, real checkout, tool downloads).
+
+export interface RunnerType {
+  label: string;
+  cores: number;
+  /** price per billed minute, relative (GitHub bills each job rounded up to the minute) */
+  rate: number;
+}
+
+/** One job of a plan: a runner type and the test files it runs. */
+export interface JobSpec {
+  id: string;
+  runner: string;
+  files: string[];
+  /** run the suite's own --shard instead of a file list (the baseline people use) */
+  shard?: { index: number; count: number };
+  /** vitest workers (--maxWorkers); unset = vitest's default for `run`, cores - 1 (at least 1) */
+  workers?: number;
+}
+
+/** vitest's default worker count for `vitest run` (getDefaultMaxWorkers) */
+export const defaultWorkers = (cores: number) => Math.max(cores - 1, 1);
+
+export interface Plan {
+  name: string;
+  jobs: JobSpec[];
+}
+
+/** median * exp(sigma * N(0, 1)), in ms */
+export interface LogNormal {
+  medianMs: number;
+  sigma: number;
+}
+
+export interface CloudModel {
+  runners: RunnerType[];
+  /** wait from the job being queued to a runner picking it up, per runner label */
+  queue: Record<string, LogNormal>;
+  /** setup on a real runner that the local emulation does not show (boot, checkout, downloads) */
+  setup: Record<string, LogNormal>;
+  /** most jobs running at once (the plan's concurrency limit) */
+  concurrency: number;
+}
+
+/** What one job took, measured on the emulated runner or predicted. */
+export interface JobTiming {
+  id: string;
+  ms: number;
+}
+
+export const runnerOf = (cloud: CloudModel, label: string) => {
+  const r = cloud.runners.find((x) => x.label === label);
+  if (!r) throw new Error(`unknown runner ${label}`);
+  return r;
+};
+
+/** Defaults: a 1-, 2- and 4-core Linux runner priced by cores, waits and setups assumed (no history yet). */
+export const defaultCloud = (): CloudModel => ({
+  runners: [
+    { label: 'linux-1c', cores: 1, rate: 1 },
+    { label: 'linux-2c', cores: 2, rate: 2 },
+    { label: 'linux-4c', cores: 4, rate: 4 },
+  ],
+  queue: {
+    'linux-1c': { medianMs: 8000, sigma: 1 },
+    'linux-2c': { medianMs: 8000, sigma: 1 },
+    'linux-4c': { medianMs: 8000, sigma: 1 },
+  },
+  setup: {
+    'linux-1c': { medianMs: 20000, sigma: 0.3 },
+    'linux-2c': { medianMs: 20000, sigma: 0.3 },
+    'linux-4c': { medianMs: 20000, sigma: 0.3 },
+  },
+  concurrency: 20,
+});

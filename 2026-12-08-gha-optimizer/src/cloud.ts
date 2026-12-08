@@ -1,0 +1,76 @@
+// The cloud around the jobs: every job is queued at t = 0, takes a slot under the concurrency
+// limit in plan order, waits in the queue for a runner, does the setup the emulation does not show,
+// then runs (the job's own time, measured by the emulator or predicted). GitHub bills each job's
+// runner time (setup and run, not the queue) rounded up to the minute.
+//
+// Runners are separate machines, so a job's own time does not depend on the other jobs: the
+// makespan of a plan is a composition of independent job times and the cloud's random waits.
+import type { CloudModel, LogNormal, Plan } from './model.ts';
+import { runnerOf } from './model.ts';
+import { normal, quantile, rng } from './random.ts';
+import type { Rng } from './random.ts';
+
+export interface CloudJob {
+  id: string;
+  queuedMs: number;
+  startMs: number;
+  setupMs: number;
+  endMs: number;
+  billedMin: number;
+}
+
+export interface CloudRun {
+  makespanMs: number;
+  billedMin: number;
+  cost: number;
+  jobs: CloudJob[];
+}
+
+const draw = (d: LogNormal, r: Rng) => d.medianMs * Math.exp(d.sigma * normal(r));
+
+/** One draw of the cloud for a plan whose jobs take jobMs(id) on their runner. */
+export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, r: Rng): CloudRun {
+  const slots: number[] = []; // end times of the jobs holding a slot
+  const jobs: CloudJob[] = [];
+  let cost = 0;
+  for (const j of plan.jobs) {
+    const runner = runnerOf(cloud, j.runner);
+    // a slot frees when the earliest running job ends
+    let eligible = 0;
+    if (slots.length >= cloud.concurrency) {
+      slots.sort((a, b) => a - b);
+      eligible = slots.shift()!;
+    }
+    const startMs = eligible + draw(cloud.queue[j.runner], r);
+    const setupMs = draw(cloud.setup[j.runner], r);
+    const endMs = startMs + setupMs + jobMs(j.id);
+    const billedMin = Math.ceil((endMs - startMs) / 60000);
+    cost += billedMin * runner.rate;
+    slots.push(endMs);
+    jobs.push({ id: j.id, queuedMs: eligible, startMs, setupMs, endMs, billedMin });
+  }
+  return { makespanMs: Math.max(0, ...jobs.map((x) => x.endMs)), billedMin: jobs.reduce((a, x) => a + x.billedMin, 0), cost, jobs };
+}
+
+export interface CloudSummary {
+  p50Ms: number;
+  p90Ms: number;
+  meanMs: number;
+  /** mean billed minutes and cost over the draws */
+  billedMin: number;
+  cost: number;
+}
+
+/** Monte Carlo over the cloud's waits; the same seed gives the same waits for every plan. */
+export function cloudSummary(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, draws = 2000, seed = 1): CloudSummary {
+  const r = rng(seed);
+  const runs = Array.from({ length: draws }, () => cloudRun(plan, cloud, jobMs, r));
+  const ms = runs.map((x) => x.makespanMs);
+  return {
+    p50Ms: quantile(ms, 0.5),
+    p90Ms: quantile(ms, 0.9),
+    meanMs: ms.reduce((a, b) => a + b, 0) / ms.length,
+    billedMin: runs.reduce((a, x) => a + x.billedMin, 0) / runs.length,
+    cost: runs.reduce((a, x) => a + x.cost, 0) / runs.length,
+  };
+}
