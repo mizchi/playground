@@ -1,7 +1,8 @@
 // Re-simulate the planned runs of a bench with a history (usually the one the bench ended with,
 // which its strategy runs were planned from) and compare with what they took: the same shapes,
 // priority and admission cap (plan.json), with the planner's current model, and with parts of it
-// turned off. The learning runs and the calibration are left out (planned from other histories).
+// turned off. The learning runs and the calibration are left out (planned from other histories), and so
+// are plans made with the first model (--cpu-model workers), whose admission is not reproduced.
 //
 //   node probes/resimulate.ts <dir with run dirs of one bench> <history.json>
 //   tar xzf results/runs-2026-12-08-interference.tar.gz -C /tmp && node probes/resimulate.ts /tmp/runs-2026-12-08-interference results/history-2026-12-08-interference.json
@@ -50,10 +51,17 @@ const median = (xs: number[]) => {
   return y.length % 2 ? y[m] : (y[m - 1] + y[m]) / 2;
 };
 const groups = new Map<string, { actual: number[]; est: Record<string, number[]> }>();
+const skipped = new Set<string>();
 for (const d of runs) {
   const plan = JSON.parse(readFileSync(join(dir, d, 'plan.json'), 'utf8'));
   const wall = JSON.parse(readFileSync(join(dir, d, 'result.json'), 'utf8')).wallMs as number;
   const search = plan.search as { shapes: Record<string, Shape>; priority: Priority; admitFactor: number } | undefined;
+  // planned with the first model (a batch asks for k cores): the executor admitted batches by those
+  // demands, and the current model's would admit others, so the run is not reproduced
+  if (search && (plan.batches as { workers: number; cores: number }[]).every((b) => b.cores === b.workers)) {
+    skipped.add(`${config.suites.map((s) => `${s.name} ${search.shapes[s.name].m}x${search.shapes[s.name].k}`).join(', ')}; ${search.priority}, admit ${search.admitFactor}C`);
+    continue;
+  }
   const label = search
     ? `optimized ${config.suites.map((s) => `${s.name} ${search.shapes[s.name].m}x${search.shapes[s.name].k}`).join(', ')}; ${search.priority}, admit ${search.admitFactor}C`
     : plan.strategy;
@@ -74,3 +82,4 @@ for (const [label, g] of groups) {
   const a = median(g.actual);
   console.log(`| ${label} | ${g.actual.length} | ${(a / 1000).toFixed(1)}s | ${Object.keys(variants).map((n) => `${(median(g.est[n]) / 1000).toFixed(1)}s (${err(median(g.est[n]), a)})`).join(' | ')} |`);
 }
+for (const label of skipped) console.log(`\n(left out, planned with the first model: optimized ${label})`);
