@@ -41,6 +41,11 @@ export function drawWatchdogQueue(cloud: CloudModel, r: Rng): number {
   return draw(cloud.queue[watchdogRunner], r);
 }
 
+/** The watchdog's queue wait and its runner's setup (as any job's, though it installs nothing). */
+export function drawWatchdog(cloud: CloudModel, r: Rng): { queueMs: number; setupMs: number } {
+  return { queueMs: drawWatchdogQueue(cloud, r), setupMs: draw(cloud.setup[watchdogRunner], r) };
+}
+
 /** One draw of the cloud for a plan whose jobs take jobMs(id) on their runner. */
 export function cloudRun(plan: Plan, cloud: CloudModel, jobMs: (id: string) => number, r: Rng, delays = drawDelays(plan, cloud, r)): CloudRun {
   const slots: number[] = []; // end times of the jobs holding a slot

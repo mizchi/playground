@@ -20,7 +20,8 @@ src/predict.ts    履歴からジョブの時間を予測する
 src/planner.ts    候補の計画を作って評価する、パレート前線
 src/queue.ts      動的なキューの調停役（ファイルを 1 本ずつ渡す HTTP サーバー。リースで、連絡のないジョブのファイルを戻す）
 src/runner/queue-run.mjs  キューのジョブの中で動くランナー（vitest の Node API、コアごとに 1 レーン）。最後の結果で commit status を出す
-src/fakegithub.ts GitHub API の代わり（エミュレーションで commit status と cancel を受ける）
+src/runner/queue-watchdog.mjs  watchdog のワークフローの中身。実行が status を出していなければ、調停役の結果から出す
+src/fakegithub.ts GitHub API の代わり（エミュレーションで commit status と cancel を受け、status の一覧を返す）
 src/dynamic.ts    キューの計画のシミュレーター（モンテカルロ用）
 src/cli.ts        emulate / race / race-report / plan / validate
 probes/           README の表を出すスクリプト
@@ -39,15 +40,17 @@ node src/cli.ts plan --queue-s 8 --queue-sigma 1     # 候補の予測と、p90 
 node src/cli.ts validate                             # 保存した実行ごとに、予測と実測を比べる
 node src/cli.ts race --draws 6 queue-linux-1c-x4 lpt-linux-1c-x4   # 同じ遅れで、計画を同時に走らせる
 node src/cli.ts race --draws 3 --crash t2:3 queue-linux-1c-x4-cancel-lease10   # t2 の runner を 3 本目の途中で失う
+node src/cli.ts race --draws 3 --crash last queue-linux-1c-x4-cancel   # 報告役を、status を出す前に失う（watchdog が出す）
 node src/cli.ts race-report                          # レースごとの予測と実測、計画の横並び
 node probes/compare-queue.ts                         # キュー待ちの条件ごとに、静的な計画とキューの計画の最良
 node src/cli.ts plan --report run,status,cancel      # キューの計画を、結果の出し方ごとにも比べる（--cancel-s 5）
 node probes/queue-status.ts                          # 結果を commit status で出す計画と、出さない計画
 node probes/queue-lease.ts                           # runner を 1 台失ったとき、調停役のリースの長さごとに
+node probes/queue-watchdog.ts                        # 報告役や作業中の runner を失ったとき、誰が status を出すか
 npm test
 ```
 
-計画の名前は `分け方-runner-xジョブ数[-wワーカー数][-status|-cancel][-lease秒]`。分け方は `shard`（vitest の `--shard`）、`name`（名前順に同じ件数ずつ。Playwright の `--shard` と同じ）、`lpt`（履歴の時間で、長いものから空いているジョブへ）、`queue`（分けない。各ジョブが調停役から 1 本ずつ取る。ワーカー数はレーンの数で、書かなければ runner のコア数）。runner は `linux-1c`、`linux-2c`、`linux-4c`（コア数で単価が決まる）。ワーカー数を書かなければ vitest の既定（`vitest run` ではコア数 − 1、最低 1）。キューの計画は、末尾に `-status`（最後のファイルの結果で commit status を出す）か `-cancel`（そのあと実行を cancel する）を付けられる。さらに `-lease10` などを付けると、調停役が、10 秒連絡のないジョブのファイルを取り上げてほかのレーンに渡す。
+計画の名前は `分け方-runner-xジョブ数[-wワーカー数][-status|-cancel][-lease秒]`。分け方は `shard`（vitest の `--shard`）、`name`（名前順に同じ件数ずつ。Playwright の `--shard` と同じ）、`lpt`（履歴の時間で、長いものから空いているジョブへ）、`queue`（分けない。各ジョブが調停役から 1 本ずつ取る。ワーカー数はレーンの数で、書かなければ runner のコア数）。runner は `linux-1c`、`linux-2c`、`linux-4c`（コア数で単価が決まる）。ワーカー数を書かなければ vitest の既定（`vitest run` ではコア数 − 1、最低 1）。キューの計画は、末尾に `-status`（最後のファイルの結果で commit status を出す）か `-cancel`（そのあと実行を cancel する）を付けられる。この 2 つには watchdog のワークフロー（6）が付く。さらに `-lease10` などを付けると、調停役が、10 秒連絡のないジョブのファイルを取り上げてほかのレーンに渡す。
 
 ## 結果（2026-12-08、4 コアの VM）
 
@@ -279,6 +282,71 @@ npm test
 - 荒れた待ちでは、リース 10s でも p90 が 70s から 99s になる。早く拾われたジョブが少ないので、1 台失うと手が大きく減る
 - リースは短いほど速く戻る。下限は beat の遅れで決まる（遅れが長いと、生きているジョブのファイルを二重に走らせる）。エミュレーションでは beat は遅れなかったので、10s（beat 2s）で二重の実行は起きなかった
 
+### 6. status が出ないときの補い: 待っているレーンへの引き継ぎと watchdog
+
+5 のあとも、status が出ない場合が 2 つ残っていた。リースがないときに、ファイルを持ったまま runner が消えた場合と、最後の結果を送ってから status を出すまでの間に、そのレーン（報告役）が消えた場合。必須のチェックが pending のまま残る。調停役は認証情報を持たないので、自分では出せない。そこで 2 段にした。
+
+**仕組み**（`src/queue.ts`、`src/runner/queue-run.mjs`、`src/runner/queue-watchdog.mjs`、`src/workflow.ts` の `watchdogYaml`）:
+
+- **実行の中: 引き継ぎ**（リースがあるとき）。報告役は、status を出したら `/reported` で調停役に知らせる。待っているレーンは、全部の結果がそろっても、status が出るまで待つ。最後の結果から 5s（`reportMs`）たっても知らせがなければ、調停役は最初に待っていたレーンに `{file: null, report: {total, failed}}` と返す。そのレーンが、自分のジョブのトークンで status を出す（`-cancel` なら cancel も）。待っているレーンがいなければ、`left` に 1 を足して、あとから来たジョブに出させる
+- **実行のあと: watchdog**。別のワークフローで、`on: workflow_run`（`types: [completed]`）。計画の実行が success でも cancelled でもなく終わったときだけ動く（`if:`。runner を失うと、そのジョブが失敗して実行は failure になる）
+  - その commit の `tests (queue)` が実行の開始より後に出ていれば、何もしない
+  - 出ていなければ、調停役の `/result` を聞いて出す。全ファイルに結果があれば success か failure。欠けていれば failure（「64 本中 63 本に結果あり」）。調停役が答えなければ error
+  - どの場合も、必須のチェックが pending のまま残らない
+- status を出すのに失敗したレーンは exit 1 で終わる。実行が failure になって、watchdog が動く
+- 何も起きなければ、watchdog は動かない。cancel した実行は cancelled、cancel しない実行は success になるので、`if:` で止まる（止まったジョブは課金されない）
+- 試し方:
+  - `race --crash last` は、最後の結果を持ってきたレーンの actrun を、調停役が答える前に SIGKILL で止める（status を出す前に消えた代わり）
+  - actrun は `workflow_run` を受け付けない（push と workflow_call だけ）。そこで、エミュレーションでは emulator が実行の結論を見る。watchdog の job は、自分のキュー待ち（linux-1c の分布から引く）のあとに `--job watchdog` で走らせる
+
+**レース**（`queue-linux-1c-x4-cancel`。キュー待ち 8s・σ 1 で、3〜5 と同じ遅れ）:
+
+| 遅れ | watchdog のキュー待ち | 報告役を失う、リース 10s（引き継ぎ） | 報告役を失う、リースなし（watchdog） | t2 を 3 本目の途中で失う、リースなし（watchdog） | 失わない、リース 10s |
+|---|---:|---:|---:|---:|---:|
+| d0 | 14.8s | 73.3s | 83.0s | 87.3s（failure） | 68.4s |
+| d1 | 50.8s | 73.1s | 119.2s | 126.1s（failure） | 67.9s |
+| d2 | 54.0s | 70.3s | 120.9s | 125.0s（failure） | 66.4s |
+| 実行の終わりの平均 | | 72.9s | 67.3s | 72.4s | 68.2s |
+| 費用の平均 | | 6.0 | 6.7 | 7.0 | 5.7 |
+
+- **引き継ぎ**: status は、報告役を失ってから 5.1〜5.2s 後に出た（`reportMs` の 5s と、調停役の 250ms ごとの確認）。待っていたレーンが出したので、cancel も効いた。実行は cancelled で、watchdog は動かなかった
+- **watchdog**: 実行が終わってから、自分のキュー待ち（14.8〜54.0s）のあとに動いた。動き出してから 0.4〜0.5s で status を出した
+  - 報告役を失った場合は、全ファイルに結果があるので success
+  - t2 を失った場合は、t2 が持っていた 1 本に結果がないので failure（`63 of 64 files have a result`）。5 では、ここで status が出なかった
+  - どちらも、待ちのほとんどは watchdog 自身のキュー待ちだった。費用は watchdog の 1 分のぶん増える
+- **待つことの損**: 失わないときの status は 68.4、67.9、66.4s。5 のリース 10s（平均 67.9s）や、4 の `-cancel`（67.7、68.2、65.8s）と変わらない。待っているレーンは `/reported` まで待つが、status は最後の結果の直後に出るので、ジョブの終わりは status の 0.6〜0.7s 後だった（5 のリース 10s では 0.5〜0.7s）
+- **荒れた待ち**（30s・σ 1.5、seed 4。t2 を 3 本目の途中で失う、リースなし）:
+  - d0: t2 を 48.9s に失った。t3 は 143.3s に拾われて何もせずに終わり、実行は 143.7s に終わった。watchdog は自分のキュー待ち 131.7s のあと、276.0s に failure を出した
+  - d2: 52.5s に失い、t3 が 130.1s に拾われ、実行の終わりは 130.6s。watchdog は 142.7s に failure を出した
+  - d1: t2 は 3 本目を取る前に cancel された（status 97.4s、レーンが出した）
+  - status が出ないと cancel もされないので、watchdog は、遅れて拾われたジョブの終わりまで待つことになる
+- **予測**: この 15 レースで、予測は −1.0〜+1.2% ずれた。誰が status を出すか（レーン、引き継ぎ、watchdog）は 15 レースとも当たった。全 69 レースでは平均 0.6%、最大 2.6%
+  - 費用は 1 レースだけ 1 ずれた。最後の結果がほぼ同時に 2 つのジョブから届き、シミュレーターは実際と別のジョブを報告役にした。失ったジョブは失った時点までしか課金されない
+
+**クラウドの条件を変える**（`node probes/queue-watchdog.ts`。`queue-linux-4c-x4-cancel`。失う runner は 5 と同じ選び方、報告役は最後の結果を送ったところで失う。watchdog のキュー待ちと段取りは、ほかの linux-1c のジョブと同じ分布から引く）:
+
+| キュー待ち | リース | runner を失う | watchdog なしで status が出ない | 出したのは レーン / 引き継ぎ / watchdog | 結果 p50 | 結果 p90 | 実行の終わり p50 / p90 | 費用 |
+|---|---|---|---:|---|---:|---:|---:|---:|
+| 8s、σ 1 | なし | なし | 0% | 100% / 0% / 0% | 38s | 46s | 42s / 50s | 15.4 |
+| 8s、σ 1 | なし | 作業中の 1 台 | 100% | 0% / 0% / 100%（すべて failure） | 79s | 111s | 46s / 68s | 17.0 |
+| 8s、σ 1 | なし | 報告役 | 100% | 0% / 0% / 100% | 78s | 110s | 45s / 66s | 17.0 |
+| 8s、σ 1 | 10s | 作業中の 1 台 | 0% | 100% / 0% / 0% | 47s | 55s | 49s / 58s | 15.6 |
+| 8s、σ 1 | 10s | 報告役 | 0% | 0% / 100% / 0% | 44s | 51s | 46s / 55s | 15.5 |
+| 30s、σ 1.5 | なし | なし | 0% | 100% / 0% / 0% | 50s | 70s | 55s / 75s | 11.3 |
+| 30s、σ 1.5 | なし | 作業中の 1 台 | 100% | 0% / 0% / 100%（すべて failure） | 222s | 726s | 131s / 556s | 17.1 |
+| 30s、σ 1.5 | なし | 報告役 | 100% | 0% / 0% / 100% | 220s | 726s | 130s / 556s | 17.1 |
+| 30s、σ 1.5 | 10s | 作業中の 1 台 | 0% | 100% / 0% / 0% | 61s | 99s | 66s / 104s | 12.4 |
+| 30s、σ 1.5 | 10s | 報告役 | 0% | 0% / 100% / 0% | 56s | 87s | 60s / 92s | 12.0 |
+
+（リース 10s で失わない行は、リースなしで失わない行と同じなので省いた。watchdog は、失わないときとリースがあるときには一度も動かなかった）
+
+- watchdog があれば、どの場合も status は出る。ただし遅い
+  - 8s・σ 1 で、p90 は 46s から 110s になる。待ちは、実行の終わり（cancel されないので、遅れて拾われたジョブも待つ）と、watchdog 自身のキュー待ちと段取り
+  - 荒れた待ちでは、実行の終わりの p90 が 556s、結果の p90 が 726s になる
+  - 作業中の runner を失った場合は、結果がそろわないので failure になる。再実行が要る
+- 引き継ぎは速い。リース 10s で報告役を失っても、p90 は 46s から 51s（8s・σ 1）、70s から 87s（30s・σ 1.5）にしかならない。待つのは `reportMs` の 5s だけで、cancel も効く
+- 組み合わせ: 速さはリースと引き継ぎで取り、watchdog は最後の砦にする。watchdog が動くのは、リースがない計画か、待っているレーンがいない場合（ほかのジョブがみな落ちたなど）、調停役が落ちた場合（error を出す）
+
 ## 限界
 
 - **キュー待ちと段取りの分布は仮定**。Jobs API の `created_at`（キューに入った時刻）と `started_at`、各 step の時刻から学ぶつもりだったが、このセッションでは mizchi/actrun の Actions の履歴を読む許可が下りなかった
@@ -287,7 +355,8 @@ npm test
 - 動的なキューは、ローカルの調停役で試しただけ。GitHub Actions には、ジョブどうしで共有できる書き込み先がない。GitHub で使うには、runner から届く調停役（小さなサービス。ワークフローでは `vars.QUEUE_URL` と実行の id）が要る。その往復の遅れ（ここでは 1ms 未満）と、調停役が落ちたときの扱いは入っていない
 - キューの順番は、履歴の長い順。履歴のないファイルは中央値として扱うので、履歴がなければ名前順になり、最後に長いファイルが残るとジョブの終わりが揃わない
 - キューのランナーは vitest 専用（Node API でレーンを作る）。ほかのテストランナーには、それぞれの作り方が要る
-- commit status は、最後のファイルの結果を持ってきたレーンが出す。リースがないと、ファイルを持ったまま runner が落ちたときに status が出ず、必須のチェックが pending のまま残る（5 でリースを足した）。リースがあっても、最後の結果を送ってから status を出すまでの間にそのレーンが落ちると、status は出ない。調停役は認証情報を持たないので、代わりに出せない。補い（タイムアウトで failure を出す別のワークフローなど）は入っていない
+- commit status は、最後のファイルの結果を持ってきたレーンが出す。出せなかったときは、待っているレーン（リースがあるとき）か watchdog が出す（6）。watchdog は実行が終わるのを待つので、遅れて拾われるジョブがあると遅い。watchdog の `workflow_run` は actrun では動かないので、エミュレーションでは emulator が代わりに結論を見て走らせた。GitHub の上での `workflow_run` の遅れ（実行の終わりから watchdog がキューに入るまで）と、watchdog の段取りの時間（ここでは、ほかのジョブと同じ分布）は測っていない
+- 実行の結論は、GitHub の決め方を仮定した（cancel を求めた実行は cancelled、失敗したジョブか失った runner があれば failure）。cancel の前にジョブが失敗した実行が、GitHub で cancelled になるか failure になるかは確かめていない。failure なら watchdog が動いて、status があるのを見て何もせずに終わる（1 分ぶん課金される）
 - リースは、beat の間隔の 5 倍に固定した。エミュレーションでは beat は遅れなかったが（ファイルを持っている間の連絡の途切れは最大で beat の間隔ちょうど）、GitHub の runner から調停役までの経路での遅れは測っていない。遅れが長いと、生きているジョブのファイルを取り上げて二重に走らせる（最初の結果を使うので結果は正しい）
 - cancel を受けてから、GitHub が待っているジョブを消し、動いているジョブを止めるまでの時間（ここでは 5s）は仮定。cancel した実行は cancelled になるので、実行の結論を見る仕組み（`workflow_run` で続くワークフロー、通知、バッジ）は、テストの結果と別に扱う必要がある
 - エミュレーションの GitHub API はローカルの代わり。本物の API には投げていない
@@ -302,7 +371,7 @@ npm test
 ## 次の一歩
 
 - 実際の Actions の履歴（キュー待ち、段取りの step）から、runner のラベルごと・時間帯ごとの分布を学ぶ
-- status が出ないときの補い（結果がそろってから一定時間 status が来なければ、別のワークフローが failure を出す）
+- watchdog の待ちを縮める。status が出なかった実行では、遅れて拾われるジョブを待たずに済むように、待っているレーンがいなくても誰かが cancel する仕組み
 - GitHub の runner から調停役までの beat の遅れを測り、リースの長さを決める
 - 実際の GitHub で、cancel から待っているジョブが消えるまでの時間を測る
 - 調停役の往復の遅れと障害（静的な分け方に戻す）を入れる

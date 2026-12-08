@@ -98,7 +98,13 @@ type Event =
  */
 export type SimCrash = { job: number; atMs: number } | { job: 'last' };
 
-export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], order: string[], unitMs: (f: string) => number, p: QueueParams, crash?: SimCrash, watchdog?: { queueMs: number }): QueueSim {
+/** the watchdog workflow's queue wait and runner setup (the emulated one has none: setupMs 0) */
+export interface SimWatchdog {
+  queueMs: number;
+  setupMs?: number;
+}
+
+export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], order: string[], unitMs: (f: string) => number, p: QueueParams, crash?: SimCrash, watchdog?: SimWatchdog): QueueSim {
   if (plan.jobs.length > cloud.concurrency) throw new Error(`${plan.name}: more jobs than the concurrency limit (${cloud.concurrency}), not modelled for queue plans`);
   const lease = plan.leaseMs ?? 0;
   const events: Event[] = plan.jobs.map((_, i) => ({ t: delays[i].queueMs + p.checkMs, kind: 'check', job: i }));
@@ -228,7 +234,8 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
     } else end(e.job, e.lane, e.t);
   }
   const complete = done.size === order.length;
-  for (const job of jobs) job.endMs -= p.offsetMs;
+  // (a job that skips is quicker than actrun's overhead: it ends no earlier than it starts)
+  for (const job of jobs) job.endMs = Math.max(job.startMs, job.endMs - p.offsetMs);
   testsDoneMs -= p.offsetMs;
   // without every file's result no lane posts a status (a lost runner's file without a lease, or a lost reporter)
   let statusMs = report === 'run' ? undefined : postedAt !== undefined ? postedAt - p.offsetMs : Infinity;
@@ -251,7 +258,7 @@ export function simulateQueue(plan: Plan, cloud: CloudModel, delays: Delay[], or
     sim.conclusion = report === 'cancel' && postedAt !== undefined ? 'cancelled' : jobs.some((j) => j.crashed) ? 'failure' : 'success';
     if (watchdog && sim.conclusion === 'failure') {
       const startMs = makespanMs + watchdog.queueMs;
-      const endMs = startMs + p.watchdogMs - p.offsetMs;
+      const endMs = startMs + (watchdog.setupMs ?? 0) + Math.max(0, p.watchdogMs - p.offsetMs);
       const billedMin = Math.ceil(Math.max(1, endMs - startMs) / 60000);
       sim.watchdog = { startMs, endMs, billedMin };
       sim.billedMin += billedMin;

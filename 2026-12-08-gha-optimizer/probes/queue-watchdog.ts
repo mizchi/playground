@@ -8,7 +8,7 @@ const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const { History, loadFixture, queueOrder } = await import(root + '/src/predict.ts');
 const { buildPlan, parseShape } = await import(root + '/src/planner.ts');
 const { defaultCloud } = await import(root + '/src/model.ts');
-const { drawDelays, drawWatchdogQueue } = await import(root + '/src/cloud.ts');
+const { drawDelays, drawWatchdog } = await import(root + '/src/cloud.ts');
 const { simulateQueue } = await import(root + '/src/dynamic.ts');
 const { quantile, rng } = await import(root + '/src/random.ts');
 const fx = loadFixture(root + '/work/repo');
@@ -24,8 +24,8 @@ const s = (ms: number) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(0)}s` : 
 const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
 const loses = { none: 'なし', mid: '作業中の 1 台', reporter: '報告役' } as const;
 
-console.log(`${base}, ${draws} draws; watchdog: ${(p.watchdogMs / 1000).toFixed(1)}s from its start to the status (${h.queue.watchdog.length} observed)\n`);
-console.log('| キュー待ち | リース | runner を失う | watchdog なしで status が出ない | 出したのは lane / 引き継ぎ / watchdog | うち結果がそろわず failure | 結果 p50 | 結果 p90 | 費用 | watchdog が動いた |\n|---|---|---|---:|---|---:|---:|---:|---:|---:|');
+console.log(`${base}, ${draws} draws; watchdog: its queue wait and setup as any linux-1c job's, then ${(Math.max(0, p.watchdogMs - p.offsetMs) / 1000).toFixed(1)}s to the status (${(p.watchdogMs / 1000).toFixed(1)}s in actrun, ${h.queue.watchdog.length} observed, less actrun's ${(p.offsetMs / 1000).toFixed(1)}s)\n`);
+console.log('| キュー待ち | リース | runner を失う | watchdog なしで status が出ない | 出したのは lane / 引き継ぎ / watchdog | うち結果がそろわず failure | 結果 p50 | 結果 p90 | 実行の終わり p50 / p90 | 費用 | watchdog が動いた |\n|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|');
 for (const [q, sg] of [[8, 1], [30, 1.5]]) {
   const c = defaultCloud();
   for (const r of c.runners) c.queue[r.label] = { medianMs: q * 1000, sigma: sg };
@@ -48,7 +48,7 @@ for (const [q, sg] of [[8, 1], [30, 1.5]]) {
           crash = { job: x.i, atMs: x.w[0] + pick() * (x.w[1] - x.w[0]) };
         } else if (lose === 'reporter') crash = { job: 'last' as const };
         bare.push(simulateQueue(plan, c, delays, order, unit, p, crash));
-        runs.push(simulateQueue(plan, c, delays, order, unit, p, crash, { queueMs: drawWatchdogQueue(c, rw) }));
+        runs.push(simulateQueue(plan, c, delays, order, unit, p, crash, drawWatchdog(c, rw)));
       }
       const none = bare.filter((x: any) => !Number.isFinite(x.resultMs)).length / draws;
       const by = (b: string) => runs.filter((x: any) => x.statusBy === b).length / draws;
@@ -56,7 +56,8 @@ for (const [q, sg] of [[8, 1], [30, 1.5]]) {
       const ms = runs.map((x: any) => x.resultMs);
       const cost = runs.reduce((a: number, x: any) => a + x.cost, 0) / draws;
       const ran = runs.filter((x: any) => x.watchdog).length / draws;
-      console.log(`| ${q}s、σ ${sg} | ${lease ? `${lease}s` : 'なし'} | ${loses[lose]} | ${pct(none)} | ${pct(by('lane'))} / ${pct(by('handoff'))} / ${pct(by('watchdog'))} | ${pct(partial)} | ${s(quantile(ms, 0.5))} | ${s(quantile(ms, 0.9))} | ${cost.toFixed(1)} | ${pct(ran)} |`);
+      const end = runs.map((x: any) => x.makespanMs);
+      console.log(`| ${q}s、σ ${sg} | ${lease ? `${lease}s` : 'なし'} | ${loses[lose]} | ${pct(none)} | ${pct(by('lane'))} / ${pct(by('handoff'))} / ${pct(by('watchdog'))} | ${pct(partial)} | ${s(quantile(ms, 0.5))} | ${s(quantile(ms, 0.9))} | ${s(quantile(end, 0.5))} / ${s(quantile(end, 0.9))} | ${cost.toFixed(1)} | ${pct(ran)} |`);
     }
   }
 }

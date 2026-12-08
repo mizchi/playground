@@ -184,14 +184,15 @@ if (cmd === 'emulate') {
     if (run.plan.jobs.some((j) => j.queue)) {
       const c = { ...cloud, cancelMs: run.cancelMs ?? cloud.cancelMs };
       // a lost runner: at the time it was killed
-      // (the reporter: when it hands in the last result)
-      const crash = !run.crash ? undefined : run.crash.job === 'last' ? { job: 'last' as const } : { job: run.plan.jobs.findIndex((j) => j.id === run.crash!.job), atMs: run.crash.atMs! };
+      // (the reporter: when it hands in the last result; none if the run ended before the crash came)
+      const crash = run.crash?.atMs === undefined ? undefined : run.crash.job === 'last' ? { job: 'last' as const } : { job: run.plan.jobs.findIndex((j) => j.id === run.crash!.job), atMs: run.crash.atMs };
       const watchdog = run.watchdog ? { queueMs: run.watchdog.queueMs } : undefined;
       const sim = simulateQueue(run.plan, c, run.jobs.map((j) => ({ queueMs: start(j), setupMs: j.delay.setupMs })), run.order!, (f) => h.unitMs(f), h.queueParams('emulation'), crash, watchdog);
       predicted = sim.resultMs;
       predictedRunEnd = sim.makespanMs;
       predictedCost = sim.cost;
-      if (run.api) by = `${run.statusBy ?? 'none'} / ${sim.statusBy ?? 'none'}`;
+      // (races from before the fallback: a status came from a lane)
+      if (run.api) by = `${run.statusBy ?? (run.statusMs === undefined ? 'none' : 'lane')} / ${sim.statusBy ?? 'none'}`;
     } else {
       const ends = run.plan.jobs.map((pj, i) => {
         const j = run.jobs[i];
@@ -205,6 +206,7 @@ if (cmd === 'emulate') {
     const cost = run.jobs.reduce((a, j) => a + (j.spawnMs === null ? 0 : billed(j.endMs - j.spawnMs, j.runner)), 0) + (wd?.ran ? billed(wd.endMs! - wd.spawnMs!, watchdogRunner) : 0);
     // a plan that reports a status but got none (a lost runner's file without a lease): Infinity
     const measured = run.plan.report && run.plan.report !== 'run' ? (run.statusMs ?? Infinity) : run.makespanMs;
+    // (a crash that never came, the job cancelled first, still counts with its plan's column)
     const plan = `${run.plan.name}${run.crash ? ` (${run.crash.job === 'last' ? 'reporter' : run.crash.job} lost)` : ''}`;
     rows.push({ scenario: `queue ${run.draw.queue}, setup ${run.draw.setup}, seed ${run.draw.seed}`, draw: `d${run.draw.index}`, plan, measured, predicted, by, runEnd: run.makespanMs, predictedRunEnd, cost, predictedCost });
   }
