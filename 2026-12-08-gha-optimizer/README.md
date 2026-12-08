@@ -19,7 +19,8 @@ src/cloud.ts      キュー待ち、段取り、同時実行数の上限、分�
 src/predict.ts    履歴からジョブの時間を予測する
 src/planner.ts    候補の計画を作って評価する、パレート前線
 src/queue.ts      動的なキューの調停役（ファイルを 1 本ずつ渡す HTTP サーバー）
-src/runner/queue-run.mjs  キューのジョブの中で動くランナー（vitest の Node API、コアごとに 1 レーン）
+src/runner/queue-run.mjs  キューのジョブの中で動くランナー（vitest の Node API、コアごとに 1 レーン）。最後の結果で commit status を出す
+src/fakegithub.ts GitHub API の代わり（エミュレーションで commit status と cancel を受ける）
 src/dynamic.ts    キューの計画のシミュレーター（モンテカルロ用）
 src/cli.ts        emulate / race / race-report / plan / validate
 probes/           README の表を出すスクリプト
@@ -39,10 +40,12 @@ node src/cli.ts validate                             # 保存した実行ごと�
 node src/cli.ts race --draws 6 queue-linux-1c-x4 lpt-linux-1c-x4   # 同じ遅れで、計画を同時に走らせる
 node src/cli.ts race-report                          # レースごとの予測と実測、計画の横並び
 node probes/compare-queue.ts                         # キュー待ちの条件ごとに、静的な計画とキューの計画の最良
+node src/cli.ts plan --report run,status,cancel      # キューの計画を、結果の出し方ごとにも比べる（--cancel-s 5）
+node probes/queue-status.ts                          # 結果を commit status で出す計画と、出さない計画
 npm test
 ```
 
-計画の名前は `分け方-runner-xジョブ数[-wワーカー数]`。分け方は `shard`（vitest の `--shard`）、`name`（名前順に同じ件数ずつ。Playwright の `--shard` と同じ）、`lpt`（履歴の時間で、長いものから空いているジョブへ）、`queue`（分けない。各ジョブが調停役から 1 本ずつ取る。ワーカー数はレーンの数で、書かなければ runner のコア数）。runner は `linux-1c`、`linux-2c`、`linux-4c`（コア数で単価が決まる）。ワーカー数を書かなければ vitest の既定（`vitest run` ではコア数 − 1、最低 1）。
+計画の名前は `分け方-runner-xジョブ数[-wワーカー数][-status|-cancel]`。分け方は `shard`（vitest の `--shard`）、`name`（名前順に同じ件数ずつ。Playwright の `--shard` と同じ）、`lpt`（履歴の時間で、長いものから空いているジョブへ）、`queue`（分けない。各ジョブが調停役から 1 本ずつ取る。ワーカー数はレーンの数で、書かなければ runner のコア数）。runner は `linux-1c`、`linux-2c`、`linux-4c`（コア数で単価が決まる）。ワーカー数を書かなければ vitest の既定（`vitest run` ではコア数 − 1、最低 1）。キューの計画は、末尾に `-status`（最後のファイルの結果で commit status を出す）か `-cancel`（そのあと実行を cancel する）を付けられる。
 
 ## 結果（2026-12-08、4 コアの VM）
 
@@ -161,8 +164,71 @@ npm test
 | `queue-linux-4c-x4` | 533s | 73s | 16.1 |
 | `queue-linux-4c-x8` | 764s | 52s | 32.0 |
 
-  キューにすると、テストの結果は 8 ジョブで p90 52s に出る。これを使うには、結果を遅れたジョブから切り離す必要がある。たとえば、調停役が最後のファイルの結果で commit status を出し、それを必須のチェックにする（未実装）
+  キューにすると、テストの結果は 8 ジョブで p90 52s に出る。これを使うには、結果を遅れたジョブから切り離す必要がある（4 で試した）
 - キュー待ちがジョブどうしで相関しても（相関 0.9）、順位は同じだった。8s・σ 1 では、静的な計画の最良が 71s、キューの最良が 62s。30s・σ 1.5 では、どちらも 1 ジョブで 251〜252s
+
+### 4. 結果を commit status で出して、遅れたジョブから切り離す
+
+**仕組み**（`src/queue.ts`、`src/runner/queue-run.mjs`、`src/workflow.ts`、`src/fakegithub.ts`）:
+
+- 全部のファイルの最初の結果がそろうと、調停役はその `done` に `{last: true, total, failed}` と答える。答えを受けたレーンが、ワークフローのトークン（`${{ github.token }}`、`permissions: statuses: write`）で commit status を出す（context `tests (queue)`、`success` か `failure`、`64 files, 0 failed`）。調停役は GitHub の認証情報を持たない
+- `-cancel` の計画では、同じレーンが続けて実行を cancel する（`POST /repos/{owner}/{repo}/actions/runs/{run_id}/cancel`、`permissions: actions: write`）。まだ拾われていないジョブは消えて、課金されない。動いているジョブは止まる
+- ブランチ保護で必須にするのは `tests (queue)` だけにする。ジョブのチェック（`t1` など）を必須にすると、遅れたジョブを待つことになる。cancel モードでは、cancel されたジョブで通らなくなる。cancel した実行は、Actions の画面で cancelled と表示される
+- `pull_request` イベントでは `github.sha` がマージコミットなので、status は `github.event.pull_request.head.sha` に出す（push では `github.sha`）
+- エミュレーションでは、ローカルのサーバーが GitHub API の代わりに status と cancel を受ける。cancel を受けてから 5s 後（仮定。`--cancel-s`）に、待っているジョブを落とし、動いているジョブをプロセスグループごと SIGTERM で止める
+
+**レース**（`queue-linux-1c-x4-cancel`。3 の表と同じ遅れ）:
+
+| キュー待ち 30s、σ 1.5 | `queue-linux-1c-x4`（全ジョブを待つ） | `-cancel`: status | `-cancel`: 実行の終わり | cancel で | `lpt-linux-1c-x4` |
+|---|---:|---:|---:|---|---:|
+| d0 | 143.7s | 90.9s | 95.9s | 143s に拾われる t3 を落とした | 201.9s |
+| d1 | 131.3s | 97.3s | 102.3s | 131s に拾われる t1 を落とし、段取り中の t2 を止めた | 185.0s |
+| d2 | 130.5s | 74.1s | 79.1s | 130s に拾われる t3 を落とした | 182.0s |
+| 平均 | 135.2s | 87.4s | 92.4s | | 189.6s |
+| 費用の平均 | 6.3 | 5.3 | | | 5.0 |
+
+- 結果は 35% 早く出た（135.2s → 87.4s）。status は、最後の結果から 4ms 以内に出た
+- 費用も下がった（6.3 → 5.3）。拾われる前に落ちたジョブは課金されない。全ジョブを待つ形では、キューが空なので段取りを飛ばしても、1 分の課金がかかっていた。d1 で段取り中だった t2 は、cancel の 5s 後から 6ms で止まった（エミュレーションの SIGTERM）
+- キュー待ち 8s・σ 1（6 通り）では、status の平均が 68.0s、全ジョブを待つ形が 68.5s、費用はどちらも 5.7 だった。待ちが落ち着いていれば、テストが終わる前に全部のジョブが拾われるので、切り離しても変わらない
+- 予測: シミュレーターに status と cancel を足した。39 レースで平均 0.7%、最大 2.6% ずれた（最大は cancel の d0。この回だけ、テストの終わりが 2.4s 遅かった）
+
+**クラウドの条件を変える**（`node probes/queue-status.ts`。キュー待ちはジョブごとに独立。「結果」は、status を出す計画では status、出さない計画では全ジョブの終わり）:
+
+| キュー待ち | 計画 | 結果 p50 | 結果 p90 | 全ジョブの終わり p90 | 費用 |
+|---|---|---:|---:|---:|---:|
+| 5s、σ 0.5 | よくある書き方: `shard-linux-2c-x4` | 75s | 85s | 85s | 10.5 |
+| 5s、σ 0.5 | 静的で p90 最短: `shard-linux-4c-x6-w4` | 44s | 53s | 53s | 24.0 |
+| 5s、σ 0.5 | キュー、全ジョブを待つ: `queue-linux-4c-x4` | 37s | 45s | 45s | 16.0 |
+| 5s、σ 0.5 | キュー、status のあと cancel: `queue-linux-4c-x8-cancel` | 30s | 33s | 38s | 32.0 |
+| 5s、σ 0.5 | 〃、よくある書き方の費用以下: `queue-linux-2c-x5-cancel` | 40s | 45s | 46s | 10.0 |
+| 8s、σ 1 | よくある書き方 | 83s | 113s | 113s | 10.5 |
+| 8s、σ 1 | 静的で p90 最短: `name-linux-4c-x2-w4` | 55s | 80s | 80s | 8.0 |
+| 8s、σ 1 | キュー、全ジョブを待つ: `queue-linux-4c-x3` | 45s | 65s | 65s | 12.0 |
+| 8s、σ 1 | キュー、status のあと cancel: `queue-linux-4c-x8-cancel` | 33s | 38s | 43s | 30.3 |
+| 8s、σ 1 | 〃、よくある書き方の費用以下: `queue-linux-2c-x5-cancel` | 45s | 52s | 56s | 9.7 |
+| 8s、σ 1 | 〃、静的な最良の費用以下: `queue-linux-1c-x8-cancel` | 49s | 55s | 59s | 7.8 |
+| 30s、σ 1.5 | よくある書き方 | 186s | 595s | 595s | 10.5 |
+| 30s、σ 1.5 | 静的で p90 最短: `shard-linux-4c-x1-w4` | 85s | 247s | 247s | 4.7 |
+| 30s、σ 1.5 | キュー、全ジョブを待つ: `queue-linux-4c-x1` | 85s | 248s | 248s | 4.8 |
+| 30s、σ 1.5 | キュー、status のあと cancel: `queue-linux-4c-x8-cancel` | 41s | 52s | 57s | 20.1 |
+| 30s、σ 1.5 | 〃、よくある書き方の費用以下: `queue-linux-2c-x7-cancel` | 53s | 68s | 73s | 9.8 |
+| 30s、σ 1.5 | 〃、静的な最良の費用以下: `queue-linux-1c-x3-cancel` | 103s | 155s | 160s | 4.4 |
+
+- 結果を切り離すと、ジョブを増やすほど結果が早く出る。荒れた待ちでは、静的な最良（1 ジョブ）の p90 247s が、4 コア × 8 で 52s になった。よくある書き方の費用以下でも 68s、静的な最良より安くても 155s
+- 落ち着いた待ちでも縮む（5s・σ 0.5 で 45s → 33s、8s・σ 1 で 65s → 38s）。ただ、ジョブごとに最低 1 分の課金がかかるので、ジョブを増やした分だけ高くなる。同じ費用で比べると、8s・σ 1 では 7.8 で 55s（静的な最良は 8.0 で 80s）
+- status だけでも結果の時刻は同じだが、実行は遅れたジョブを待ち続け、費用も変わらない。同じ計画を 3 通りで出すと:
+
+| 計画 | キュー待ち | 全ジョブを待つ: p90 | status: p90 | cancel: 実行の終わり p90 | 費用: 待つ・status | 費用: cancel |
+|---|---|---:|---:|---:|---:|---:|
+| `queue-linux-4c-x2` | 8s、σ 1 | 66s | 61s | 63s | 8.1 | 7.9 |
+| `queue-linux-4c-x4` | 8s、σ 1 | 66s | 47s | 51s | 16.0 | 15.4 |
+| `queue-linux-4c-x8` | 8s、σ 1 | 70s | 38s | 43s | 32.0 | 30.3 |
+| `queue-linux-4c-x2` | 30s、σ 1.5 | 326s | 112s | 116s | 8.4 | 6.7 |
+| `queue-linux-4c-x4` | 30s、σ 1.5 | 533s | 73s | 78s | 16.1 | 11.2 |
+| `queue-linux-4c-x8` | 30s、σ 1.5 | 764s | 52s | 57s | 32.0 | 20.1 |
+
+  status だけの計画では、実行の終わりの p90 は全ジョブを待つ形と同じ（764s など）。cancel すると、実行は status の 5s 後に終わり、荒れた待ちでは費用が 2〜4 割下がる
+- キュー待ちがジョブどうしで相関すると（相関 0.9。`node probes/queue-status.ts 8:1,30:1.5 0.9`）、効果は小さい。30s・σ 1.5 では 4 コア × 8 の cancel で p90 145s（費用 25.3）、静的な最良の費用以下では 278s で、静的な最良（251s）より遅かった。実行のジョブが揃って遅れると、早く拾われて先に進めるジョブがない。8s・σ 1 では、静的な最良 71s に対して 51s（4 コア × 8）、同じ費用で 59s
 
 ## 限界
 
@@ -172,6 +238,9 @@ npm test
 - 動的なキューは、ローカルの調停役で試しただけ。GitHub Actions には、ジョブどうしで共有できる書き込み先がない。GitHub で使うには、runner から届く調停役（小さなサービス。ワークフローでは `vars.QUEUE_URL` と実行の id）が要る。その往復の遅れ（ここでは 1ms 未満）と、調停役が落ちたときの扱いは入っていない
 - キューの順番は、履歴の長い順。履歴のないファイルは中央値として扱うので、履歴がなければ名前順になり、最後に長いファイルが残るとジョブの終わりが揃わない
 - キューのランナーは vitest 専用（Node API でレーンを作る）。ほかのテストランナーには、それぞれの作り方が要る
+- commit status は、最後のファイルの結果を持ってきたレーンが出す。最後のファイルを持ったまま runner が落ちると status が出ず、必須のチェックが pending のまま残る。調停役のリース（時間内に結果が来ないファイルを戻す）と、status が出ないときの補い（タイムアウトで failure を出す別のワークフローなど）は入っていない
+- cancel を受けてから、GitHub が待っているジョブを消し、動いているジョブを止めるまでの時間（ここでは 5s）は仮定。cancel した実行は cancelled になるので、実行の結論を見る仕組み（`workflow_run` で続くワークフロー、通知、バッジ）は、テストの結果と別に扱う必要がある
+- エミュレーションの GitHub API はローカルの代わり。本物の API には投げていない
 - 単価はコア数 × 分の相対値。実際の料金表は入れていない
 
 ### actrun で当たったこと（0.32.0、npm の最新）
@@ -183,7 +252,8 @@ npm test
 ## 次の一歩
 
 - 実際の Actions の履歴（キュー待ち、段取りの step）から、runner のラベルごと・時間帯ごとの分布を学ぶ
-- キューの計画で、テストの結果を遅れたジョブから切り離す（調停役が commit status を出す）。荒れたキュー待ちでも、テストの結果が早く出る
+- 調停役のリースと再配布（落ちた runner のファイルを別のレーンに戻す）。status が出ないときの補い
+- 実際の GitHub で、cancel から待っているジョブが消えるまでの時間を測る
 - 調停役の往復の遅れと障害（静的な分け方に戻す）を入れる
 - `needs` のあるワークフロー（build → 複数の test → e2e）。クリティカルパス上のキュー待ちの回数も選ぶ対象になる
 - runner の中で複数のスイートを並べる（`2026-12-07-polyglot-test-scheduler` のモデルを runner の中の見積もりに使う。コピーして）

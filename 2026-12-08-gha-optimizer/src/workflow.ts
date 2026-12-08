@@ -50,7 +50,7 @@ export function workflowYaml(plan: Plan, cloud: CloudModel, emu: EmulationOption
       ? ''
       : api
         ? `\n      QUEUE_STATUS_URL: ${api}/repos/fixture/repo/statuses/emulated\n      QUEUE_TOKEN: emulated${plan.report === 'cancel' ? `\n      QUEUE_CANCEL_URL: ${api}/repos/fixture/repo/actions/runs/1/cancel` : ''}`
-        : `\n      QUEUE_STATUS_URL: \${{ github.api_url }}/repos/\${{ github.repository }}/statuses/\${{ github.sha }}\n      QUEUE_TOKEN: \${{ github.token }}${plan.report === 'cancel' ? '\n      QUEUE_CANCEL_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel' : ''}`;
+        : `\n      QUEUE_STATUS_URL: \${{ github.api_url }}/repos/\${{ github.repository }}/statuses/\${{ github.event.pull_request.head.sha || github.sha }}\n      QUEUE_TOKEN: \${{ github.token }}${plan.report === 'cancel' ? '\n      QUEUE_CANCEL_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel' : ''}`;
     const permissions = report ? `\n    permissions:\n      contents: read\n      statuses: write${plan.report === 'cancel' ? '\n      actions: write' : ''}` : '';
     const env = j.queue ? `\n      QUEUE_URL: ${url}\n      QUEUE_JOB: ${j.id}${reportEnv}` : '';
     const check = j.queue

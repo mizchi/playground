@@ -30,13 +30,15 @@ for (const [q, sg] of scenarios) {
   const ev = candidates(c, 8, undefined, ['run', 'status', 'cancel']).map((x: any) => evaluate(x, c, fx, h));
   const usual = evaluate(parseShape('shard-linux-2c-x4'), c, fx, h);
   const of = (report: string) => ev.filter((e: any) => e.shape.split === 'queue' && (e.shape.report ?? 'run') === report);
+  const bestStatic = byP90(ev.filter((e: any) => e.shape.split !== 'queue'))[0];
   const rows: [string, any][] = [
     ['よくある書き方', usual],
-    ['静的で p90 最短', byP90(ev.filter((e: any) => e.shape.split !== 'queue'))[0]],
+    ['静的で p90 最短', bestStatic],
     ['キュー、全ジョブを待つ', byP90(of('run'))[0]],
     ['キュー、commit status', byP90(of('status'))[0]],
     ['キュー、status のあと cancel', byP90(of('cancel'))[0]],
     ['キュー、cancel、よくある書き方の費用以下', byP90(of('cancel').filter((e: any) => e.cloud.cost <= usual.cloud.cost))[0]],
+    ['キュー、cancel、静的な最良の費用以下', byP90(of('cancel').filter((e: any) => e.cloud.cost <= bestStatic.cloud.cost))[0]],
   ];
   for (const [tag, e] of rows) if (e) console.log(row(`${q}s、σ ${sg}`, tag, e));
 }
