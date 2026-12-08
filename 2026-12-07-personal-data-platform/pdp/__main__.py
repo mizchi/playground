@@ -86,7 +86,8 @@ def main(argv=None) -> int:
             mcp_server.server.run("stdio")
         return 0
 
-    ctx, con, cat = context.open_session(sandbox=a.cmd == "sql")
+    # bundle は LLM が読む Markdown なので、エージェントと同じもの (secret を除いたもの) から作る
+    ctx, con, cat = context.open_session(sandbox=a.cmd == "sql", agent=a.cmd == "bundle")
     if a.cmd == "history":
         for h in lake.history(cat, a.table):
             what = f"外した {h['forget_file']}" if h["forget_file"] else (h["source_file"] or "")

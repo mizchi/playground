@@ -33,7 +33,7 @@ keep=${PDP_SNAPSHOT_KEEP:-10}
 sec=.secrets
 mkdir -p "$sec"
 
-for c in jq openssl sha256sum; do
+for c in jq openssl; do
   command -v "$c" > /dev/null || { echo "$c がない" >&2; exit 1; }
 done
 if [ -z "${PDP_SKIP_DEPLOY:-}" ]; then
@@ -74,8 +74,18 @@ echo "  warehouse: $warehouse"
 echo "  catalog:   $catalog_uri"
 
 echo "== API トークン (Basin Catalog とバケット $bucket の読み書き)"
+# トークンはバケットに絞ってあるので、どのアカウントのどのバケットのものかを $sec/scope に残し、違えば使わない
+scope="$account/$bucket"
 if [ -s "$sec/basin_token" ] && [ -s "$sec/r2_access_key" ] && [ -s "$sec/r2_secret_key" ]; then
-  echo "  $sec/ にあるものを使う"
+  saved=$(cat "$sec/scope" 2> /dev/null || echo "どのバケットのものか分からない")
+  if [ "$saved" != "$scope" ]; then
+    cat >&2 << EOF
+$sec/ のトークンは $saved のもので、$scope には使えない。
+別のバケットで立てるなら、テンプレートを別のディレクトリにコピーして回すか、$sec/ のトークンを消してから回し直す。
+EOF
+    exit 1
+  fi
+  echo "  $sec/ にあるものを使う ($scope)"
 else
   group() { # 権限グループの名前 -> id
     cf accounts tokens permission-groups list -q | result |
@@ -94,13 +104,15 @@ API トークンを作れなかった (ログインの権限が足りないな�
   $PWD/$sec/basin_token    (Token value)
   $PWD/$sec/r2_access_key  (Access Key ID)
   $PWD/$sec/r2_secret_key  (Secret Access Key)
+  $PWD/$sec/scope          ($scope の 1 行)
 EOF
     exit 1
   fi
   jq -r '.value' <<< "$created" > "$sec/basin_token"
   # R2 の S3 API の鍵: Access Key ID はトークンの id、Secret Access Key はトークンの値の SHA-256
   jq -r '.id' <<< "$created" > "$sec/r2_access_key"
-  tr -d '\n' < "$sec/basin_token" | sha256sum | cut -d' ' -f1 > "$sec/r2_secret_key"
+  tr -d '\n' < "$sec/basin_token" | openssl dgst -sha256 | awk '{print $NF}' > "$sec/r2_secret_key"
+  echo "$scope" > "$sec/scope"
   rm -f "$sec/policies.json"
   echo "  作った (pdp-$bucket)。値は $sec/ に置いた"
 fi

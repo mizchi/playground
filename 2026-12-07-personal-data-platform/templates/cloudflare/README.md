@@ -43,6 +43,8 @@ PDP_DOMAIN=pdp.example.com ./setup.sh
 
 秘密は `.secrets/` に置き、画面には出さない。git には入らない。ログインの権限でトークンを作れないときは、`setup.sh` が止まって、ダッシュボードで作ったトークンを `.secrets/` に置く方法を出す。
 
+トークンはバケットに絞ってあるので、どのアカウントのどのバケットのものかを `.secrets/scope` に残す。`PDP_BUCKET` を変えて回し直すと、前のトークンは使わずに止まる (別のバケットで立てるなら、テンプレートを別のディレクトリにコピーする)。
+
 ## 使う
 
 ```bash
@@ -60,7 +62,7 @@ curl -X PUT -H "Authorization: Bearer $(cat .secrets/mcp_token)" --data-binary @
 手元の DuckDB から同じデータを読む (`setup.sh` が `../../profiles/basin.env` を書いている):
 
 ```bash
-cd ../.. && set -a && . templates/cloudflare/.secrets/env && set +a && PDP_PROFILE=basin uv run pdp sql "SELECT COUNT(*) FROM model.transactions"
+(cd ../.. && set -a && . templates/cloudflare/.secrets/env && set +a && PDP_PROFILE=basin uv run pdp sql "SELECT COUNT(*) FROM model.transactions")
 ```
 
 context やパイプラインを直したら、`./setup.sh` をもう一度回す。イメージに焼き込んでいるので、デプロイし直しになる。

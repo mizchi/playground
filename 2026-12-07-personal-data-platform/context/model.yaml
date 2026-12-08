@@ -63,13 +63,13 @@ datasets:
       - name: income_jpy
         description: 収入 (円)。給与のみ。
         expression: { sql: "SUM(amount_jpy)" }
-        filter: "category = '収入'"
+        filter: "category = '収入' AND NOT is_transfer"
       - name: savings_rate
         description: 貯蓄率。1 - 支出 / 収入。給与日 (25 日) の前後で期間を切ると大きく振れるので、月単位以上で見る。
         expression:
           sql: >-
             ROUND(1 - (-SUM(amount_jpy) FILTER (WHERE NOT is_transfer AND category <> '収入'))
-            / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入'), 0), 3)
+            / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入' AND NOT is_transfer), 0), 3)
       - name: transaction_count
         description: 明細の件数 (振替を除く)。
         expression: { sql: "COUNT(*)" }

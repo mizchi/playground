@@ -14,5 +14,6 @@ SELECT
     ROUND(AVG(COALESCE(e.jpy, 0))) AS eat_out_jpy_per_day
 FROM model.daily AS d
 LEFT JOIN eat_out AS e USING (day)
+WHERE d.sleep_minutes IS NOT NULL
 GROUP BY ALL
 ORDER BY ALL

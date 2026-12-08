@@ -32,13 +32,17 @@ terraform init
 terraform apply
 ```
 
+既定 (`ap-northeast-1`、x86_64) から変えるものは、`-var` ではなく `terraform.tfvars` に書く。あとで `terraform apply` だけを打っても、同じ値が使われるように (`-var` は付けたときだけ効く。付け忘れると既定に戻り、Lambda が作り直される)。ほかに変えられるものは `variables.tf` にある。`terraform.tfvars` は `.gitignore` に入っている。
+
 Apple Silicon の Mac なら、Lambda も arm64 にするとビルドが速い (x86 のエミュレーションがいらない):
 
 ```bash
-terraform apply -var architecture=arm64
+echo 'architecture = "arm64"' >> terraform.tfvars
 ```
 
-リージョンの既定は `ap-northeast-1`。変えるときは `-var region=us-east-1` を付ける。ほかに変えられるものは `variables.tf` にある。
+```bash
+terraform apply
+```
 
 `terraform apply` がやること:
 
@@ -78,7 +82,7 @@ terraform output -raw profile > ../../profiles/s3tables.env
 ```
 
 ```bash
-cd ../.. && PDP_PROFILE=s3tables uv run pdp sql "SELECT COUNT(*) FROM finance.transactions"
+(cd ../.. && PDP_PROFILE=s3tables uv run pdp sql "SELECT COUNT(*) FROM finance.transactions")
 ```
 
 ### 手元のデータを移す
@@ -110,11 +114,8 @@ terraform import aws_s3_bucket.raw "pdp-raw-<account>"
 ### 直したとき
 
 - context やパイプラインを直したら、`terraform apply` をもう一度。イメージに焼き込んでいるので、ビルドし直して Lambda を差し替える
-- トークンを替えるときは、`token_version` を上げる。動いている Lambda も起こし直す
-
-```bash
-terraform apply -var token_version=2
-```
+- トークンを替えるときは、`terraform.tfvars` の `token_version` を上げて (なければ `token_version = 2` を足して) `terraform apply`。動いている Lambda も起こし直す。`-var token_version=2` で済ませると、次に `-var` なしで apply したときに 1 に戻り、トークンがまた替わる (登録した MCP クライアントが 401 になる)
+- ECR のイメージは、タグのないものだけを自動で消す。タグ付きの古いイメージ (前のビルド) は残るので、要らなくなったら ECR のコンソールか `aws ecr batch-delete-image` で消す。Lambda が使っているタグ (`terraform output` の `image`) は消さない
 
 ## 中身
 
@@ -146,7 +147,7 @@ terraform destroy -var force_destroy=true
 ## 気をつけること
 
 - Function URL のリクエストと応答は、それぞれ 6 MB まで。大きい元ファイルは、分けて送るか、`pdp push-raw` で raw に直接置く
-- 取り込みが 2 つ同時に走ると、Iceberg のコミットがぶつかることがある。毎日の取り込みと `ingest_now` を重ねない
+- 取り込みが 2 つ同時に走ってコミットがぶつかると、後の方のファイルは失敗になる (二重には入らない)。次の取り込みで入るが、毎日の取り込みと `ingest_now` はなるべく重ねない
 - 作ったばかりのアカウントは、Lambda の同時実行の上限が小さい (10 など)。このテンプレートは同時実行を予約していない
 - Lambda の無料枠は、月 100 万リクエストと 40 万 GB 秒。個人の規模なら、かかるのは主に S3 Tables、S3、ECR の保存料
 

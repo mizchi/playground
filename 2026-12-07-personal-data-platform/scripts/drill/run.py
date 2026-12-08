@@ -41,7 +41,9 @@ PDP_PORT, WORKER_PORT = 8765, 8787
 IMAGE, CONTAINER = "pdp:dev", "pdp-drill"
 WORKER = f"http://127.0.0.1:{WORKER_PORT}"
 TOKEN = secrets.token_urlsafe(24)
-ENV = {**os.environ, "PDP_PROFILE": "emulator", "PDP_HOME": str(HOME), "UV_NO_PROGRESS": "1"}
+# 親の PDP_* (backend の設定) は引き継がない。profile は環境変数にない値だけを足すので、残すと演習がほかの置き場所に書く
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("PDP_")}
+ENV |= {"PDP_PROFILE": "emulator", "PDP_HOME": str(HOME), "UV_NO_PROGRESS": "1"}
 surprises: list[str] = []
 
 
@@ -155,31 +157,34 @@ def start_pdp(mode: str, log) -> subprocess.Popen:
     return subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
 
 
-def setup(mode: str) -> list[subprocess.Popen]:
+def setup(mode: str, procs: list[subprocess.Popen]) -> None:
+    """起動したプロセスは、すぐ procs に足す (途中で失敗しても main の finally が止められるように)。"""
     scene("準備: エミュレータを空にして、11 月までのデータを入れる")
-    if not (ROOT / "inbox" / "money_2026-11.csv").exists():
-        subprocess.run([sys.executable, "scripts/gen_synthetic.py", "inbox"], cwd=ROOT, check=True)
     shutil.rmtree(WORK, ignore_errors=True)
     HOME.mkdir(parents=True)
     for d in ("context", "pipelines"):
         shutil.copytree(ROOT / d, HOME / d)
-    shutil.copytree(ROOT / "inbox", HOME / "inbox")
-    subprocess.run([sys.executable, "scripts/drill/gen_dummy.py", str(PHONE), "--base", "inbox"], cwd=ROOT, check=True)
+    # 11 月までの分は .drill の中に作り直す (リポジトリの inbox/ は書き換えず、そこに足したファイルにも左右されない)
+    inbox = HOME / "inbox"
+    subprocess.run([sys.executable, "scripts/gen_synthetic.py", str(inbox)], cwd=ROOT, check=True, capture_output=True)
+    subprocess.run(
+        [sys.executable, "scripts/drill/gen_dummy.py", str(PHONE), "--base", str(inbox)], cwd=ROOT, check=True
+    )
 
-    subprocess.run(["scripts/emulator/down.sh"], cwd=ROOT, check=True, capture_output=True)
+    subprocess.run(["scripts/emulator/down.sh"], cwd=ROOT, env=ENV, check=True, capture_output=True)
     for p in (".emulator/rustfs-data", ".emulator/rest-catalog/catalog.db"):
         shutil.rmtree(ROOT / p, ignore_errors=True) if (ROOT / p).is_dir() else (ROOT / p).unlink(missing_ok=True)
-    subprocess.run(["scripts/emulator/up.sh"], cwd=ROOT, check=True, capture_output=True)
+    subprocess.run(["scripts/emulator/up.sh"], cwd=ROOT, env=ENV, check=True, capture_output=True)
     pdp("push-raw", show=False)
     pdp("ingest", show=False)
     pdp("sync-docs", show=False)
     pdp("catalog")
 
     log = (WORK / "pdp-http.log").open("w")
-    server = start_pdp(mode, log)
+    procs.append(start_pdp(mode, log))
     wait_http(f"http://127.0.0.1:{PDP_PORT}/healthz")
     wlog = (WORK / "wrangler.log").open("w")
-    worker = subprocess.Popen(
+    procs.append(subprocess.Popen(
         [
             "npx", "wrangler", "dev", "--port", str(WORKER_PORT), "--test-scheduled",
             "--var", f"MCP_TOKEN:{TOKEN}", "--var", f"PDP_ORIGIN:http://127.0.0.1:{PDP_PORT}",
@@ -188,11 +193,10 @@ def setup(mode: str) -> list[subprocess.Popen]:
         stdout=wlog,
         stderr=subprocess.STDOUT,
         start_new_session=True,
-    )  # fmt: skip
+    ))  # fmt: skip
     wait_http(f"{WORKER}/healthz")
     where = "Docker のコンテナの pdp mcp --http" if mode == "docker" else "手元の pdp mcp --http"
     say(f"Worker (wrangler dev) → {where} → エミュレータ、とつないだ。")
-    return [server, worker]
 
 
 def drill() -> None:
@@ -345,9 +349,9 @@ def main() -> int:
     a = argparse.ArgumentParser()
     a.add_argument("--pdp", choices=["local", "docker"], default="local", help="pdp mcp --http をどこで動かすか")
     mode = a.parse_args().pdp
-    procs = []
+    procs: list[subprocess.Popen] = []
     try:
-        procs = setup(mode)
+        setup(mode, procs)
         drill()
     finally:
         for p in procs:
