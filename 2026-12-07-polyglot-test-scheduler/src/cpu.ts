@@ -153,6 +153,21 @@ function machineTicks(): { busy: number; total: number } {
   return { busy: total - f[3] - f[4], total };
 }
 
+/**
+ * Thread time of some threads over an interval, in ms: on a CPU (c), waiting
+ * for one in the run queue (q), and the numerator of the CPU-weighted share,
+ * sum over threads of c_i^2 / (c_i + q_i) (divided by c it weights each
+ * thread's share by its CPU, so that short-burst threads, which wait a lot
+ * relative to the little they run, count little).
+ */
+export interface Sched {
+  c: number;
+  q: number;
+  cw: number;
+}
+export const ZERO_SCHED: Sched = { c: 0, q: 0, cw: 0 };
+export const addSched = (a: Sched, b: Sched, f = 1): Sched => ({ c: a.c + f * b.c, q: a.q + f * b.q, cw: a.cw + f * b.cw });
+
 export interface BatchCpu {
   /** CPU of the batch's own tree, exact (from the wrapper), if it could be read. */
   cpuMs?: number;
@@ -169,6 +184,14 @@ export interface BatchCpu {
   ioStallMs?: number;
   /** cores per busy worker (set by the executor once the run is over: it needs the runner's report and every batch's demand) */
   weight?: number;
+  /** own threads over the batch's life (sampled) */
+  sched?: Sched;
+  /** the batch's part of the threads of the shared services it uses (split by workers, like the CPU) */
+  serviceSched?: Sched;
+  /** own threads during the ticks when the machine was not oversubscribed (wanted cores of all batches and services <= cores) */
+  aloneSched?: Sched;
+  /** CPU-weighted share over the life from per-thread totals: sum c_i^2 / (c_i + q_i) / sum c_i */
+  threadShare?: number;
 }
 
 export interface CpuSample {
@@ -179,26 +202,61 @@ export interface CpuSample {
   demand: Record<string, number>;
   /** share of the interval when the machine was stalled on I/O (PSI some), if available */
   ioStall?: number;
+  /** per live batch, ms in this interval: own threads [c, q, cw] and its part of the services' threads [c, q, cw] */
+  sched?: Record<string, [number, number, number, number, number, number]>;
+}
+
+type Threads = Map<string, [number, number]>;
+
+/** CPU and run-queue wait of every thread of a process tree since the last call, in ms. */
+function sampleTree(root: number, table: Map<number, ProcRow>, threads: Threads): Sched {
+  const out = { c: 0, q: 0, cw: 0 };
+  for (const pid of treeOf(root, table)) {
+    let tids: string[];
+    try {
+      tids = readdirSync(`/proc/${pid}/task`);
+    } catch {
+      continue;
+    }
+    for (const tid of tids) {
+      try {
+        const [cpu, wait] = readFileSync(`/proc/${pid}/task/${tid}/schedstat`, 'utf8').split(' ').map(Number);
+        const key = `${pid}/${tid}`;
+        const [pc, pw] = threads.get(key) ?? [0, 0];
+        const dc = Math.max(0, cpu - pc) / 1e6;
+        const dq = Math.max(0, wait - pw) / 1e6;
+        out.c += dc;
+        out.q += dq;
+        if (dc + dq > 0) out.cw += (dc * dc) / (dc + dq);
+        threads.set(key, [cpu, wait]);
+      } catch {
+        // thread exited
+      }
+    }
+  }
+  return out;
 }
 
 interface TrackedBatch {
   root: number;
   services: string[];
   workers: number;
-  threads: Map<string, [number, number]>;
-  cpuNs: number;
-  waitNs: number;
+  threads: Threads;
+  own: Sched;
+  svc: Sched;
+  alone: Sched;
   serviceCpuMs: number;
   io0?: number;
 }
 
 const MIN_SAMPLED_MS = 100;
+const r1 = (x: number) => Math.round(x * 10) / 10;
 
 export class CpuSampler {
   readonly samples: CpuSample[] = [];
   private timer?: ReturnType<typeof setInterval>;
   private batches = new Map<string, TrackedBatch>();
-  private services = new Map<string, { root: number; lastMs?: number }>();
+  private services = new Map<string, { root: number; lastMs?: number; threads: Threads }>();
   private lastMachine?: { busy: number; total: number };
   private lastIo?: number;
   private lastT = 0;
@@ -228,12 +286,12 @@ export class CpuSampler {
   }
 
   addService(name: string, pid: number) {
-    this.services.set(name, { root: pid });
+    this.services.set(name, { root: pid, threads: new Map() });
   }
 
   addBatch(id: string, pid: number, services: string[], workers: number) {
     this.tick();
-    this.batches.set(id, { root: pid, services, workers, threads: new Map(), cpuNs: 0, waitNs: 0, serviceCpuMs: 0, io0: ioStallMs() });
+    this.batches.set(id, { root: pid, services, workers, threads: new Map(), own: ZERO_SCHED, svc: ZERO_SCHED, alone: ZERO_SCHED, serviceCpuMs: 0, io0: ioStallMs() });
   }
 
   /** Call when the batch's root process has exited. */
@@ -241,14 +299,21 @@ export class CpuSampler {
     this.tick();
     const b = this.batches.get(id)!;
     this.batches.delete(id);
-    const sampledCpuMs = b.cpuNs / 1e6;
-    const sampledWaitMs = b.waitNs / 1e6;
+    const sampledCpuMs = b.own.c;
+    const sampledWaitMs = b.own.q;
     const share = sampledCpuMs + sampledWaitMs >= MIN_SAMPLED_MS ? sampledCpuMs / (sampledCpuMs + sampledWaitMs) : undefined;
     // too little sampled to measure a share means the batch hardly wanted a CPU: it did not wait either
     const demandCores = cpuMs !== undefined && wallMs > 0 ? (cpuMs + b.serviceCpuMs) / (wallMs * (share ?? 1)) : undefined;
     const io1 = ioStallMs();
     const ioStall = b.io0 !== undefined && io1 !== undefined ? io1 - b.io0 : undefined;
-    return { cpuMs, serviceCpuMs: b.serviceCpuMs, sampledCpuMs, sampledWaitMs, share, demandCores, ioStallMs: ioStall };
+    let tc = 0;
+    let tcw = 0;
+    for (const [cpu, wait] of b.threads.values()) {
+      tc += cpu;
+      if (cpu + wait > 0) tcw += (cpu * cpu) / (cpu + wait);
+    }
+    const threadShare = share !== undefined && tc > 0 ? tcw / tc : undefined;
+    return { cpuMs, serviceCpuMs: b.serviceCpuMs, sampledCpuMs, sampledWaitMs, share, demandCores, ioStallMs: ioStall, sched: b.own, serviceSched: b.svc, aloneSched: b.alone, threadShare };
   }
 
   tick() {
@@ -257,42 +322,44 @@ export class CpuSampler {
     const dt = t - this.lastT;
     const table = procTable();
     const demand: Record<string, number> = {};
+    const own = new Map<string, Sched>();
+    const svc = new Map<string, Sched>();
+    let wanted = 0;
 
     for (const [id, b] of this.batches) {
-      let dCpu = 0;
-      let dWait = 0;
-      for (const pid of treeOf(b.root, table)) {
-        let tids: string[];
-        try {
-          tids = readdirSync(`/proc/${pid}/task`);
-        } catch {
-          continue;
-        }
-        for (const tid of tids) {
-          try {
-            const [cpu, wait] = readFileSync(`/proc/${pid}/task/${tid}/schedstat`, 'utf8').split(' ').map(Number);
-            const key = `${pid}/${tid}`;
-            const [pc, pw] = b.threads.get(key) ?? [0, 0];
-            dCpu += Math.max(0, cpu - pc);
-            dWait += Math.max(0, wait - pw);
-            b.threads.set(key, [cpu, wait]);
-          } catch {
-            // thread exited
-          }
-        }
-      }
-      b.cpuNs += dCpu;
-      b.waitNs += dWait;
-      if (dt > 0) demand[id] = (dCpu + dWait) / 1e6 / dt;
+      const x = sampleTree(b.root, table, b.threads);
+      own.set(id, x);
+      svc.set(id, ZERO_SCHED);
+      wanted += x.c + x.q;
+      if (dt > 0) demand[id] = (x.c + x.q) / dt;
     }
 
     for (const [name, s] of this.services) {
       const ms = treeOf(s.root, table).reduce((a, p) => a + table.get(p)!.cpuMs, 0);
-      const delta = s.lastMs === undefined ? 0 : Math.max(0, ms - s.lastMs);
+      const first = s.lastMs === undefined;
+      const delta = first ? 0 : Math.max(0, ms - s.lastMs!);
       s.lastMs = ms;
-      const users = [...this.batches.values()].filter((b) => b.services.includes(name));
-      const workers = users.reduce((a, b) => a + b.workers, 0);
-      for (const b of users) b.serviceCpuMs += (delta * b.workers) / workers;
+      const x = sampleTree(s.root, table, s.threads);
+      if (first) continue; // everything since the service started, not this interval
+      wanted += x.c + x.q;
+      const users = [...this.batches].filter(([, b]) => b.services.includes(name));
+      const workers = users.reduce((a, [, b]) => a + b.workers, 0);
+      for (const [id, b] of users) {
+        b.serviceCpuMs += (delta * b.workers) / workers;
+        svc.set(id, addSched(svc.get(id)!, x, b.workers / workers));
+      }
+    }
+
+    // not oversubscribed: whatever a batch waited in this interval, it would have waited alone
+    const uncontended = dt > 0 && wanted <= this.cpus * dt;
+    const sched: NonNullable<CpuSample['sched']> = {};
+    for (const [id, b] of this.batches) {
+      const o = own.get(id)!;
+      const v = svc.get(id)!;
+      b.own = addSched(b.own, o);
+      b.svc = addSched(b.svc, v);
+      if (uncontended) b.alone = addSched(b.alone, o);
+      sched[id] = [r1(o.c), r1(o.q), r1(o.cw), r1(v.c), r1(v.q), r1(v.cw)];
     }
 
     const m = machineTicks();
@@ -300,7 +367,7 @@ export class CpuSampler {
     if (this.lastMachine && m.total > this.lastMachine.total && dt > 0) {
       const busyCores = ((m.busy - this.lastMachine.busy) / (m.total - this.lastMachine.total)) * this.cpus;
       const ioStall = io !== undefined && this.lastIo !== undefined ? Math.min(1, (io - this.lastIo) / dt) : undefined;
-      this.samples.push({ t, busyCores, demand, ...(ioStall !== undefined ? { ioStall } : {}) });
+      this.samples.push({ t, busyCores, demand, sched, ...(ioStall !== undefined ? { ioStall } : {}) });
     }
     this.lastMachine = m;
     this.lastIo = io;

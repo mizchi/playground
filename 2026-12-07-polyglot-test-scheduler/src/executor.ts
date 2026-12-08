@@ -60,6 +60,8 @@ export interface RunResult {
   services: ServiceRun[];
   /** machine CPU and per-batch demand over time (Linux only) */
   cpuSamples?: CpuSample[];
+  /** Date.now() at t = 0 of the run (unit start times are epoch ms) */
+  epochMs?: number;
   /** ms per sampler tick spent reading /proc */
   samplerTickMs?: number;
 }
@@ -96,6 +98,7 @@ const isCold = (stallMs: number | undefined, wallMs: number) => stallMs !== unde
 
 export async function execute(o: ExecOptions): Promise<RunResult> {
   const t0 = performance.now();
+  const epochMs = Date.now();
   const now = () => performance.now() - t0;
   const suites = new Map(o.config.suites.map((s) => [s.name, s]));
   const suiteOf = (b: Batch) => suites.get(b.suite)!;
@@ -267,6 +270,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     batches: results,
     services: [...serviceRuns.values()],
     cpuSamples: sampler?.samples,
+    epochMs,
     samplerTickMs: sampler && sampler.ticks ? sampler.overheadMs / sampler.ticks : undefined,
   };
 }
