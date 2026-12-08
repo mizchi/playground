@@ -16,6 +16,10 @@
 //            batch's uncontended ticks (pool), the batch's own uncontended ticks
 //            (self), or 1 (one)
 //   local:   the unit's own time window instead of the batch's life
+// all of them summed over the sampler ticks, which weights each tick's share by the CPU the
+// batch got in it; and tw, twSvc: the CPU-weighted share of each tick, averaged over the ticks
+// by the time the batch wanted a CPU (what src/cpu.ts does now, see Share there), with
+// s_alone from the sequential runs (oracle), the uncontended ticks of every batch (pool) or 1;
 // and "stored": the rate the executor used, if the run recorded it.
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -64,6 +68,28 @@ function windowOf(r: any, id: string, t0: number, t1: number): S6 {
   }
   return x;
 }
+// time-weighted across ticks: within a tick, CPU-weighted across threads; across ticks, weighted by the
+// time the batch wanted a CPU (c + q). Summing cw over ticks instead weights ticks by CPU, so the ticks
+// in which the batch got a CPU count more, and the share comes out high when contention varies
+function twOf(r: any, id: string, t0: number, t1: number, svc: boolean): { num: number; den: number } {
+  let num = 0;
+  let den = 0;
+  let prev = 0;
+  for (const s of r.cpuSamples) {
+    const a = prev;
+    const z = s.t;
+    prev = s.t;
+    const v = s.sched?.[id];
+    if (!v || z <= t0 || a >= t1 || z <= a) continue;
+    const f = (Math.min(z, t1) - Math.max(a, t0)) / (z - a);
+    const c = v[0] + (svc ? v[3] : 0);
+    const w = c + v[1] + (svc ? v[4] : 0);
+    if (w <= 0) continue;
+    num += f * w * (c > 0 ? (v[2] + (svc ? v[5] : 0)) / c : 0);
+    den += f * w;
+  }
+  return { num, den };
+}
 const sum6 = (xs: S6[]) => xs.reduce((a, x) => ({ c: a.c + x.c, q: a.q + x.q, cw: a.cw + x.cw, sc: a.sc + x.sc, sq: a.sq + x.sq, scw: a.scw + x.scw }), { c: 0, q: 0, cw: 0, sc: 0, sq: 0, scw: 0 });
 
 const seq = runs.filter((x) => x.d.includes('sequential'));
@@ -77,6 +103,44 @@ const wAlone = new Map([...by(seqBatches, (b: any) => b.batch.suite)].map(([s, b
 const oracle = new Map([...by(seqBatches, (b: any) => b.batch.suite)].map(([s, bs]) => [s, Object.fromEntries(Object.entries(EST).map(([e, f]) => [e, med(bs.map((b: any) => f(lifeOf(b))))]))]));
 const warm = runs.flatMap((x) => x.r.batches.filter((b: any) => !b.cold && b.cpu?.aloneSched));
 const pool = new Map([...by(warm, (b: any) => b.batch.suite)].map(([s, bs]) => [s, sum6(bs.map(aloneOfBatch))]));
+const suiteOf = new Map<string, string>();
+const twOracle = new Map<string, Record<string, number>>();
+const twPool = new Map<string, Record<string, { num: number; den: number }>>();
+for (const svc of [false, true]) {
+  const e = svc ? 'twSvc' : 'tw';
+  for (const [s, bs] of by(seq.flatMap((x) => x.r.batches.map((b: any) => ({ b, r: x.r }))), (y: any) => y.b.batch.suite)) {
+    const o = twOracle.get(s) ?? {};
+    o[e] = med(bs.map(({ b, r }: any) => { const x = twOf(r, b.batch.id, -Infinity, Infinity, svc); return x.num / x.den; }));
+    twOracle.set(s, o);
+  }
+  for (const { r } of runs) {
+    const warmIds = new Set(r.batches.filter((b: any) => !b.cold).map((b: any) => b.batch.id));
+    for (const b of r.batches) suiteOf.set(b.batch.id, b.batch.suite);
+    let prev = 0;
+    for (const t of r.cpuSamples) {
+      const dt = t.t - prev;
+      prev = t.t;
+      const v = Object.values(t.sched ?? {}) as number[][];
+      const wanted = v.reduce((a, x) => a + x[0] + x[1] + x[3] + x[4], 0);
+      if (!(dt > 0) || wanted > r.cores * dt) continue;
+      for (const [id, x] of Object.entries(t.sched ?? {}) as [string, number[]][]) {
+        if (!warmIds.has(id)) continue;
+        const s = r.batches.find((b: any) => b.batch.id === id).batch.suite;
+        const c = x[0] + (svc ? x[3] : 0);
+        const w = c + x[1] + (svc ? x[4] : 0);
+        if (w <= 0) continue;
+        const p = twPool.get(s) ?? {};
+        const q = p[e] ?? { num: 0, den: 0 };
+        q.num += w * (c > 0 ? (x[2] + (svc ? x[5] : 0)) / c : 0);
+        q.den += w;
+        p[e] = q;
+        twPool.set(s, p);
+      }
+    }
+  }
+}
+console.log('time-weighted share alone, oracle:', JSON.stringify(Object.fromEntries([...twOracle].map(([s, o]) => [s, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(2)]))]))));
+console.log('time-weighted share alone, pooled:', JSON.stringify(Object.fromEntries([...twPool].map(([s, o]) => [s, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +(v.num / v.den).toFixed(2)]))]))));
 console.log('k in the sequential runs', Object.fromEntries(seqK));
 console.log('share alone, oracle (sequential):', JSON.stringify(Object.fromEntries([...oracle].map(([s, o]) => [s, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(2)]))]))));
 console.log('share alone, pooled uncontended ticks:', JSON.stringify(Object.fromEntries([...pool].map(([s, x]) => [s, { plain: +EST.plain(x).toFixed(2), cwSvc: +EST.cwSvc(x).toFixed(2), sampledS: +((x.c + x.q + x.sc + x.sq) / 1000).toFixed(1) }]))));
@@ -102,6 +166,26 @@ for (const e of Object.keys(EST))
             const t0 = u.startedAt - r.epochMs;
             const w = windowOf(r, b.batch.id, t0, t0 + u.ms);
             return w.c + w.q >= 50 ? Math.min(1, EST[e](w) / sa) : batch;
+          },
+        };
+      };
+
+for (const e of ['tw', 'twSvc'])
+  for (const al of ['oracle', 'pool', 'one'])
+    for (const local of [false, true])
+      methods[`${e}/${al}${local ? '/local' : ''}`] = (b, r) => {
+        const s = b.batch.suite;
+        const p = twPool.get(s)?.[e];
+        const sa = al === 'one' ? 1 : al === 'oracle' ? twOracle.get(s)![e] : p ? p.num / p.den : 1;
+        const life = twOf(r, b.batch.id, -Infinity, Infinity, e === 'twSvc');
+        const batch = Math.min(1, life.num / life.den / sa);
+        return {
+          batch,
+          unit: (u) => {
+            if (!local || u.startedAt === undefined) return batch;
+            const t0 = u.startedAt - r.epochMs;
+            const w = twOf(r, b.batch.id, t0, t0 + u.ms, e === 'twSvc');
+            return w.den >= 50 ? Math.min(1, w.num / w.den / sa) : batch;
           },
         };
       };

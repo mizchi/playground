@@ -43,7 +43,7 @@ export interface HistoryData {
   /** cores per busy worker, by suite variant (see src/cpu.ts) */
   weights?: Record<string, { w: number; n: number }>;
   /**
-   * CPU-weighted share of a suite's threads when the machine was not
+   * share of a CPU a suite's threads got (src/cpu.ts, Share) when the machine was not
    * oversubscribed, by variant: what it gets of the CPU it wants with nobody
    * else around (below 1 when its own threads outnumber the cores in bursts,
    * as go's test binaries do). The contention correction divides by it.

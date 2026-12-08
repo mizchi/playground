@@ -18,8 +18,8 @@ import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Adapter, UnitResult } from './adapters.ts';
-import type { BatchCpu, CpuSample, Sched } from './cpu.ts';
-import { addSched, CpuSampler, cpuShare, ioStallMs, killTree, procAvailable, readWrappedCpuMs, windowSched, wrapForCpu, ZERO_SCHED } from './cpu.ts';
+import type { BatchCpu, CpuSample, Share } from './cpu.ts';
+import { addShare, CpuSampler, ioStallMs, killTree, procAvailable, readWrappedCpuMs, shareOf, windowShare, wrapForCpu, ZERO_SHARE } from './cpu.ts';
 import type { History } from './history.ts';
 import type { Batch, Config, Plan, SuiteSpec } from './model.ts';
 import { coresOf } from './model.ts';
@@ -43,7 +43,7 @@ export interface BatchRun {
   rate?: number;
   /** the same, per unit, over the unit's own time window (the batch's rate where too little was sampled or the runner gave no start time) */
   unitRates?: number[];
-  /** CPU-weighted share the suite gets alone, which the rate is relative to */
+  /** share of a CPU the suite gets alone, which the rate is relative to */
   aloneShare?: number;
   /** the machine was stalled on I/O for more than COLD_IO_STALL of the batch's life (a cold page cache, typically) */
   cold?: boolean;
@@ -221,13 +221,16 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   // learning that as is makes every later estimate drift up.
   //
   // The correction is measured, per batch and per unit over the unit's own
-  // time window: rate = s / s_alone, where s is the CPU-weighted share of the
-  // batch's threads and of its part of the services' threads (src/cpu.ts), and
+  // time window: rate = s / s_alone, where s is the share of a CPU the batch's
+  // threads and its part of the services' threads got (src/cpu.ts, Share), and
   // s_alone is the same share when the machine was not oversubscribed, learned
   // per suite.
-  //   - CPU-weighted, because the threads doing a unit's work are the ones that
-  //     run most; short-burst threads (vite's helpers, GC) wait a lot for the
-  //     little they run and drag the plain share down.
+  //   - CPU-weighted across threads, because the threads doing a unit's work
+  //     are the ones that run most; short-burst threads (vite's helpers, GC)
+  //     wait a lot for the little they run and drag the plain share down.
+  //   - weighted by time across sampler ticks, because the batch is slowed for
+  //     as long as it waits: weighting ticks by CPU counts the ticks in which it
+  //     got a CPU more and under-corrects crowded runs.
   //   - with the services, because a Playwright test waits for the renderer,
   //     and the renderer is slowed by the contention too.
   //   - relative to alone, because some suites wait for their own bursts with
@@ -238,8 +241,9 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   // mean(min(1, C / demand(t))), learned units 5% too short and weights 9% too
   // high (19% and 19% at rates below 0.5): a thread blocked on I/O or on the
   // browser is not slowed by contention, the model slows everything. This gives
-  // 0% and -2% (+4% and -1% below 0.5). The model's rate stays as the fallback
-  // where nothing was sampled (not Linux).
+  // 0% and +1% (+2% and +4% below 0.5), and -3% and 0% (-1% and 0%) on a
+  // second bench, where weighting ticks by CPU gave -1% and -5% (+4% and -11%).
+  // The model's rate stays as the fallback where nothing was sampled (not Linux).
   //
   // The same rate turns the busy time into the busy time alone, for the weight:
   //   w = CPU / (rate * busy)
@@ -251,28 +255,26 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   // learned 1.24 cores per busy worker instead of 1.03.
   const modelRates = contentionRates(results, o.config.cores, (r) => r.cpu?.demandCores ?? coresOf(r.batch));
   for (const r of results) r.cold = isCold(r.cpu?.ioStallMs, r.endMs - r.startMs);
-  const pooled = new Map<string, { own: Sched; svc: Sched }>();
+  const pooled = new Map<string, Share>();
   for (const r of results) {
-    if (!r.cpu?.aloneSched || r.cold) continue;
+    if (!r.cpu?.aloneShareTicks || r.cold) continue;
     const v = o.variant(r.batch.suite);
-    const p = pooled.get(v) ?? { own: ZERO_SCHED, svc: ZERO_SCHED };
-    pooled.set(v, { own: addSched(p.own, r.cpu.aloneSched), svc: addSched(p.svc, r.cpu.aloneServiceSched ?? ZERO_SCHED) });
+    pooled.set(v, addShare(pooled.get(v) ?? ZERO_SHARE, r.cpu.aloneShareTicks));
   }
-  const runAlone = new Map([...pooled].map(([v, p]) => [v, cpuShare(p.own, p.svc, MIN_ALONE_SAMPLE_MS)]));
+  const runAlone = new Map([...pooled].map(([v, p]) => [v, shareOf(p, MIN_ALONE_SAMPLE_MS)]));
   const samples = sampler?.samples ?? [];
   for (const r of results) {
     r.modelRate = modelRates.get(r)!;
     const v = o.variant(r.batch.suite);
     const alone = o.history.aloneShare(v) ?? runAlone.get(v) ?? 1;
-    const share = r.cpu?.sched ? cpuShare(r.cpu.sched, r.cpu.serviceSched) : undefined;
+    const share = r.cpu?.shareTicks ? shareOf(r.cpu.shareTicks) : undefined;
     const rate = share !== undefined ? Math.min(1, share / alone) : r.modelRate;
     r.rate = rate;
     r.aloneShare = share !== undefined ? alone : undefined;
     r.unitRates = r.units.map((u) => {
       if (share === undefined || u.startedAt === undefined) return rate;
       const t0u = u.startedAt - epochMs;
-      const w = windowSched(samples, r.batch.id, t0u, t0u + u.ms);
-      const su = cpuShare(w.own, w.svc, MIN_UNIT_SAMPLE_MS);
+      const su = shareOf(windowShare(samples, r.batch.id, t0u, t0u + u.ms), MIN_UNIT_SAMPLE_MS);
       return su !== undefined ? Math.min(1, su / alone) : rate;
     });
     const s = suiteOf(r.batch);
