@@ -258,6 +258,9 @@ def engine(cat=None, b: Backend | None = None, hide: dict[str, list[str] | None]
     """カタログにあるテーブルを、`namespace.table` の名前で引ける DuckDB 接続を返す。
 
     hide は {テーブル名: 見せない列}。列が None なら、そのテーブルの VIEW を作らない (エージェント用の接続で使う)。
+    見せない列があるテーブルは、全部の列の VIEW を内部用に `pdp_full."<ns>__<table>"` にも作る。
+    model.* の VIEW は、caveat の除外 (見せない列を使うこともある) をそこで済ませてから、見せない列を外す。
+    エージェントの SQL は名前で絞る (agent_relations) ので、pdp_full は読めない。
     """
     b = b or backend()
     cat = cat or catalog(b)
@@ -275,6 +278,9 @@ def engine(cat=None, b: Backend | None = None, hide: dict[str, list[str] | None]
         star = f"* EXCLUDE ({cols})" if cols else "*"
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{ns}"')
         con.execute(f'CREATE VIEW "{ns}"."{tbl}" AS SELECT {star} FROM {src}')
+        if cols:
+            con.execute("CREATE SCHEMA IF NOT EXISTS pdp_full")
+            con.execute(f'CREATE VIEW pdp_full."{ns}__{tbl}" AS SELECT * FROM {src}')
     return con
 
 
@@ -328,7 +334,7 @@ def push_raw(b: Backend | None = None, log=print) -> int:
     b = b or backend()
     s3, bucket, prefix = _raw_bucket(b)
     pushed = 0
-    for f in sorted((ROOT / "inbox").glob("*")):
+    for f in sorted(x for x in (ROOT / "inbox").glob("*") if x.is_file()):
         key = "/".join(x for x in (prefix, "inbox", f.name) if x)
         body = f.read_bytes()
         try:
@@ -347,29 +353,43 @@ SAFE_TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
 
 
 def relations(con: duckdb.DuckDBPyConnection, sql: str) -> list[str]:
-    """SQL が読むテーブルと表関数を、DuckDB の構文木 (json_serialize_sql) から集める。CTE の名前は除く。"""
+    """SQL が読むテーブルと表関数を、DuckDB の構文木 (json_serialize_sql) から集める。CTE を指すものは除く。
+
+    CTE を指せるのは、カタログもスキーマも付かない 1 語の名前で、その CTE を定義した問い合わせの中にあるものだけ。
+    `lake.finance.transactions` のような名前は、同じ名前の CTE があっても除かない (CTE ではなくテーブルを指すので)。
+    CTE の定義の中では、それより前に定義した CTE だけが見える。自分を指せるのは WITH RECURSIVE の再帰 CTE だけ。
+    """
     tree = json.loads(con.sql("SELECT json_serialize_sql($sql)", params={"sql": sql}).fetchall()[0][0])
     if tree.get("error"):
         raise ValueError(f"この形の SQL は使えない (SELECT で書く): {tree.get('error_message', '')}")
-    ctes, found = set(), []
+    found = []
 
-    def walk(x):
+    def walk(x, ctes: frozenset[str]):
         if isinstance(x, dict):
-            for item in (x.get("cte_map") or {}).get("map", []):
-                ctes.add(item["key"])
+            items = (x.get("cte_map") or {}).get("map", [])
+            for item in items:
+                name = item["key"].lower()
+                value = item.get("value") or {}
+                node = value.get("query_node") or {}
+                recursive = node.get("type") == "RECURSIVE_CTE_NODE" and node.get("cte_name", "").lower() == name
+                walk(value, ctes | {name} if recursive else ctes)
+                ctes = ctes | {name}
             if x.get("type") == "BASE_TABLE":
-                found.append(".".join(p for p in (x.get("catalog_name"), x.get("schema_name"), x["table_name"]) if p))
+                parts = [p for p in (x.get("catalog_name"), x.get("schema_name"), x["table_name"]) if p]
+                if not (len(parts) == 1 and parts[0].lower() in ctes):
+                    found.append(".".join(parts))
             elif x.get("type") == "TABLE_FUNCTION":
                 fn = (x.get("function") or {}).get("function_name", "?")
                 found.append(f"{fn}()")
-            for v in x.values():
-                walk(v)
+            for k, v in x.items():
+                if k != "cte_map":
+                    walk(v, ctes)
         elif isinstance(x, list):
             for v in x:
-                walk(v)
+                walk(v, ctes)
 
-    walk(tree)
-    return [r for r in found if r not in ctes]
+    walk(tree, frozenset())
+    return found
 
 
 def run_select(con: duckdb.DuckDBPyConnection, sql: str, allowed: set[str] | None = None):

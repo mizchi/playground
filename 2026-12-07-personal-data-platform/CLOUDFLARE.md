@@ -111,7 +111,7 @@ npx wrangler secret put PDP_R2_SECRET_KEY
 cd .. && PDP_BASIN_TOKEN=... PDP_R2_ACCESS_KEY=... PDP_R2_SECRET_KEY=... ./scripts/migrate.sh basin
 ```
 
-Worker とコンテナをデプロイして、Claude Code から使う:
+Worker とコンテナをデプロイして、Claude Code から使う。`workers_dev: false` なので `*.workers.dev` の URL はない。先に `wrangler.jsonc` の `routes` のコメントを外し、Cloudflare にある自分のゾーンのドメイン (例: `pdp.example.com`) を書く。`custom_domain: true` なら、デプロイのときに DNS のレコードと証明書を Cloudflare が作る。
 
 ```bash
 cd cloudflare && npx wrangler deploy

@@ -62,9 +62,20 @@ export class PdpContainer extends DurableObject<Env> {
   private async startAndWait(): Promise<void> {
     const container = this.ctx.container;
     if (!container) throw new Error("PdpContainer にコンテナがない (cloudflare.config.ts の containers を見る)");
+    // デプロイで新しいイメージになっても、動いているコンテナは古いイメージのまま (schedulingPolicy: "durable-object")。
+    // 起こしたときのイメージを覚えておき、違えば止めて起こし直す。デプロイで Durable Object も起き直すので、
+    // この比較で食い違うのは、起き直してから最初のリクエストのとき。まだ何も渡していないので、途中のリクエストは切らない
+    const image = container.images.pdp;
+    if (container.running && (await this.ctx.storage.get<string>("image")) !== image) {
+      console.log("pdp のイメージが変わったので、コンテナを起こし直す");
+      const stopped = container.monitor().catch(() => undefined);
+      await container.destroy();
+      await stopped;
+    }
     if (!container.running) {
+      await this.ctx.storage.put("image", image);
       container.start({
-        image: container.images.pdp,
+        image,
         instance: INSTANCE,
         enableInternet: true, // Basin Catalog と R2 に出る
         env: containerEnv(this.env),

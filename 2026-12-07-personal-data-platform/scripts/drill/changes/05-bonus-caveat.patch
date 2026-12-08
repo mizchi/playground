@@ -43,5 +43,5 @@
 -        description: 収入 (円)。給与のみ。
 +        description: 収入 (円)。給与と賞与 (12 月)。
          expression: { sql: "SUM(amount_jpy)" }
-         filter: "category = '収入'"
+         filter: "category = '収入' AND NOT is_transfer"
        - name: savings_rate

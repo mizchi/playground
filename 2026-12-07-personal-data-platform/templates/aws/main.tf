@@ -80,10 +80,11 @@ resource "aws_ecr_repository" "pdp" {
 resource "aws_ecr_lifecycle_policy" "pdp" {
   repository = aws_ecr_repository.pdp.name
   policy = jsonencode({
+    # タグのないものだけ消す。タグ付きは Lambda が使っているかもしれない (前のタグに戻したとき、ECR は push の順にしか数えない)
     rules = [{
       rulePriority = 1
-      description  = "新しい 3 つだけ残す"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 3 }
+      description  = "タグのないイメージを 1 日で消す"
+      selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 1 }
       action       = { type = "expire" }
     }]
   })

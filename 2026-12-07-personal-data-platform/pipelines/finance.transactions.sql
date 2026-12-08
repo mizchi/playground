@@ -8,6 +8,7 @@ SELECT
         WHEN '貯蓄預金' THEN 'savings'
         WHEN '旧カード' THEN 'card_old'
         WHEN '新カード' THEN 'card_new'
+        ELSE "口座"  -- 知らない口座は名前のまま残す (取り込みと lint が「context にない値」として知らせる)
     END                                  AS account,
     "内容"                               AS merchant,
     "カテゴリ"                           AS category,

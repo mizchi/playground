@@ -41,3 +41,8 @@ output "table_bucket_arn" {
 output "raw_bucket" {
   value = aws_s3_bucket.raw.bucket
 }
+
+output "image" {
+  description = "Lambda が使っているイメージ (ECR から手で消さない)"
+  value       = terraform_data.image.output
+}

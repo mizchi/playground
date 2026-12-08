@@ -7,6 +7,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": false, // 入口は routes (自分のドメイン) だけにする。Access を前に置くならなおさら
+  // デプロイの前に、Cloudflare にある自分のゾーンのドメインを書いて、コメントを外す (wrangler dev では使わない)
+  // "routes": [{ "pattern": "pdp.example.com", "custom_domain": true }],
   "observability": { "enabled": true },
   // 手元の wrangler dev ではコンテナを立てず、.dev.vars の PDP_ORIGIN (手元の pdp mcp --http) に渡す
   "dev": { "enable_containers": false },

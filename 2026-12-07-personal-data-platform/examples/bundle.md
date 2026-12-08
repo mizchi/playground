@@ -1,6 +1,6 @@
 # データの文脈: personal
 
-`pdp bundle` が 2026-12-07 に context/ と実データから生成した。手で直さず context/ を直す。
+`pdp bundle` が 2026-12-08 に context/ と実データから生成した。手で直さず context/ を直す。
 
 自分の家計と健康の記録。家計簿アプリとヘルスケアアプリの月次エクスポートから取り込む。
 
@@ -21,7 +21,7 @@
 
 - 粒度: 1 行 = 1 件の入出金
 - 期間: 2026-01-01 〜 2026-11-30 (923 行)
-- 元: `finance.transactions` (Iceberg、11 スナップショット、最終取り込み 2026-12-07T09:07:07 `money_2026-11.csv`)、変換は `pipelines/finance.transactions.sql`
+- 元: `finance.transactions` (Iceberg、11 スナップショット、最終取り込み 2026-12-08T07:22:34 `money_2026-11.csv`)、変換は `pipelines/finance.transactions.sql`
 - 機微度: private
 
 | 列 | 型 | 説明 |
@@ -38,8 +38,8 @@
 metrics:
 
 - `spending_jpy` = `-SUM(amount_jpy)` (条件: `NOT is_transfer AND category <> '収入'`): 支出 (円)。返品を差し引いた純額。振替と収入は除く。 別名: 支出、出費、使った金額、生活費。
-- `income_jpy` = `SUM(amount_jpy)` (条件: `category = '収入'`): 収入 (円)。給与のみ。
-- `savings_rate` = `ROUND(1 - (-SUM(amount_jpy) FILTER (WHERE NOT is_transfer AND category <> '収入')) / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入'), 0), 3)`: 貯蓄率。1 - 支出 / 収入。給与日 (25 日) の前後で期間を切ると大きく振れるので、月単位以上で見る。
+- `income_jpy` = `SUM(amount_jpy)` (条件: `category = '収入' AND NOT is_transfer`): 収入 (円)。給与のみ。
+- `savings_rate` = `ROUND(1 - (-SUM(amount_jpy) FILTER (WHERE NOT is_transfer AND category <> '収入')) / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入' AND NOT is_transfer), 0), 3)`: 貯蓄率。1 - 支出 / 収入。給与日 (25 日) の前後で期間を切ると大きく振れるので、月単位以上で見る。
 - `transaction_count` = `COUNT(*)` (条件: `NOT is_transfer`): 明細の件数 (振替を除く)。
 
 ### `model.daily`
@@ -48,7 +48,7 @@ metrics:
 
 - 粒度: 1 行 = 1 日。記録がない日は行がない
 - 期間: 2026-01-01 〜 2026-11-30 (327 行)
-- 元: `health.daily` (Iceberg、11 スナップショット、最終取り込み 2026-12-07T09:07:07 `health_2026-11.csv`)、変換は `pipelines/health.daily.sql`
+- 元: `health.daily` (Iceberg、11 スナップショット、最終取り込み 2026-12-08T07:22:34 `health_2026-11.csv`)、変換は `pipelines/health.daily.sql`
 - 機微度: private
 
 | 列 | 型 | 説明 |
@@ -108,6 +108,7 @@ SELECT
     ROUND(AVG(COALESCE(e.jpy, 0))) AS eat_out_jpy_per_day
 FROM model.daily AS d
 LEFT JOIN eat_out AS e USING (day)
+WHERE d.sleep_minutes IS NOT NULL
 GROUP BY ALL
 ORDER BY ALL
 ```
