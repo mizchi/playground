@@ -47,7 +47,7 @@ export interface BatchRun {
   aloneShare?: number;
   /** the machine was stalled on I/O for more than COLD_IO_STALL of the batch's life (a cold page cache, typically) */
   cold?: boolean;
-  /** no other batch ran at any time during its life (a sequential run): its rate is 1, and it teaches the share alone */
+  /** no other batch ran at any time during its life (a sequential run): it teaches the share alone */
   solo?: boolean;
 }
 
@@ -238,7 +238,11 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   // not oversubscribed. Those are few and fall where other batches start or end:
   // learned from them, vitest's was 0.84 (0.96 alone) and go's 0.94 (0.85),
   // which put crowded units off by 12% on the bench of 2026-12-08, whichever
-  // rule decided that a tick was alone. A batch that ran alone has rate 1.
+  // rule decided that a tick was alone. A batch that ran alone still gets
+  // s / s_alone, which is 1 at the k s_alone was learned at: at another k it
+  // also waits for its own threads, and that belongs in its demand (w), which
+  // the planner scales with k, not in its units' durations. Playwright at k=4
+  // alone got 0.80 of the CPU it wanted, at k=2 0.90.
   //   - CPU-weighted across threads, because the threads doing a unit's work
   //     are the ones that run most; short-burst threads (vite's helpers, GC)
   //     wait a lot for the little they run and drag the plain share down.
@@ -292,12 +296,11 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const v = o.variant(r.batch.suite);
     const alone = o.history.aloneShare(v, true) ?? runSolo.get(v) ?? o.history.aloneShare(v) ?? runAlone.get(v) ?? 1;
     const share = r.cpu?.shareTicks ? shareOf(r.cpu.shareTicks) : undefined;
-    // a batch that ran alone ran at its speed alone, whatever it waited for its own bursts
-    const rate = r.solo ? 1 : share !== undefined ? Math.min(1, share / alone) : r.modelRate;
+    const rate = share !== undefined ? Math.min(1, share / alone) : r.modelRate;
     r.rate = rate;
     r.aloneShare = share !== undefined ? alone : undefined;
     r.unitRates = r.units.map((u) => {
-      if (r.solo || share === undefined || u.startedAt === undefined) return rate;
+      if (share === undefined || u.startedAt === undefined) return rate;
       const t0u = u.startedAt - epochMs;
       const su = shareOf(windowShare(samples, r.batch.id, t0u, t0u + u.ms), MIN_UNIT_SAMPLE_MS);
       return su !== undefined ? Math.min(1, su / alone) : rate;
