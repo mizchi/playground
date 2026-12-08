@@ -49,6 +49,8 @@ export interface BatchRun {
   cold?: boolean;
   /** no other batch ran at any time during its life (a sequential run): it teaches the share alone */
   solo?: boolean;
+  /** learning only: the crowding exponent g its units were corrected with (unit ms * unit rate^g; 1 alone) */
+  crowding?: number;
 }
 
 export interface ServiceRun {
@@ -343,19 +345,30 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     for (const [v, share] of runAlone) if (!runSolo.has(v)) o.history.observeAloneShare(v, share);
   }
   if (o.learn) {
+    const ns = results.map((_, i) => concurrentWorkers(results, i));
+    // The delay of crowded batches beyond the correction, against the units' solo durations: the
+    // crowding exponent g(n) (src/history.ts). Warm batches that shared the machine only.
+    results.forEach((r, i) => {
+      if (r.solo || r.cold || r.rate! < MIN_RATE_FOR_WEIGHT) return;
+      const rho = o.history.soloRatio(r.batch.suite, ns[i], r.units.map((u, j) => ({ path: u.path, ms: u.ms * r.unitRates![j], failed: !u.ok })));
+      if (rho !== undefined) o.history.observeCrowd(r.batch.suite, ns[i], r.rate!, rho);
+    });
     // Units by suite and n, the suite's workers running at once, pooled over the run's batches: the
     // stretch f(n) is learned per run (src/history.ts). A cold batch (stalled on the disk) fills
-    // gaps in the history but does not overwrite warm values.
+    // gaps in the history but does not overwrite warm values. Crowded units are corrected by
+    // rate^g, so that the delay of crowding stays out of their durations.
     const byN = new Map<string, { suite: string; n: number; cold: boolean; solo: boolean; units: { path: string; ms: number; failed: boolean; stretch: boolean }[] }>();
     results.forEach((r, i) => {
-      const n = concurrentWorkers(results, i);
+      const n = ns[i];
       const key = `${r.batch.suite}\0${n}\0${!!r.cold}\0${!!r.solo}`;
-      const g = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, solo: !!r.solo, units: [] };
-      byN.set(key, g);
+      const grp = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, solo: !!r.solo, units: [] };
+      byN.set(key, grp);
       const stretch = r.rate! >= MIN_RATE_FOR_STRETCH;
-      r.units.forEach((u, j) => g.units.push({ path: u.path, ms: u.ms * r.unitRates![j], failed: !u.ok, stretch }));
+      const g = r.solo ? 1 : o.history.crowdAt(r.batch.suite, n);
+      r.crowding = g;
+      r.units.forEach((u, j) => grp.units.push({ path: u.path, ms: u.ms * r.unitRates![j] ** g, failed: !u.ok, stretch }));
     });
-    for (const g of byN.values()) if (g.units.length) o.history.observeUnits(g.suite, g.n, g.units, g.cold, g.solo);
+    for (const grp of byN.values()) if (grp.units.length) o.history.observeUnits(grp.suite, grp.n, grp.units, grp.cold, grp.solo);
     for (const r of results) {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);

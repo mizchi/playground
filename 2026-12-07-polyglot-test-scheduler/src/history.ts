@@ -36,6 +36,32 @@
 // solo one replaces crowded ones. The calibration (`calibrate`) runs every
 // suite alone at each k to get them.
 //
+// Crowded runs leave a delay that the contention correction does not see. It
+// divides a unit's time by the rate r = s / s_alone, the share of a CPU the
+// batch got relative to alone, as if the unit were slowed by waiting for a CPU
+// only. Against the same units run alone at the same k (the calibration), the
+// corrected times of the bench of 2026-12-08 were still 1.15-1.28x as long for
+// playwright at k=4 (rates 0.56-0.68) and 1.11-1.18x for vitest at k=4 (0.50-
+// 0.60), about 1.0-1.05x at k=2 and k=3, and 0.57-0.61x for pytest (0.56),
+// which hardly slows down at all when crowded: it waits for something other
+// than a CPU. Learned into the stored durations, this made them 15% (vitest)
+// and 26% (playwright) longer than alone, which put the estimate of a run
+// alone (sequential) 8% over. So the history keeps the delay apart, as an
+// exponent g(n) per suite: a unit run crowded at rate r takes
+//   stored * f(n) / r^g
+// (g = 1 is the plain correction). The units keep a second duration, solo,
+// learned from batches that ran alone only (the calibration), and each crowded
+// batch gives rho = (its units' corrected time over solo * f(n), the median)
+// at its rate r; g is fitted through the origin in log space over the last
+// MAX_OBS of those, ln rho = (1 - g) ln r, which weights the more crowded
+// batches more (go: rho 1.0-1.05 at rates 0.34-0.56, but 1.03-1.15 at 0.76-
+// 0.89). The stored durations go on learning from every run, at r^g instead of
+// r, so they follow the code; the solo durations only set g. The planner's
+// simulation slows the units of a batch that shares the oversubscribed machine
+// with other batches by rate^g, its start-up by rate. g is kept per n like f
+// and interpolated the same way; 1 until a crowded batch has been seen at a
+// rate low enough to tell (MIN_CROWD_SXX).
+//
 // Observations made while the machine was stalled on the disk ("cold": the
 // first run after a boot reads every runner and toolchain from disk) are
 // outranked by warm ones: a cold observation fills a gap but never overwrites
@@ -55,6 +81,15 @@ interface Stat {
   fails: number;
   /** learned from cold observations only */
   cold?: boolean;
+  /** at the anchor, like ms, but learned from warm batches that ran alone only: the reference the crowding g is measured against */
+  solo?: number;
+}
+
+interface Crowd {
+  /** crowded batches: their rate r and rho, their units' corrected time over solo * f(n) */
+  obs: { r: number; rho: number }[];
+  /** the exponent, fitted on obs; absent until they tell (MIN_CROWD_SXX) */
+  g?: number;
 }
 
 interface Factor {
@@ -90,10 +125,15 @@ export interface HistoryData {
   aloneShares?: Record<string, { s: number; n: number; solo?: boolean }>;
   /** unit duration with n of the suite's workers running over that at the anchor n, by suite (see the top of the file) */
   stretch?: Record<string, { anchor: number; f: Record<string, Factor> }>;
+  /** the crowding exponent g(n) by suite and n (see the top of the file) */
+  crowd?: Record<string, Record<string, Crowd>>;
 }
 
 const ALPHA = 0.5; // weight of the newest observation
 const MAX_OBS = 30;
+// sum of (ln r)^2 over a crowd fit's observations below which it says nothing: one batch at rate 0.85
+const MIN_CROWD_SXX = Math.log(0.85) ** 2;
+const MAX_CROWD = 3;
 
 const median = (xs: number[]) => {
   const ys = [...xs].sort((a, b) => a - b);
@@ -120,6 +160,28 @@ export function fitOverhead(obs: { x: number; r: number }[], bPrior: number): { 
     b = Math.max(0, obs.reduce((s, o) => s + o.x * o.r, 0) / Math.max(1e-9, obs.reduce((s, o) => s + o.x * o.x, 0)));
   }
   return { a, b };
+}
+
+/** g in ln rho = (1 - g) ln r, least squares through the origin; undefined if the rates are too close to 1 to tell */
+export function fitCrowd(obs: { r: number; rho: number }[]): number | undefined {
+  const sxx = obs.reduce((a, o) => a + Math.log(o.r) ** 2, 0);
+  if (sxx < MIN_CROWD_SXX) return undefined;
+  const sxy = obs.reduce((a, o) => a + Math.log(o.r) * Math.log(o.rho), 0);
+  return Math.min(MAX_CROWD, Math.max(0, 1 - sxy / sxx));
+}
+
+/** Linear between the points, flat beyond them. */
+function interpolate(pts: (readonly [number, number])[], n: number): number {
+  pts = [...pts].sort((a, b) => a[0] - b[0]);
+  if (n <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    const [n1, f1] = pts[i];
+    if (n <= n1) {
+      const [n0, f0] = pts[i - 1];
+      return f0 + ((f1 - f0) * (n - n0)) / (n1 - n0);
+    }
+  }
+  return pts[pts.length - 1][1];
 }
 
 /**
@@ -170,7 +232,8 @@ export class History {
    * Units of one suite run with n of its workers at once (one run: pool its batches at the same n).
    * Teaches f(n) from the units already known, then stores each unit at the anchor.
    * stretch: false for a unit that should not teach f(n) (its batch was too crowded to correct well).
-   * solo: the units' batches ran alone, start to end; their f(n) outranks one from crowded runs.
+   * solo: the units' batches ran alone, start to end; their f(n) outranks one from crowded runs, and
+   * (when warm) they teach the solo durations.
    */
   observeUnits(suite: string, n: number, units: { path: string; ms: number; failed: boolean; stretch?: boolean }[], cold = false, solo = false) {
     const st = ((this.data.stretch ??= {})[suite] ??= { anchor: n, f: {} });
@@ -183,22 +246,44 @@ export class History {
       if (ratios.length) observeFactor(st.f, String(n), median(ratios), cold, solo);
     }
     const f = this.stretchAt(suite, n);
-    for (const x of units) this.observeUnit({ suite, path: x.path }, x.ms / f, x.failed, cold);
+    for (const x of units) {
+      this.observeUnit({ suite, path: x.path }, x.ms / f, x.failed, cold);
+      const s = this.data.units[unitId({ suite, path: x.path })];
+      if (solo && !cold && !x.failed) s.solo = s.solo === undefined ? x.ms / f : ALPHA * (x.ms / f) + (1 - ALPHA) * s.solo;
+    }
   }
   /** f(n) for the suite: 1 at the anchor, linear between the n seen, flat beyond them, 1 if none */
   stretchAt(suite: string, n: number): number {
     const st = this.data.stretch?.[suite];
     if (!st) return 1;
-    const pts = [[st.anchor, 1], ...Object.entries(st.f).map(([x, v]) => [Number(x), v.f] as const)].sort((a, b) => a[0] - b[0]);
-    if (n <= pts[0][0]) return pts[0][1];
-    for (let i = 1; i < pts.length; i++) {
-      const [n1, f1] = pts[i];
-      if (n <= n1) {
-        const [n0, f0] = pts[i - 1];
-        return f0 + ((f1 - f0) * (n - n0)) / (n1 - n0);
-      }
-    }
-    return pts[pts.length - 1][1];
+    return interpolate([[st.anchor, 1], ...Object.entries(st.f).map(([x, v]) => [Number(x), v.f] as const)], n);
+  }
+  /**
+   * Units of a crowded batch, with n of the suite's workers at once, after the plain contention
+   * correction: the median of their time over solo * f(n), where they have a solo duration.
+   */
+  soloRatio(suite: string, n: number, units: { path: string; ms: number; failed: boolean }[]): number | undefined {
+    const f = this.stretchAt(suite, n);
+    const xs = units.flatMap((x) => {
+      const solo = this.data.units[unitId({ suite, path: x.path })]?.solo;
+      return solo && !x.failed ? [x.ms / (solo * f)] : [];
+    });
+    return xs.length ? median(xs) : undefined;
+  }
+  /** A crowded batch at rate r whose units took rho times as long as alone after the plain correction (soloRatio). */
+  observeCrowd(suite: string, n: number, r: number, rho: number) {
+    if (!(r > 0 && r < 1 && rho > 0)) return;
+    const c = (((this.data.crowd ??= {})[suite] ??= {})[String(n)] ??= { obs: [] });
+    c.obs.push({ r, rho });
+    if (c.obs.length > MAX_OBS) c.obs.shift();
+    const g = fitCrowd(c.obs);
+    if (g === undefined) delete c.g;
+    else c.g = g;
+  }
+  /** g(n) for the suite: linear between the n fitted, flat beyond them, 1 if none */
+  crowdAt(suite: string, n: number): number {
+    const pts = Object.entries(this.data.crowd?.[suite] ?? {}).flatMap(([x, c]) => (c.g === undefined ? [] : [[Number(x), c.g] as const]));
+    return pts.length ? interpolate(pts, n) : 1;
   }
   observeService(name: string, ms: number, cold = false) {
     this.ewma(this.data.services, name, ms, false, cold);
@@ -263,6 +348,7 @@ export class History {
       // the per-unit overhead b is fitted on the residual against n / k already, so it is not stretched
       unitMs: (u, k) => (this.data.units[unitId(u)]?.ms ?? medianMs.get(u.suite) ?? UNIT_PRIOR) * (flat ? 1 : this.stretchAt(u.suite, k)) + (ov(u.suite)?.b ?? bPrior(u.suite)),
       stretch: (suite, n) => (flat ? 1 : this.stretchAt(suite, n)),
+      crowd: (suite, n) => this.crowdAt(suite, n),
       overheadMs: (suite) => ov(suite)?.a ?? OVERHEAD_PRIOR[suiteAdapter.get(suite)!] ?? 1000,
       serviceStartMs: (name) => this.data.services[name]?.ms ?? SERVICE_PRIOR[serviceKind.get(name) ?? 'command'] ?? 1000,
       // unknown: one core per worker, the assumption the planner made before weights were learned

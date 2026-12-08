@@ -193,6 +193,11 @@ function analyze(st: Setup): string {
     ([s, v]) => `${s} n=${v.anchor}: 1${Object.entries(v.f).map(([k, f]) => `, n=${k}: ${f.f.toFixed(2)}${f.cold ? ' (cold)' : ''}`).join('')}`,
   );
   out.push(`unit stretch f(n), n = the suite's workers at once: ${stretch.join('; ') || '(none observed)'}`);
+  const crowd = Object.entries(st.history.data.crowd ?? {}).flatMap(([s, v]) => {
+    const gs = Object.entries(v).flatMap(([n, c]) => (c.g === undefined ? [] : [`n=${n}: ${c.g.toFixed(2)} (${c.obs.length} batches)`]));
+    return gs.length ? [`${s} ${gs.join(', ')}`] : [];
+  });
+  out.push(`crowding g(n), units at rate^g when crowded: ${crowd.join('; ') || '(none observed)'}`);
   return out.join('\n');
 }
 

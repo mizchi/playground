@@ -68,6 +68,11 @@ export interface Estimates {
    * 1 if unknown.
    */
   stretch?(suite: string, n: number): number;
+  /**
+   * The crowding exponent g: while a batch shares an oversubscribed machine with other batches,
+   * its units progress at rate^g instead of the rate the cores give (src/history.ts). 1 if unknown.
+   */
+  crowd?(suite: string, n: number): number;
   /** Fixed cost of one runner invocation: process start, config, transform, worker spawn. */
   overheadMs(suite: string): number;
   serviceStartMs(service: string): number;
