@@ -3,7 +3,8 @@
 title: 家計と健康
 months: 12 # データの最終日の月から数えて何か月を出すか (pdp dashboard --from / --to / --months で変えられる)
 
-# metric の見せ方。label (短い名前)、unit (円 / % / 歩 / 時間 / kg)、better (up / down: 前の月との差の色。書かなければ色を付けない)
+# metric の見せ方。label (短い名前)、unit (円 / % / 歩 / 時間 / kg)、better (up / down: 前の月との差の色。書かなければ色を付けない)、
+# digits (小数の桁。書かなければ unit で決まる)
 metrics:
   spending_jpy: { label: 支出, unit: 円, better: down }
   income_jpy: { label: 収入, unit: 円, better: up }
