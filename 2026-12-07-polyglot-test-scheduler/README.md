@@ -9,6 +9,7 @@
 参考にした前例: Bazel の Test Encyclopedia（終了コード、env、JUnit XML による言語非依存の契約）、Buck2 の外部テストランナー（TPX）、CTest の `COST`（履歴で長い順に流す LPT）、Nx の Atomizer、Knapsack Pro、Shopify の ci-queue、vitest-pool-fastforks と VMVM（隔離コストの削減）。
 Playwright 1.6x と npm `e2e` について確かめた機能は [notes/playwright-and-e2e.md](notes/playwright-and-e2e.md) にまとめた。
 症状ごとの打ち手と、既存ツールの対応する機能、実践例のシミュレーションは [notes/patterns.md](notes/patterns.md) にまとめた。
+この実験を言語に依存しない汎用の依存グラフ solver に広げるための先行実装と研究の調査（ビルドシステム、スケジューリング理論とソルバー、分散クラウドテスト、干渉と所要時間の予測、分散トレーシング）と、その上での設計の提案は [reports/多言語テスト 依存グラフ solver 調査.md](<reports/多言語テスト 依存グラフ solver 調査.md>) にまとめた。観点ごとの調査メモは `research_notes/多言語テスト 依存グラフ solver 調査/` にある。提案はまだ試していない。
 
 ## 構成
 
@@ -27,6 +28,8 @@ fixtures/       各ランナーのサンプル（gen.mjs で生成。CPU を使�
 probes/         ブラウザ共有や CPU の測り方などを確かめた使い捨てのスクリプト、ベンチの集計、混雑の補正の比較
 examples/       実践例のシミュレーション（1 台、複数台、makespan 以外の目的）。ランナーは動かさない
 notes/          Playwright / e2e の機能メモと、パターン集
+reports/        汎用の依存グラフ solver に向けた先行実装・研究の調査報告
+research_notes/ その調査の観点ごとのメモ（出典つき）
 test/           プランナー、CPU の測定、履歴の単体テスト（node:test）
 pts.config.json サンプルの構成（4コア、5 suite、2 service）
 ```
