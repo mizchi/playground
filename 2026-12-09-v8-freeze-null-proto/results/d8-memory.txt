@@ -1,0 +1,29 @@
+## baseline
+d8 16.1.0 (candidate)
+case                                bytes/obj  maps/1000
+literal                                    24          1
+freeze(literal)                            24          1
+Object.create(null)                        92          1
+freeze(Object.create(null))               132       1000
+freeze(setProto(literal,null))             24          1
+freeze({__proto__:P,...})                  24          1
+
+## patched
+d8 16.1.0 (candidate)
+case                                bytes/obj  maps/1000
+literal                                    24          1
+freeze(literal)                            24          1
+Object.create(null)                        92          1
+freeze(Object.create(null))                92          1
+freeze(setProto(literal,null))             24          1
+freeze({__proto__:P,...})                  24          1
+
+## patched --no-share-non-extensible-dictionary-maps
+d8 16.1.0 (candidate)
+case                                bytes/obj  maps/1000
+literal                                    24          1
+freeze(literal)                            24          1
+Object.create(null)                        92          1
+freeze(Object.create(null))               132       1000
+freeze(setProto(literal,null))             24          1
+freeze({__proto__:P,...})                  24          1

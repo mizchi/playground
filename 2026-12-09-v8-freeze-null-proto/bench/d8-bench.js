@@ -27,8 +27,12 @@ const factories = {
   "{__proto__:null,...}":           "return { __proto__: null, a: i, b: i + 1, c: i + 2 };",
   "freeze({__proto__:null,...})":   "return Object.freeze({ __proto__: null, a: i, b: i + 1, c: i + 2 });",
   "freeze(literal + delete)":       "const o = { a: i, b: i + 1, c: i + 2, d: 0 }; delete o.a; o.a = i; return Object.freeze(o);",
+  "setProto(literal,null)":         "return Object.setPrototypeOf({ a: i, b: i + 1, c: i + 2 }, null);",
   "freeze(setProto(literal,null))": "return Object.freeze(Object.setPrototypeOf({ a: i, b: i + 1, c: i + 2 }, null));",
+  "{__proto__:P,...}":              "return { __proto__: P, a: i, b: i + 1, c: i + 2 };",
   "freeze({__proto__:P,...})":      "return Object.freeze({ __proto__: P, a: i, b: i + 1, c: i + 2 });",
+  "Object.create(P)":               "const o = Object.create(P); o.a = i; o.b = i + 1; o.c = i + 2; return o;",
+  "freeze(Object.create(P))":       "const o = Object.create(P); o.a = i; o.b = i + 1; o.c = i + 2; return Object.freeze(o);",
 };
 
 function measure(fn, arg) {

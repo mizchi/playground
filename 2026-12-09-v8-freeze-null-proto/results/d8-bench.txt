@@ -1,0 +1,56 @@
+## baseline
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   0.8            0.56         0.62          1
+freeze(literal)                          32.4            0.55         0.67          1
+Object.create(null)                      47.9            1.97         1.67          1
+freeze(Object.create(null))             304.7           13.63         7.75       1000
+seal(Object.create(null))               335.5           14.92         7.97       1000
+preventExt(Object.create(null))         281.3           12.37         8.05       1000
+{__proto__:null,...}                     39.8            1.88         1.60          1
+freeze({__proto__:null,...})            287.6           10.20         8.26       1000
+freeze(literal + delete)                541.5           16.65         7.59       1000
+setProto(literal,null)                  136.4            0.51         0.59          1
+freeze(setProto(literal,null))          171.8            0.51         0.59          1
+{__proto__:P,...}                       134.6            0.51         0.59          1
+freeze({__proto__:P,...})               166.2            0.52         0.60          1
+Object.create(P)                          0.8            0.52         0.60          1
+freeze(Object.create(P))                 32.1            0.51         0.59          1
+
+## patched
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   0.8            0.52         0.60          1
+freeze(literal)                          32.9            0.55         0.59          1
+Object.create(null)                      44.5            1.85         1.72          1
+freeze(Object.create(null))             100.6            1.92         1.66          1
+seal(Object.create(null))               102.9            2.00         1.71          1
+preventExt(Object.create(null))          90.5            1.85         2.32          1
+{__proto__:null,...}                     33.9            1.78         1.59          1
+freeze({__proto__:null,...})             81.8            1.80         1.60          1
+freeze(literal + delete)                318.3            1.92         1.62          1
+setProto(literal,null)                  148.4            0.52         0.65          1
+freeze(setProto(literal,null))          200.9            0.52         0.60          1
+{__proto__:P,...}                       164.5            0.63         0.60          1
+freeze({__proto__:P,...})               181.6            0.55         0.69          1
+Object.create(P)                          0.8            0.56         0.65          1
+freeze(Object.create(P))                 33.5            0.55         0.63          1
+
+## patched --no-share-non-extensible-dictionary-maps
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   1.1            0.55         0.61          1
+freeze(literal)                          32.4            0.52         0.62          1
+Object.create(null)                      57.3            1.91         1.80          1
+freeze(Object.create(null))             309.3           12.68         7.65       1000
+seal(Object.create(null))               294.9           10.62         7.54       1000
+preventExt(Object.create(null))         278.8           10.31         7.66       1000
+{__proto__:null,...}                     34.5            1.84         1.60          1
+freeze({__proto__:null,...})            271.2           14.52         7.56       1000
+freeze(literal + delete)                542.7           14.18         7.59       1000
+setProto(literal,null)                  148.7            0.55         0.62          1
+freeze(setProto(literal,null))          186.1            0.53         0.60          1
+{__proto__:P,...}                       149.4            0.55         0.66          1
+freeze({__proto__:P,...})               227.3            0.54         0.65          1
+Object.create(P)                          0.9            0.59         0.63          1
+freeze(Object.create(P))                 38.1            0.53         0.64          1

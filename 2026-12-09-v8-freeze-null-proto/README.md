@@ -4,6 +4,7 @@
 
 `Object.freeze` や `Object.create(null)` で作ったオブジェクトが遅くなる理由を、V8 のソースを読んで突き止める。
 あわせて、V8 側にチューニングの余地がないかを調べる。
+さらに、いちばん効果の大きい案 (A: 辞書モードのオブジェクトを freeze したときの Map を共有する) のパッチを試作した。V8 main をビルドして、効果と安全性を確かめた (4 章)。
 
 最初に答えを書くと、どちらも ECMAScript の仕様 (`OrdinaryObjectCreate(null)`, `SetIntegrityLevel`) が遅さを求めているわけではない。
 遅さの原因は V8 の実装上の判断と、その判断の副作用である。
@@ -27,9 +28,33 @@ node --expose-gc --allow-natives-syntax memory.js   # 1 オブジェクトあた
 node --log-ic --logfile=ic.log --no-logfile-per-isolate ic-state.js > names.txt && python3 ic-summary.py ic.log names.txt
 ```
 
+V8 main のビルドとパッチ (4 章)。`v8-build/` は .gitignore 済み。ディスクは 6.5 GB ほど使う (`--no-history` で取得し、test262 を除いた場合)。
+
+```bash
+mkdir -p v8-build && cd v8-build
+git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_METRICS=0
+cp ../build/.gclient .                       # 7591f7e に固定。test262 のデータは取らない
+gclient sync --no-history -j 4 --nohooks && gclient runhooks
+cd v8
+mkdir -p out/release && cp ../../build/args.gn out/release/   # release + --verify-heap 可。Intl / Temporal / Wasm は切った
+buildtools/linux64/gn gen out/release
+third_party/ninja/ninja -C out/release d8 && mkdir -p out/baseline && cp out/release/{d8,v8_build_config.json,v8_features.json} out/baseline/
+git apply ../../patches/0001-share-non-extensible-dictionary-maps.patch
+third_party/ninja/ninja -C out/release d8 && mkdir -p out/patched && cp out/release/{d8,v8_build_config.json,v8_features.json} out/patched/
+
+# テスト (run-tests.py は out/<dir>/v8_build_config.json を見て、ビルドしていない機能のテストを飛ばす)
+python3 tools/run-tests.py --outdir=out/patched --variants=default,stress --extra-flags=--verify-heap mjsunit
+# 計測 (ベースライン / パッチ / パッチを実行時に無効化)
+out/baseline/d8 --allow-natives-syntax ../../bench/d8-bench.js
+out/patched/d8 --allow-natives-syntax ../../bench/d8-bench.js
+out/patched/d8 --allow-natives-syntax --no-share-non-extensible-dictionary-maps ../../bench/d8-bench.js
+out/patched/d8 --allow-natives-syntax --expose-gc ../../bench/d8-memory.js
+```
+
 - 計測環境: Node v22.23.5 (V8 12.4.254.21)、4 コアのクラウド VM。数値は 7 回の中央値で、実行ごとに ±20% 程度ぶれる。
 - コードを読んだのは V8 main の `7591f7e` (2026-12-09, v16.1) と 12.4.254.21 の 2 つ。以下の行番号は main のもの。
-- 最新の d8 (canary 16.1.113) のビルド済みバイナリを実行しようとしたが、この環境では許可されなかった。そのため計測は Node 22 だけで、新しい V8 での挙動はソースと履歴から判断している (下の「V8 のバージョンによる違い」)。
+- 最初は最新の d8 (canary) のビルド済みバイナリを実行しようとしたが、この環境では許可されなかった。そのため 1〜3 章の数値は Node 22 で測っている。V8 main の数値は、4 章でソースからビルドした d8 で測った。
 - `bench.js` は、ケースごとに関数のソース文字列を変えている。`new Function` に同じソースを渡すとコンパイルキャッシュでフィードバック (IC の状態) が共有され、前のケースの IC の状態が後のケースに漏れる。これで一度計測を誤った。
 
 ## 結果 (Node 22 / V8 12.4)
@@ -51,7 +76,7 @@ node --log-ic --logfile=ic.log --no-logfile-per-isolate ic-state.js > names.txt 
 | `Object.freeze(Object.setPrototypeOf({}, null) + a,b,c)` | 63.1 | 0.67 | fast | 共有 |
 | `Object.freeze(Object.create(NP) + a,b,c)` (`NP = Object.create(null)`) | 30.6 | 0.70 | fast | 共有 |
 
-※ この 2 行は V8 12.4 (Node 22) だけの問題で、V8 13.3.54 以降 (Node 24 以降) では起きないはずである (落とし穴 2)。
+※ この 2 行は V8 12.4 (Node 22) だけの問題で、V8 13.3.54 以降 (Node 24 以降) では起きない (落とし穴 2)。V8 main の d8 で、Map を共有し読み出しが 0.5 ns であることを確かめた (`results/d8-bench.txt`)。
 
 その他の計測:
 
@@ -137,6 +162,7 @@ fast mode のオブジェクトなら、`frozen_symbol` を目印にした特殊
 結果として、読み出し箇所には 1 個ずつ違う Map が流れ込む。IC は megamorphic になり、stub cache から溢れると毎回ランタイムでの miss 処理になる。
 freeze していない辞書オブジェクトよりさらに約 7 倍遅くなる (7 → 49 ns)。
 さらに新しい V8 で入った辞書読み出しの高速化 (上記) は monomorphic な IC が前提なので、この形ではその恩恵も受けられない。
+V8 main でも、読み出しは freeze していない辞書の 5〜9 倍かかる (1.9 → 10〜17 ns)。4 章のパッチで Map を共有すると、この差はなくなる。
 
 ### 落とし穴 2: プロトタイプを後から変えたオブジェクトの freeze (V8 12.4 まで)
 
@@ -152,12 +178,12 @@ V8 12.4 の `JSObject::SetPrototype` は、プロパティを持つオブジェ�
 - `18dd05a07` (2024-11, 13.3.54) で既定で有効になり、`f0e787536` (2026-01) でフラグが削除された。
 - main では `JSObject::SetPrototype` (`src/objects/js-objects.cc:5753`) が `MapUpdater::ApplyPrototypeTransition` (`src/objects/map-updater.cc:257`) を呼ぶ。root Map でプロトタイプを変えてから property 遷移を再生するので、結果の Map は遷移木につながる。
 
-このため Node 24 (V8 13.6) 以降では、表の※の 2 行は Map を共有するはずである (この環境では実行して確かめられていない)。
+このため Node 24 (V8 13.6) 以降では、表の※の 2 行は Map を共有する。main をビルドした d8 で、1000 個が 1 つの Map を共有し、読み出しが 0.5 ns/prop になることを確かめた (`results/d8-bench.txt` の `freeze(setProto(literal,null))` と `freeze({__proto__:P,...})`)。
 main でも detached のまま残るのは、prototype Map (他のオブジェクトのプロトタイプになっているオブジェクト) と、プロトタイプ遷移が溢れた場合 (`3c9a3e659`) だけである。
 
 ## 3. チューニングの余地 (main に対して)
 
-効果の大きい順に並べた。どれもまだパッチを書いてビルドしたわけではなく、ソースを読んで立てた案である。「見込み」は、同じ条件で Map を共有しているケースの実測値から推定した。
+効果の大きい順に並べた。A はパッチを試作してビルドし、効果を測った (4 章)。B〜E はソースを読んで立てた案で、「見込み」は、同じ条件で Map を共有しているケースの実測値から推定した。
 
 ### A. 辞書モードの non-extensible Map を共有する (上記の TODO(adamk))
 
@@ -171,11 +197,12 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
   - 正規化された Map は最初から `may_have_interesting_properties` が立っている (`src/objects/map.cc:1502`)。
   - prototype Map (`is_prototype_map`) はキャッシュの対象から外す必要がある。
 - **見込み**: frozen な辞書の読み出しは 49 ns → 7 ns 前後 (freeze していない辞書と同じ) になり、新しい V8 では辞書読み出しの高速化も効くようになる。生成時の Map 確保がなくなり、メモリは 1 個あたり 70 B ほど減る。
+- **試作した結果** (4 章、V8 main): 1 つ目の置き場所 (side-step transition) で実装した。書いてみると、辞書モードでは integrity level が Map に出ないので、枠は 3 種ではなく 1 種で足りた。frozen な辞書の読み出しは 10〜17 ns → 1.8〜2.0 ns になり、freeze していない辞書と同じになった。生成は 300 ns → 100 ns、メモリは 1 個あたり 132 B → 92 B になった。
 
 ### B. `{__proto__: P, ...}` リテラルで毎回ランタイムを呼ぶのをやめる
 
 - **場所**: `src/interpreter/bytecode-generator.cc:4627`。
-- **現状**: 落とし穴 2 は直ったが、P が null 以外の `__proto__` を持つリテラルは、作るたびに `%InternalSetPrototype` (C++) を呼び、さらに MapUpdater を通る。12.4 では 39 ns で、`Object.create(P) + a,b,c` の 1.3 ns と比べて 30 倍遅い (main では計測できていない)。
+- **現状**: 落とし穴 2 は直ったが、P が null 以外の `__proto__` を持つリテラルは、作るたびに `%InternalSetPrototype` (C++) を呼び、さらに MapUpdater を通る。12.4 では 39 ns で、`Object.create(P) + a,b,c` の 1.3 ns と比べて 30 倍遅い。main の d8 では 135 ns (`Object.create(P)` は 0.8 ns) で、差はさらに開いている (4 章の「副産物」)。
 - **案**: `Object.create(P)` と同じ「指定したプロトタイプでの生成」をしてから、プロパティを DefineNamedOwn で定義する。root Map は PrototypeInfo にある ObjectCreateMap になり、TurboFan も既存の `JSCreateObject` の lowering でインライン化できる。`--fast-null-proto-literals` が null についてやっている「root Map でプロトタイプを変えてからプロパティを当てる」の、null 以外への拡張でもある。
 - **注意点**: 値の評価順を保つこと (`{a: f(), __proto__: g()}`)。own なデータプロパティの定義はプロトタイプチェーンを見ないので、プロトタイプを先に設定しても観測できる差は出ないはずだが、要確認。
 
@@ -198,7 +225,96 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 - `src/objects/map.cc:984` `TODO(verwaest): Use inobject slack tracking for this map.`: `Object.create(P)` で使う Map は Object の initial map のコピーで、in-object のスロットが 4 個に固定されている (`JSObject::kInitialGlobalObjectUnusedPropertiesCount`)。
 - `--fast-null-proto-literals` (既定は off) を有効にすると、`{__proto__: null, ...}` が遷移木につながった fast mode の Map で作られるので、freeze しても落とし穴 1 にかからない。
 
-## 4. 回避策 (ユーザー側)
+## 4. 案 A を試作した結果 (V8 main)
+
+パッチ: `patches/0001-share-non-extensible-dictionary-maps.patch` (V8 main `7591f7e` に当てる)
+
+### ビルド
+
+- 4 コア / メモリ 15 GB のクラウド VM。release ビルド (`build/args.gn`) で、DCHECK は無効、`--verify-heap` は実行時に指定できる。今回の計測に関係しない Intl / Temporal / WebAssembly は切ってある。
+- かかった時間:
+
+| 手順 | 時間 |
+|---|---:|
+| `gclient sync --no-history` (test262 のデータは除く) | 1 分 50 秒 |
+| `gclient runhooks` (clang、gn などのダウンロード) | 17 秒 |
+| 初回の `ninja d8` (2149 ステップ) | 33 分 27 秒 |
+| パッチ後の `ninja d8` (961 ステップ) | 29 分 35 秒 |
+
+- パッチ後のビルドがほとんど速くならなかったのは、`src/flags/flag-definitions.h` と `src/objects/transitions.h` を変えたためである。どちらも多くのファイルが include しているので、全体の半分近く (961 ステップ) が再コンパイルされた。
+- `js-objects.cc` だけを変えた場合の再ビルドは 14 秒だった (1 ファイルのコンパイルと d8 のリンク)。ヘッダを触らない修正なら、試行錯誤は速く回せる。
+
+### パッチの中身
+
+`JSObject::PreventExtensionsWithTransition` の slow path (辞書モードのオブジェクトが来たとき。main の `src/objects/js-objects.cc:4957`) で、毎回の `Map::Copy` をやめる。代わりに、新しく足した `GetNonExtensibleDictionaryMap` (パッチ後の `src/objects/js-objects.cc:4865`) で Map を選ぶ。
+
+- **キャッシュの置き場所**: 元の辞書 Map の TransitionArray にある side-step transition に、`kNonExtensibleDictionaryMap` という枠を 1 つ足した (`src/objects/transitions.h`)。ここにコピーした non-extensible な Map を弱参照で置き、次に同じ Map のオブジェクトが来たら使い回す。
+  - side-step transition は CloneObjectIC や `Object.assign` のために既にある仕組みである。弱参照の Map の枠 (`kFirstMapIdx`〜`kLastMapIdx`) に足しただけなので、GC やヒープ検証の扱いは既存の枠と同じになる。
+  - 枠は preventExtensions、seal、freeze で共通の 1 つにした。辞書モードでは、3 つの違いが Map に出ないからである (下の「安全だと考える理由」)。
+  - freeze したオブジェクトがすべて消えれば、コピーした Map も GC で回収される。
+- **すでに non-extensible な場合** (seal したものをさらに freeze する場合など): elements kind が変わらなければ、今の Map をそのまま使う。変わるのはプロパティ辞書の属性だけである。
+- **キャッシュを使う前の確認**: 取り出した Map が、元の Map から作ったものとまだ一致するかを確かめる (`IsReusableNonExtensibleDictionaryMap`)。見るのは、プロトタイプ、constructor、instance type とサイズ、bit_field、elements kind である。念のための防御である。
+- **対象を絞った**: instance type が `JS_OBJECT_TYPE` の普通のオブジェクトだけを対象にし、prototype Map と read-only 領域の Map は外した。配列、関数、arguments、Error、API オブジェクト、String wrapper などは今までどおり毎回コピーする。sloppy arguments 用のもう 1 つの TODO (`:4760`) も手を付けていない。
+- **フラグ**: `--share-non-extensible-dictionary-maps` (既定は有効) で切り替えられる。`--no-...` を付ければ元の動作になる。
+- TODO(adamk) の案は「NormalizedMapCache を non-extensible な Map にも広げる」だった。NormalizedMapCache は fast mode の Map をキーにしたキャッシュで、GC のたびに空になる。今回の問題は、すでに辞書モードの Map (`slow_object_with_null_prototype_map` など) から先のコピーなので、元の Map 自体にぶら下げるほうが素直だと判断した。
+
+### 安全だと考える理由
+
+- 辞書モードの Map は descriptor を持たない。各プロパティの属性 (READ_ONLY、DONT_DELETE) はオブジェクト自身の `NameDictionary` にある。preventExtensions / seal / freeze の違いはオブジェクト側にだけ現れ、Map 側の違いは `is_extensible` と elements kind だけである。
+  - そのため、seal したものと freeze したものが同じ Map を共有しても、`Object.isFrozen` と `Object.isSealed` は正しく答える。どちらもオブジェクトの辞書を見て判定するからである (`src/objects/js-objects.cc:4610` `TestDictionaryPropertiesIntegrityLevel`)。
+- 書き込み: 辞書モードへの StoreIC (normal handler) は、書き込むたびにエントリの details を見て、READ_ONLY かアクセサなら miss にする (`src/ic/accessor-assembler.cc:1541`)。TurboFan と Maglev は辞書モードへの store をインライン化しない。プロパティの追加は、Map が non-extensible なので IC にキャッシュされない。
+- 読み出し: Maglev / TurboFan の `LoadDictionaryField` が確かめるのは、IC が覚えたエントリのキーが一致するかと、それがデータプロパティかどうかだけである (`src/compiler/turboshaft/machine-lowering-reducer-inl.h:2199`)。属性 (READ_ONLY など) は見ないので、同じ Map に frozen と sealed が混ざっても結果は変わらない。
+- 最適化コンパイラは、辞書モードの Map に「この Map からは遷移しない」(stable map) という依存を付けない。`StableMapDependency::IsValid` が辞書モードの Map を無効扱いにしている (`src/compiler/compilation-dependencies.cc:299`)。
+- 共有した Map から先に遷移は起きない。non-extensible なのでプロパティを追加できず、プロトタイプも変えられない。`delete` しても辞書モードの Map は変わらない (辞書からエントリを消すだけ。`src/objects/js-objects.cc:1200`)。他のオブジェクトのプロトタイプになると、`OptimizeAsPrototype` が Map をコピーしてから `is_prototype_map` を立てるので (`:5386`)、共有している Map は書き換わらない。
+
+### テスト
+
+| テスト | ベースライン | パッチ |
+|---|---|---|
+| 新しい回帰テスト `object-prevent-extensions-dictionary-map.js` (9 ケース) | 失敗 (Map を共有しないので意図どおり) | 成功 |
+| 既存の mjsunit から freeze / seal / preventExtensions / 辞書モードに関係するものを選んだ 175 ファイルと新しいテスト × variant (default, stress)、`--verify-heap` 付き | 新しいテストだけ失敗 | 352 件すべて成功 |
+| mjsunit 全体、variant default (8333 件) | 4 件失敗 | 同じ 4 件が失敗 |
+| mjsunit 全体、variant default + stress、`--verify-heap` 付き (16612 件) | — | 同じ 4 件 × 2 variant が失敗 |
+
+- 全体で落ちる 4 件は、ベースラインでも同じエラーで落ちる。WebAssembly を外してビルドしたこと (`regress-447206453`、`maglev/regress-539121142`)、Intl を外したこと (`maglev/string-match-reduction`、`maglev/string-to-upper-lower-case`) によるもので、パッチとは関係ない。
+- 回帰テストで確かめていること: freeze した辞書オブジェクト同士が Map を共有すること。seal、freeze、preventExtensions したものが同じ Map を共有しても、`isFrozen`、`isSealed`、書き込み、`delete` の結果がオブジェクトごとに正しいこと。seal してから freeze する場合。元の Map のオブジェクトが extensible のままであること。elements を持つ場合。プロトタイプが違う辞書 Map と混ざらないこと。prototype Map は共有しないこと。GC のあとも動くこと。最適化コードからの読み書き。
+- かかった時間 (4 並列): mjsunit 全体は default だけなら 1 分、default + stress に `--verify-heap` を付けて 4 分だった。結果の要約は `results/d8-tests.txt`。
+- 試していないもの: debug ビルド (DCHECK 有効)、test262、cctest / unittests、Intl / WebAssembly を有効にしたビルド。上流に出すなら、少なくとも debug ビルドでの mjsunit と test262 は必要である。
+
+### 計測
+
+`results/d8-bench.txt`、`results/d8-memory.txt`。同じマシンで、ベースライン、パッチ、パッチを `--no-share-non-extensible-dictionary-maps` で無効にしたもの、の 3 つを続けて測った。表はベースライン → パッチ。
+
+| 作り方 | 生成 ns/個 | 読み出し ns/prop (1000 個) | 読み出し ns/prop (8 個) | Map の数 / 1000 個 |
+|---|---:|---:|---:|---:|
+| `Object.create(null)` + a,b,c (freeze しない) | 47.9 → 44.5 | 1.97 → 1.85 | 1.67 → 1.72 | 1 → 1 |
+| `Object.freeze(Object.create(null) + a,b,c)` | 304.7 → **100.6** | 13.63 → **1.92** | 7.75 → **1.66** | 1000 → **1** |
+| `Object.seal(...)` | 335.5 → **102.9** | 14.92 → **2.00** | 7.97 → **1.71** | 1000 → **1** |
+| `Object.preventExtensions(...)` | 281.3 → **90.5** | 12.37 → **1.85** | 8.05 → **2.32** | 1000 → **1** |
+| `Object.freeze({__proto__: null, a, b, c})` | 287.6 → **81.8** | 10.20 → **1.80** | 8.26 → **1.60** | 1000 → **1** |
+| `Object.freeze(` `delete` で辞書になったもの `)` | 541.5 → **318.3** | 16.65 → **1.92** | 7.59 → **1.62** | 1000 → **1** |
+| `Object.freeze({a,b,c})` (fast mode、参考) | 32.4 → 32.9 | 0.55 → 0.55 | 0.67 → 0.59 | 1 → 1 |
+
+メモリ (`d8-memory.js`、10 万個): `Object.freeze(Object.create(null) + a,b,c)` は 1 個あたり 132 B → **92 B** になり、freeze していない場合 (92 B) と同じになった。差の 40 B はオブジェクトごとの Map である。
+
+- **読み出し**: freeze した辞書オブジェクトの読み出しが、freeze していない辞書と同じ速さになった。main の Maglev / TurboFan は、IC が monomorphic なら辞書の読み出しをインライン化する (1 章の「その後の V8 で入った改善」)。Map を共有したことで、その高速化が frozen な辞書にも効くようになった。
+- **生成**: freeze のたびの `Map::Copy` (と、その Map が GC に与える負担) がなくなり、200 ns ほど減った。それでも freeze していない場合 (45 ns) より 40〜60 ns 遅く、fast mode の freeze (33 ns) よりもかかる。内訳は測っていないが、C++ builtin の呼び出し、elements の辞書化、(seal と freeze では) 辞書の全エントリの属性の書き換えの分と考えられる。
+- **パッチの影響範囲**: freeze していない辞書オブジェクトと fast mode のオブジェクトの数値は、ベースラインと変わらない。`--no-share-non-extensible-dictionary-maps` を付けると、ベースラインと同じ数値 (Map が 1000 個) に戻る。
+- main のベースラインでは、frozen な辞書の読み出しは 1000 個で 10〜17 ns、8 個で 8 ns だった。Node 22 (V8 12.4) の 49 ns / 4〜6 ns と比べると、1000 個のときの落ち込みは小さくなっている。ただし freeze していない辞書 (1.9 ns) と比べると、まだ 5〜9 倍遅い。
+
+### 副産物: プロトタイプを後から変えるオブジェクトの生成が main では遅い
+
+計測のついでに、プロトタイプを後から変えるケースの生成コストも main で測った。
+
+| 作り方 (生成 ns/個) | Node 22 (V8 12.4) | main (d8、パッチなし) |
+|---|---:|---:|
+| `Object.setPrototypeOf({a,b,c}, null)` | 34.8 | 136.4 |
+| `{__proto__: P, a, b, c}` | 39.4 | 134.6 |
+| `Object.create(P)` + a,b,c (参考) | 1.3 | 0.8 |
+
+main では落とし穴 2 が直り、Map を共有するようになった。その代わり、生成が 1 個あたり 100 ns ほど遅くなっている。`MapUpdater::ApplyPrototypeTransition` が、root Map でプロトタイプを変えてからプロパティの遷移を再生するためだと考えられる (未確認)。Node と d8 ではビルドが違うので、厳密な比較ではない。また `Object.create(P)` の 0.8〜1.3 ns は、オブジェクトがループの外に漏れないので、最適化コンパイラが確保自体を消している可能性が高い。ランタイムを呼ぶ `{__proto__: P}` ではそれができない。案 B (リテラルを最初から指定したプロトタイプで作る) の効果は、main ではさらに大きくなる。
+
+## 5. 回避策 (ユーザー側)
 
 - 辞書として使う (キーが動的な) なら `Map` を使う。`Object.create(null)` で作ったものを freeze しない。
 - null プロトタイプのレコードを freeze したいときは、`const NP = Object.create(null)` を 1 個だけ作り、`Object.create(NP)` にプロパティを足してから freeze する。
@@ -215,4 +331,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 - `bench/store-bench.js`: 既存プロパティへの書き込みのコスト
 - `bench/memory.js`: 1 個あたりのヒープと、異なる Map の数
 - `bench/ic-state.js`, `bench/ic-summary.py`: `--log-ic` の出力から読み出し箇所の IC の状態遷移を集計する
-- `results/`: 上記の実行結果 (Node 22 / V8 12.4)
+- `bench/d8-bench.js`, `bench/d8-memory.js`: `bench.js` と `memory.js` の d8 版 (4 章)
+- `results/`: 上記の実行結果。`d8-*.txt` 以外は Node 22 / V8 12.4、`d8-*.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ
+- `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
+- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定

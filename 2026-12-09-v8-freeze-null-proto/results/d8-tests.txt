@@ -1,0 +1,24 @@
+# V8 main 7591f7e (release, dcheck_always_on=false, v8_enable_verify_heap=true,
+# Intl / Temporal / WebAssembly off), 4 cores, run-tests.py -j 4.
+# out/baseline = no patch, out/patched = patches/0001 applied.
+
+## 1. new regression test + 175 existing freeze/seal/preventExtensions/dictionary-related mjsunit files
+##    --variants=default,stress --extra-flags=--verify-heap
+patched : 352 tests ran, 0 failed
+baseline: 352 tests ran, 2 failed
+          mjsunit/object-prevent-extensions-dictionary-map (default, stress)
+          -> FreezeSharesMap: assertTrue(%HaveSameMap(x, y)) fails (expected without the patch;
+             baseline also warns "unknown flag --share-non-extensible-dictionary-maps")
+
+## 2. whole mjsunit, --variants=default (1 min)
+patched : 8333 tests ran, 4 failed
+          mjsunit/maglev/regress-539121142        ReferenceError: WebAssembly is not defined
+          mjsunit/regress/regress-447206453       ReferenceError: WebAssembly is not defined
+          mjsunit/maglev/string-match-reduction   TypeError: Cannot read properties of null (reading '0')   (no Intl)
+          mjsunit/maglev/string-to-upper-lower-case  Failure (should not be optimized)                     (no Intl)
+baseline: the same 4 tests fail with the same errors (rerun of those 4 only)
+
+## 3. whole mjsunit, --variants=default,stress --extra-flags=--verify-heap (4 min)
+patched : 16612 tests ran, 8 failed = the same 4 tests x 2 variants
+
+## Not run: debug build (DCHECKs), test262, cctest, unittests, builds with Intl / WebAssembly.

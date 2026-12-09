@@ -1,0 +1,15 @@
+# Release d8 for the freeze/null-proto experiment.
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+symbol_level = 0
+# --verify-heap を実行時に使えるようにする (フラグを付けない限りコストはない)
+v8_enable_verify_heap = true
+# ビルド時間を減らす: Intl / Temporal / WebAssembly は今回の計測に関係しない
+v8_enable_i18n_support = false
+v8_enable_temporal_support = false
+v8_enable_webassembly = false
+v8_use_external_startup_data = false
+use_remoteexec = false
+use_siso = false
+treat_warnings_as_errors = false
