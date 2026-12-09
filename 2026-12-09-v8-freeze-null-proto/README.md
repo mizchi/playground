@@ -54,6 +54,9 @@ python3 tools/run-tests.py --outdir=out/patched --variants=default,stress --exit
 # Intl と Temporal のテストまで通すなら、それらを有効にしたビルドを別の out ディレクトリに作る
 mkdir -p out/full && cp ../../build/args-full.gn out/full/args.gn && buildtools/linux64/gn gen out/full && third_party/ninja/ninja -C out/full d8
 python3 tools/run-tests.py --outdir=out/full --variants=default,stress --exit-after-n-failures=0 test262
+# debug ビルド (DCHECK 有効) で同じテストを流す。ビルドに 50 分、テストに 75 分ほどかかる
+mkdir -p out/debug && cp ../../build/args-debug.gn out/debug/args.gn && buildtools/linux64/gn gen out/debug && third_party/ninja/ninja -C out/debug d8
+python3 tools/run-tests.py --outdir=out/debug --variants=default,stress --exit-after-n-failures=0 mjsunit test262
 # 計測 (ベースライン / パッチ / パッチを実行時に無効化)
 out/baseline/d8 --allow-natives-syntax ../../bench/d8-bench.js
 out/patched/d8 --allow-natives-syntax ../../bench/d8-bench.js
@@ -249,6 +252,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 | `gclient runhooks` (clang、gn などのダウンロード) | 17 秒 |
 | 初回の `ninja d8` (2149 ステップ) | 33 分 27 秒 |
 | パッチ後の `ninja d8` (961 ステップ) | 29 分 35 秒 |
+| debug ビルド (`build/args-debug.gn`、Intl と Temporal を含む) の `ninja d8` (2802 ステップ、`-j 5`) | 51 分 45 秒 |
 
 - パッチ後のビルドがほとんど速くならなかったのは、`src/flags/flag-definitions.h` と `src/objects/transitions.h` を変えたためである。どちらも多くのファイルが include しているので、全体の半分近く (961 ステップ) が再コンパイルされた。
 - `js-objects.cc` だけを変えた場合の再ビルドは 14 秒だった (1 ファイルのコンパイルと d8 のリンク)。ヘッダを触らない修正なら、試行錯誤は速く回せる。
@@ -287,6 +291,9 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 | test262 全体、variant default (95639 件) | 9274 件失敗 | 同じ 9274 件が失敗 |
 | test262 全体、variant stress (95639 件) | 9274 件失敗 | 同じ 9274 件が失敗 |
 | test262 全体、Intl と Temporal を有効にしたビルド (`build/args-full.gn`) | — | default 103855 件、stress 102919 件、**すべて成功** |
+| debug ビルド (`build/args-debug.gn`)、freeze 関連の 175 ファイルと新しいテスト × variant (default, stress)、`--verify-heap` 付き (350 件) | 新しいテストだけ失敗 | **すべて成功** |
+| debug ビルド、mjsunit 全体、variant default + stress (16601 件) | 6 件失敗 | 4 件失敗 (違いは新しいテストの 2 件だけ) |
+| debug ビルド、test262 全体、variant default + stress (206774 件) | **すべて成功** | **すべて成功** |
 
 - 全体で落ちる 4 件は、ベースラインでも同じエラーで落ちる。WebAssembly を外してビルドしたこと (`regress-447206453`、`maglev/regress-539121142`)、Intl を外したこと (`maglev/string-match-reduction`、`maglev/string-to-upper-lower-case`) によるもので、パッチとは関係ない。
 - 回帰テストで確かめていること: freeze した辞書オブジェクト同士が Map を共有すること。seal、freeze、preventExtensions したものが同じ Map を共有しても、`isFrozen`、`isSealed`、書き込み、`delete` の結果がオブジェクトごとに正しいこと。seal してから freeze する場合。元の Map のオブジェクトが extensible のままであること。elements を持つ場合。プロトタイプが違う辞書 Map と混ざらないこと。prototype Map は共有しないこと。GC のあとも動くこと。最適化コードからの読み書き。
@@ -298,8 +305,15 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
   - そこで、パッチを当てたソースを Intl と Temporal を有効にしてビルドし直し (`build/args-full.gn`、2786 ステップで 41 分)、test262 を全部流した。default 103855 件、stress 102919 件で、失敗は 0 件だった。`intl402/` と Temporal のテストも含む。
   - ここでの「成功」は、`test/test262/test262.status` の期待どおりという意味である (V8 の CI と同じ基準)。status で既知の失敗 (`FAIL`) とされているテストは、失敗すれば成功と数える。
   - パッチ版で失敗が 0 件だったので、このビルドのベースラインは作っていない。
+- debug ビルドについて:
+  - `is_debug = true` で、DCHECK と debug code とヒープ検証が有効になる。Intl と Temporal は有効、WebAssembly は外した (`build/args-debug.gn`)。ベースラインとパッチ版を同じ設定でビルドした。
+  - 6 回の実行のどれでも、DCHECK や CHECK の失敗、クラッシュ、タイムアウトは 1 件もなかった。
+  - mjsunit で両方に共通して落ちる 4 件は、WebAssembly を外したことによる 2 テスト × 2 variant である。release で Intl のために落ちた 2 件は、Intl を有効にしたので通った。
+  - ベースラインとパッチ版の違いは、新しい回帰テスト (ベースラインでだけ失敗) だけだった。test262 の結果は、両方とも失敗 0 件で同じだった。
+  - 件数が release と少し違うのは、status ファイルが飛ばすテストが変わるからである (`mode == debug` や `no_i18n` の条件)。たとえば freeze 関連の 352 件が 350 件になったのは、`regress/regress-create-exception` が debug では SKIP になっているためである。
+  - かかった時間 (4 並列、ベースラインのみの単独実行): mjsunit 全体 9 分、test262 全体 63 分。パッチ版は、並行してベースラインを再ビルドしていたので遅く、それぞれ 15 分と 104 分だった。
 - かかった時間 (4 並列): mjsunit 全体は default だけなら 1 分、default + stress に `--verify-heap` を付けて 4 分だった。test262 全体は 1 回 8 分だった。結果の要約は `results/d8-tests.txt`。
-- 試していないもの: debug ビルド (DCHECK 有効)、cctest / unittests、WebAssembly を有効にしたビルド。上流に出すなら、少なくとも debug ビルドでの mjsunit と test262 は必要である。
+- 試していないもの: cctest / unittests、WebAssembly を有効にしたビルド、x64 以外のアーキテクチャ、V8 の CI にあるほかの variant。上流に送れば CI (CQ の dry run) で流れる。
 
 ### 計測
 
@@ -398,4 +412,4 @@ PRESUBMIT_ALLOW_DUPLICATE_CL=1 PRESUBMIT_SKIP_NETWORK=1 python3 ../depot_tools/p
 - `results/`: 上記の実行結果。`d8-*.txt` と `presubmit.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果
 - `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
 - `patches/0001-commit-message.txt`: 上流に送るときのコミットメッセージの下書き (4 章の最後)
-- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの
+- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの

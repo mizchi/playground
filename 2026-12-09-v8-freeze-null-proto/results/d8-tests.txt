@@ -41,4 +41,28 @@ stress   patched : 102919 tests ran, all tests succeeded (0 failures)
 "succeeded" = as expected by test/test262/test262.status (tests marked FAIL there count as passing when they fail),
 the same criterion as V8's CI. No baseline run for this build, since the patched build had no failures.
 
-## Not run: debug build (DCHECKs), cctest, unittests, builds with WebAssembly.
+## 6. debug build: is_debug=true (DCHECKs, debug code, verify_heap), Intl and Temporal on,
+##    WebAssembly off (build/args-debug.gn). out/debug-baseline = no patch, out/debug-patched = patch.
+##    run-tests.py reads mode=debug from v8_build_config.json (longer timeouts, `mode == debug` in status files).
+6a. new regression test + 175 freeze-related mjsunit files, --variants=default,stress --extra-flags=--verify-heap
+patched : 350 tests ran, 0 failed
+baseline: 350 tests ran, 2 failed = mjsunit/object-prevent-extensions-dictionary-map (default, stress), as in 1.
+          352 -> 350: regress/regress-create-exception is SKIP for `mode == debug` in mjsunit.status
+6b. whole mjsunit, --variants=default,stress
+patched : 16601 tests ran, 4 failed = maglev/regress-539121142, regress/regress-447206453 x 2 variants
+          (ReferenceError: WebAssembly is not defined). The 2 Intl failures of 2. pass here (Intl on).
+baseline: 16601 tests ran, 6 failed = the same 4 + object-prevent-extensions-dictionary-map x 2
+diff    : only the new test (fails only in baseline)
+          16601 != 16612 of 3.: the status files skip different tests (`mode == debug`, `no_i18n`, ...)
+6c. whole test262, --variants=default,stress
+patched : 206774 tests ran, all tests succeeded (the same total as 103855 + 102919 in 5.)
+baseline: 206774 tests ran, all tests succeeded
+diff    : no difference
+no "Debug check failed" / "Check failed" / "Fatal error" / crash / timeout in any of the six debug runs.
+times (run-tests.py -j 4):
+  patched : 6a 27 s, 6b 14 min 39 s, 6c 103 min 56 s (6b and 6c ran next to the baseline build at nice 19)
+  baseline: 6a 21 s, 6b  9 min 11 s, 6c  63 min 23 s (alone)
+debug build of d8 (2802 steps): 51 min 45 s with -j 5. The baseline rebuild after reverting the patch
+  (1020 steps) took 115 min at nice 19 and -j 3 while the patched tests ran.
+
+## Not run: cctest, unittests, builds with WebAssembly.
