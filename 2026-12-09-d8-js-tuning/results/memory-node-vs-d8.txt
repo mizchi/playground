@@ -1,0 +1,16 @@
+# examples/memory-node-vs-d8.js
+# d8: V8 main 16.1 (7591f7e), no patch, release build with build/args-release.gn
+#     (pointer compression and sandbox on: the V8 defaults on x64)
+# node: v22.23.5, V8 12.4.254.21-node.57, official build (v8_enable_pointer_compression=0, v8_enable_sandbox=0)
+
+$ d8 --expose-gc examples/memory-node-vs-d8.js
+{a, b, c}                           28 bytes/obj  (incl. 1 array slot)
+Object.create(null) + a, b, c       96 bytes/obj  (incl. 1 array slot)
+[a, b, c]                           40 bytes/obj  (incl. 1 array slot)
+
+$ node --expose-gc examples/memory-node-vs-d8.js
+{a, b, c}                           56 bytes/obj  (incl. 1 array slot)
+Object.create(null) + a, b, c      192 bytes/obj  (incl. 1 array slot)
+[a, b, c]                           80 bytes/obj  (incl. 1 array slot)
+
+-> node 22 uses exactly twice the bytes: without pointer compression every tagged field is 8 bytes instead of 4.
