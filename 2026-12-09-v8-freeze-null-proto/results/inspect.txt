@@ -1,0 +1,18 @@
+node v22.23.5 / V8 12.4.254.21-node.57
+┌─────────┬──────────────────────────────────────┬───────────┬───────────┬─────────┬────────┐
+│ (index) │ case                                 │ fastProps │ dictElems │ sameMap │ frozen │
+├─────────┼──────────────────────────────────────┼───────────┼───────────┼─────────┼────────┤
+│ 0       │ 'literal {a,b}'                      │ true      │ false     │ true    │ false  │
+│ 1       │ 'Object.create(null) + a,b'          │ false     │ false     │ true    │ false  │
+│ 2       │ '{__proto__:null, a, b}'             │ false     │ false     │ true    │ false  │
+│ 3       │ 'setPrototypeOf({a,b}, null)'        │ true      │ false     │ true    │ false  │
+│ 4       │ '{__proto__:null, ...{a,b}}'         │ false     │ false     │ true    │ false  │
+│ 5       │ 'Object.create(proto) + a,b'         │ true      │ false     │ true    │ false  │
+│ 6       │ 'freeze({a,b})'                      │ true      │ false     │ true    │ true   │
+│ 7       │ 'freeze(Object.create(null)+a,b)'    │ false     │ true      │ false   │ true   │
+│ 8       │ 'freeze(setPrototypeOf({a,b},null))' │ true      │ false     │ false   │ true   │
+│ 9       │ '{a,b} then delete b'                │ false     │ false     │ true    │ false  │
+│ 10      │ 'freeze({a,b} then delete b)'        │ false     │ true      │ false   │ true   │
+│ 11      │ 'freeze([1,2,3])'                    │ true      │ false     │ true    │ true   │
+│ 12      │ 'freeze([1.5,2.5])'                  │ true      │ false     │ true    │ true   │
+└─────────┴──────────────────────────────────────┴───────────┴───────────┴─────────┴────────┘

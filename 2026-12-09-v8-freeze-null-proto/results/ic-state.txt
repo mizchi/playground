@@ -1,0 +1,6 @@
+literal                            0 -> 1         IC misses: 1 (60 loads, 20 objects)
+freeze(literal)                    0 -> 1         IC misses: 1 (60 loads, 20 objects)
+Object.create(null)                0 -> 1         IC misses: 1 (60 loads, 20 objects)
+freeze(Object.create(null))        0 -> 1 -> P -> N IC misses: 20 (60 loads, 20 objects)
+setProto(literal,null)             0 -> 1         IC misses: 1 (60 loads, 20 objects)
+freeze(setProto(literal,null))     0 -> 1 -> P -> N IC misses: 20 (60 loads, 20 objects)
