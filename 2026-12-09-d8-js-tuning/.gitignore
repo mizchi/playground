@@ -1,0 +1,7 @@
+# V8 のビルド環境 (1 章の手順で作る)
+v8-build/
+# --log-ic / --prof などの出力
+*.log
+# --trace-turbo の出力
+turbo-*.json
+turbo.cfg

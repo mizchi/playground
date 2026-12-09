@@ -1,0 +1,7 @@
+lazy (never called):   -          [IsLazy]
+after 2 calls:         Ignition   [Interpreted]
+%CompileBaseline:      Sparkplug  [Baseline]
+%OptimizeMaglev...:    Maglev     [Optimized Maglevved]
+%OptimizeFunction...:  TurboFan   [Optimized TurboFanned]
+add("x", "y"):         Sparkplug  []
+next call:             Sparkplug  [Baseline]

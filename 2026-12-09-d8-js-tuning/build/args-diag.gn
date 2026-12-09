@@ -1,0 +1,22 @@
+# 調査用: release のまま、診断のための出力を増やす (このディレクトリでは未ビルド・未検証)。
+# 計測には args-release.gn のほうを使う。
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+symbol_level = 0
+# --verify-heap を実行時に使えるようにする (フラグを付けない限りコストはない)
+v8_enable_verify_heap = true
+# ビルド時間を減らす。Intl / Temporal / WebAssembly を調べるなら true に戻す
+v8_enable_i18n_support = false
+v8_enable_temporal_support = false
+v8_enable_webassembly = false
+v8_use_external_startup_data = false
+use_remoteexec = false
+use_siso = false
+treat_warnings_as_errors = false
+# --print-code / --print-opt-code (機械語の逆アセンブル)
+v8_enable_disassembler = true
+# %DebugPrint で Map や property の中身まで出す
+v8_enable_object_print = true
+# --runtime-call-stats (ランタイム関数ごとの呼び出し回数と時間)
+v8_enable_runtime_call_stats = true

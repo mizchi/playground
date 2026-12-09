@@ -1,0 +1,13 @@
+{x, y} literal                       fast=true sameMap=true
+{x, y} vs {y, x}                     fast=true sameMap=false
+Object.create(null)                  fast=false sameMap=true
+after delete                         fast=false sameMap=true
+Object.freeze({a})                   fast=true sameMap=true
+
+[1, 2, 3]          smi=true packed=true
+["a", "b"]         object=true PACKED_ELEMENTS=true
+[1.5, 2]           double=true
+[1, , 3]           holey=true
+big[100000] = 1    dictionary=true
+
+0x… <Object map = 0x…>

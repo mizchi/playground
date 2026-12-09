@@ -1,0 +1,20 @@
+## default
+case              ns / iteration
+for (index)                 37.9
+for...of                    50.5
+reduce                      36.2
+forEach                     36.0
+
+## --no-turbofan
+case              ns / iteration
+for (index)                105.3
+for...of                   297.3
+reduce                     475.1
+forEach                    182.5
+
+## --jitless
+case              ns / iteration
+for (index)               1577.1
+for...of                  2435.8
+reduce                    1080.9
+forEach                   1251.8

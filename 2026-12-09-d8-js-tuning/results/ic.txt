@@ -1,0 +1,7 @@
+site        kind          key            misses  maps  states
+10:46       StoreIC       x                   1     1  0 -> 1
+20:9        StoreIC       x                  10    10  0 -> 1 -> P -> N
+26:33       LoadIC        x                   1     1  0 -> 1
+27:33       LoadIC        x                   3     3  0 -> 1 -> P
+28:33       LoadIC        x                   5     5  0 -> 1 -> P -> H
+29:33       LoadIC        x                  10    10  0 -> 1 -> P -> N

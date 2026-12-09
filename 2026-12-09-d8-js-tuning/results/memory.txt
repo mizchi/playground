@@ -1,0 +1,6 @@
+case                                 bytes/obj  maps/1000
+{a, b, c}                                   24          1
+{a, b, c} with a double                     36          1
+Object.create(null) + a, b, c               92          1
+freeze(Object.create(null) + ...)          132       1000
+[a, b, c]                                   36          1

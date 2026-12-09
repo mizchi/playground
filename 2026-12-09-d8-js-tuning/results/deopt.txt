@@ -1,0 +1,19 @@
+phase 1: {x, y}
+[marking 0x… <JSFunction norm (sfi = 0x…)> for optimization to MAGLEV, ConcurrencyMode::kConcurrent, reason: hot and stable]
+[compiling method 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV), mode: ConcurrencyMode::kConcurrent]
+[completed compiling 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV) - took 0.000, 0.627, 0.009 ms]
+[bailout (kind: deopt-eager, reason: overflow): begin. deoptimizing 0x… <JSFunction norm (sfi = 0x…)>, 0x… <Code MAGLEV>, opt id 1, bytecode offset 9, deopt exit 1 …]
+[marking 0x… <JSFunction norm (sfi = 0x…)> for optimization to MAGLEV, ConcurrencyMode::kConcurrent, reason: hot and stable]
+[compiling method 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV), mode: ConcurrencyMode::kConcurrent]
+[completed compiling 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV) - took 0.001, 0.182, 0.007 ms]
+phase 2: {y, x} (a different map)
+[bailout (kind: deopt-eager, reason: wrong map): begin. deoptimizing 0x… <JSFunction norm (sfi = 0x…)>, 0x… <Code MAGLEV>, opt id 4, bytecode offset 9, deopt exit 0 …]
+[marking 0x… <JSFunction norm (sfi = 0x…)> for optimization to MAGLEV, ConcurrencyMode::kConcurrent, reason: hot and stable]
+[compiling method 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV), mode: ConcurrencyMode::kConcurrent]
+[completed compiling 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV) - took 0.000, 0.273, 0.003 ms]
+phase 3: {x: double, y}
+[marking dependent code 0x… <Code MAGLEV> (0x… <SharedFunctionInfo norm>) (opt id 9) for deoptimization, reason: dependent prototype chain changed]
+[marking 0x… <JSFunction norm (sfi = 0x…)> for optimization to MAGLEV, ConcurrencyMode::kConcurrent, reason: hot and stable]
+[compiling method 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV), mode: ConcurrencyMode::kConcurrent]
+[completed compiling 0x… <JSFunction norm (sfi = 0x…)> (target MAGLEV) - took 0.001, 0.417, 0.007 ms]
+done

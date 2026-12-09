@@ -1,0 +1,35 @@
+ [Summary]:
+   ticks  total  nonlib   name
+    119    3.8%    3.8%  JavaScript
+   3044   96.2%   96.2%  C++
+     69    2.2%    2.2%  GC
+      1    0.0%          Shared libraries
+
+ [C++]:
+   ticks  total  nonlib   name
+    403   12.7%   12.7%  v8::internal::FeedbackNexus::GetFeedbackPair() const
+    375   11.9%   11.9%  Builtins_LoadIC_Megamorphic
+    323   10.2%   10.2%  v8::internal::StubCache::Set(v8::internal::Tagged<v8::internal::Name>, v8::internal::
+    204    6.4%    6.4%  v8::internal::FeedbackNexus::ic_state() const
+    185    5.8%    5.8%  v8::internal::LoadIC::Load(v8::internal::Handle<v8::internal::Union<v8::internal::Smi
+    157    5.0%    5.0%  v8::internal::LoadIC::ComputeHandler(v8::internal::LookupIterator*)
+    141    4.5%    4.5%  v8::internal::LookupIterator::State v8::internal::LookupIterator::LookupInRegularHold
+    127    4.0%    4.0%  v8::internal::Runtime_LoadIC_Miss(int, unsigned long*, v8::internal::Isolate*)
+    106    3.4%    3.4%  v8::internal::JSObject::MakePrototypesFast(v8::internal::DirectHandle<v8::internal::O
+     86    2.7%    2.7%  v8::internal::IC::UpdateState(v8::internal::DirectHandle<v8::internal::Object>, v8::i
+ [Bottom up (heavy) profile]:
+  Note: percentage shows a share of a particular caller in the total
+  amount of its parent calls.
+  Callers occupying less than 1.0% are not shown.
+
+   ticks parent  name
+    403   12.7%  v8::internal::FeedbackNexus::GetFeedbackPair() const
+    403  100.0%    v8::internal::Runtime_LoadIC_Miss(int, unsigned long*, v8::internal::Isolate*)
+    252   62.5%      JS: *total examples/prof.js:15:15
+    233   92.5%        JS: ^run examples/prof.js:21:13
+    233  100.0%          Script: ~<anonymous> examples/prof.js:1:1
+     19    7.5%        JS: ~run examples/prof.js:21:13
+     19  100.0%          Script: ~<anonymous> examples/prof.js:1:1
+    147   36.5%      JS: *run examples/prof.js:21:13
+    147  100.0%        Script: ~<anonymous> examples/prof.js:1:1
+
