@@ -345,7 +345,7 @@ main では落とし穴 2 が直り、Map を共有するようになった。�
 - `AUTHORS` に名前とメールを足す。presubmit の `CheckAuthorizedAuthor` は、作者のメールが `AUTHORS` にないと警告を出す。
 - 認証は chromium.googlesource.com/new-password で `.netrc` を作り、`git cl upload` で送る。
 
-コミットメッセージの下書きは `patches/0001-commit-message.txt` に置いた。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。本文は 14 行で、V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で 72 桁に折り返した。V8 の規約では本文はおよそ 10 行以内が目安なので、レビューで削ってもよい (計測の段落など)。
+コミットメッセージの下書きは `patches/0001-commit-message.txt` に置いた。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。V8 の規約の目安 (本文はおよそ 10 行以内) に合わせて、本文は空行を含めて 10 行にした。72 桁の折り返しは V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で行った。フラグ (`--no-share-non-extensible-dictionary-maps` で元に戻せること)、対象を `JS_OBJECT_TYPE` に絞ったこと、メモリの数値 (132 → 92 B) は本文から外した。必要ならレビューで補う。
 
 - `Bug:` の行はまだない。バグを立てたら、本文の後に空行を挟んで `Bug: <番号>` を足す。`Bug: None` は、エージェント向けのチェック (下記) ではエラーになる。
 - V8 の `agents/rules/git-commit.md` には、エージェントが作った変更には `TAG=` と `CONV=` の段落を付ける、という規約がある。例にある `TAG=agy` は、V8 のチームが使っているエージェント向けの値と思われるので、そのままは使えない。このパッチはコーディングエージェントで作ったので、その旨は説明文かレビューで伝えるのがよい。

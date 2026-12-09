@@ -1,4 +1,6 @@
 # V8 presubmit for patches/0001 with the commit message patches/0001-commit-message.txt
+# Run twice: first with a 14-line body, then with the current 10-line body. Both runs gave
+# the same result (format: no changes; presubmit: 0 errors, the AUTHORS warning, the cpplint line).
 # V8 main 7591f7e, depot_tools from the same day. Run locally, without Gerrit credentials.
 # Author is a placeholder (contributor@example.com), so the AUTHORS warning is expected.
 # The environment had CLAUDECODE / AI_AGENT set, so V8's stricter checks for
