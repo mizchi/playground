@@ -45,6 +45,15 @@ third_party/ninja/ninja -C out/release d8 && mkdir -p out/patched && cp out/rele
 
 # テスト (run-tests.py は out/<dir>/v8_build_config.json を見て、ビルドしていない機能のテストを飛ばす)
 python3 tools/run-tests.py --outdir=out/patched --variants=default,stress --extra-flags=--verify-heap mjsunit
+# test262: .gclient で取得を外しているので、DEPS に書かれたリビジョンを直接取る
+git init -q test/test262/data && git -C test/test262/data fetch -q --depth 1 \
+  https://chromium.googlesource.com/external/github.com/tc39/test262.git b0f0d0972a66d8d35665c16edba725889faef15b \
+  && git -C test/test262/data checkout -q FETCH_HEAD
+# 既定では失敗が 100 件で打ち切られるので、--exit-after-n-failures=0 を付ける
+python3 tools/run-tests.py --outdir=out/patched --variants=default,stress --exit-after-n-failures=0 test262
+# Intl と Temporal のテストまで通すなら、それらを有効にしたビルドを別の out ディレクトリに作る
+mkdir -p out/full && cp ../../build/args-full.gn out/full/args.gn && buildtools/linux64/gn gen out/full && third_party/ninja/ninja -C out/full d8
+python3 tools/run-tests.py --outdir=out/full --variants=default,stress --exit-after-n-failures=0 test262
 # 計測 (ベースライン / パッチ / パッチを実行時に無効化)
 out/baseline/d8 --allow-natives-syntax ../../bench/d8-bench.js
 out/patched/d8 --allow-natives-syntax ../../bench/d8-bench.js
@@ -275,11 +284,22 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 | 既存の mjsunit から freeze / seal / preventExtensions / 辞書モードに関係するものを選んだ 175 ファイルと新しいテスト × variant (default, stress)、`--verify-heap` 付き | 新しいテストだけ失敗 | 352 件すべて成功 |
 | mjsunit 全体、variant default (8333 件) | 4 件失敗 | 同じ 4 件が失敗 |
 | mjsunit 全体、variant default + stress、`--verify-heap` 付き (16612 件) | — | 同じ 4 件 × 2 variant が失敗 |
+| test262 全体、variant default (95639 件) | 9274 件失敗 | 同じ 9274 件が失敗 |
+| test262 全体、variant stress (95639 件) | 9274 件失敗 | 同じ 9274 件が失敗 |
+| test262 全体、Intl と Temporal を有効にしたビルド (`build/args-full.gn`) | — | default 103855 件、stress 102919 件、**すべて成功** |
 
 - 全体で落ちる 4 件は、ベースラインでも同じエラーで落ちる。WebAssembly を外してビルドしたこと (`regress-447206453`、`maglev/regress-539121142`)、Intl を外したこと (`maglev/string-match-reduction`、`maglev/string-to-upper-lower-case`) によるもので、パッチとは関係ない。
 - 回帰テストで確かめていること: freeze した辞書オブジェクト同士が Map を共有すること。seal、freeze、preventExtensions したものが同じ Map を共有しても、`isFrozen`、`isSealed`、書き込み、`delete` の結果がオブジェクトごとに正しいこと。seal してから freeze する場合。元の Map のオブジェクトが extensible のままであること。elements を持つ場合。プロトタイプが違う辞書 Map と混ざらないこと。prototype Map は共有しないこと。GC のあとも動くこと。最適化コードからの読み書き。
-- かかった時間 (4 並列): mjsunit 全体は default だけなら 1 分、default + stress に `--verify-heap` を付けて 4 分だった。結果の要約は `results/d8-tests.txt`。
-- 試していないもの: debug ビルド (DCHECK 有効)、test262、cctest / unittests、Intl / WebAssembly を有効にしたビルド。上流に出すなら、少なくとも debug ビルドでの mjsunit と test262 は必要である。
+- test262 について:
+  - test262 は DEPS で固定されたリビジョン (`b0f0d0972a`) を取得して使った。各ファイルを strict と sloppy の両方で実行するので、件数はファイル数の約 2 倍になる。
+  - 失敗の一覧は、ベースラインとパッチ版で 1 件も違わなかった (default と stress の両方)。
+  - 落ちる 4637 ファイルはすべて Temporal を使うテストである (`built-ins/Temporal` が 4626、`Date.prototype.toTemporalInstant` が 9、`staging/Temporal` が 2)。このビルドは Temporal を外しているので、パッチと関係なく落ちる。
+  - Intl を外したビルドでは、`intl402/` のテストはそもそも実行されない (`test/test262/testcfg.py` の `excluded_dirs`)。
+  - そこで、パッチを当てたソースを Intl と Temporal を有効にしてビルドし直し (`build/args-full.gn`、2786 ステップで 41 分)、test262 を全部流した。default 103855 件、stress 102919 件で、失敗は 0 件だった。`intl402/` と Temporal のテストも含む。
+  - ここでの「成功」は、`test/test262/test262.status` の期待どおりという意味である (V8 の CI と同じ基準)。status で既知の失敗 (`FAIL`) とされているテストは、失敗すれば成功と数える。
+  - パッチ版で失敗が 0 件だったので、このビルドのベースラインは作っていない。
+- かかった時間 (4 並列): mjsunit 全体は default だけなら 1 分、default + stress に `--verify-heap` を付けて 4 分だった。test262 全体は 1 回 8 分だった。結果の要約は `results/d8-tests.txt`。
+- 試していないもの: debug ビルド (DCHECK 有効)、cctest / unittests、WebAssembly を有効にしたビルド。上流に出すなら、少なくとも debug ビルドでの mjsunit と test262 は必要である。
 
 ### 計測
 
@@ -334,4 +354,4 @@ main では落とし穴 2 が直り、Map を共有するようになった。�
 - `bench/d8-bench.js`, `bench/d8-memory.js`: `bench.js` と `memory.js` の d8 版 (4 章)
 - `results/`: 上記の実行結果。`d8-*.txt` 以外は Node 22 / V8 12.4、`d8-*.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ
 - `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
-- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定
+- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの

@@ -21,4 +21,24 @@ baseline: the same 4 tests fail with the same errors (rerun of those 4 only)
 ## 3. whole mjsunit, --variants=default,stress --extra-flags=--verify-heap (4 min)
 patched : 16612 tests ran, 8 failed = the same 4 tests x 2 variants
 
-## Not run: debug build (DCHECKs), test262, cctest, unittests, builds with Intl / WebAssembly.
+## 4. whole test262 (tc39/test262 b0f0d0972a, the revision pinned in DEPS), --exit-after-n-failures=0
+##    same build as above (Intl / Temporal / WebAssembly off). Every file runs in strict and sloppy mode.
+default  baseline: 95639 tests ran, 9274 failed (4637 files x 2 modes)
+default  patched : 95639 tests ran, 9274 failed, same set as baseline (diff of the sorted lists: no difference)
+stress   baseline: 95639 tests ran, 9274 failed
+stress   patched : 95639 tests ran, 9274 failed, same set as baseline (no difference)
+failures by directory (same for all four runs, in files):
+   4626 built-ins/Temporal
+      8 built-ins/Date (prototype/toTemporalInstant)
+      2 staging/Temporal
+      1 staging/sm (Date/to-temporal-instant)
+-> all of them need Temporal, which this build does not include (v8_enable_temporal_support=false).
+   intl402/ is not run at all in a build without Intl (test/test262/testcfg.py, excluded_dirs).
+
+## 5. whole test262 on the patched source rebuilt with Intl and Temporal (build/args-full.gn, out/full)
+default  patched : 103855 tests ran, all tests succeeded (0 failures)
+stress   patched : 102919 tests ran, all tests succeeded (0 failures)
+"succeeded" = as expected by test/test262/test262.status (tests marked FAIL there count as passing when they fail),
+the same criterion as V8's CI. No baseline run for this build, since the patched build had no failures.
+
+## Not run: debug build (DCHECKs), cctest, unittests, builds with WebAssembly.
