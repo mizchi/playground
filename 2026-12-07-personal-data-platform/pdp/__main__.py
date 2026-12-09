@@ -5,7 +5,7 @@ import json
 import pathlib
 import sys
 
-from . import bundle, context, ingest, lake, lint
+from . import bundle, context, dashboard, ingest, lake, lint
 
 
 def _print_caveats(c: context.Compiled) -> None:
@@ -42,6 +42,14 @@ def main(argv=None) -> int:
     sub.add_parser("sync-docs", help="context の説明を Iceberg の列の doc に書き写す")
     pb = sub.add_parser("bundle", help="LLM に渡すコンテキストを Markdown で出す")
     pb.add_argument("-o", "--output")
+    pd = sub.add_parser("dashboard", help="context/dashboard.yaml の metric を集計して、1 枚の HTML にする")
+    pd.add_argument("-o", "--output", help="書き出す先 (省略すると標準出力)")
+    pd.add_argument("--from", dest="start")
+    pd.add_argument("--to", dest="end")
+    pd.add_argument(
+        "--months", type=int, help="データの最終日の月から何か月 (0 で全部。既定は dashboard.yaml の months)"
+    )
+    pd.add_argument("--serve", type=int, metavar="PORT", help="127.0.0.1:PORT で開く。開くたびに集計し直す")
     pmcp = sub.add_parser("mcp", help="MCP サーバを起動する (既定は stdio)")
     pmcp.add_argument("--http", metavar="HOST:PORT", help="streamable HTTP で出す (例: 0.0.0.0:8080)")
     pmcp.add_argument("--allow-ingest", action="store_true", help="--http のとき POST /ingest を有効にする")
@@ -76,6 +84,18 @@ def main(argv=None) -> int:
     if a.cmd == "forget":
         ingest.forget(a.file)
         return 0
+    if a.cmd == "dashboard":
+        if a.serve:
+            dashboard.serve(a.serve)
+            return 0
+        page, errors = dashboard.render(start=a.start, end=a.end, months=a.months)
+        if a.output:
+            pathlib.Path(a.output).write_text(page)
+        else:
+            sys.stdout.write(page)
+        for e in errors:
+            print(f"作れなかったカード: {e}", file=sys.stderr)
+        return 1 if errors else 0
     if a.cmd == "mcp":
         from . import mcp_server
 

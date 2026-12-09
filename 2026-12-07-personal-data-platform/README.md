@@ -9,6 +9,7 @@
 - **State は全部自分で持ち、エンジンは使い捨てにする。** データとスナップショットは Iceberg に、意味・注意・用語・検証済みのクエリは git のテキスト (`context/`) に置く。エンジン (いまは DuckDB) は、テーブル名しか知らない
 - **コンテキスト層は、書いたことが集計に効く形にする。** caveat の除外は VIEW になり、metric は SQL になり、注意は結果に添えて返る。同じものが LLM 向けの Markdown (`pdp bundle`) と MCP のツールになる
 - **lint で、コンテキストが古くなったのを実データから見つける。** 新しいカテゴリが出てきた、列が消えた、caveat が何にも当たらなくなった、を検出する
+- **ダッシュボードも context から作る。** `context/dashboard.yaml` に並べる metric と粒度を書くと、`pdp dashboard` が DuckDB で集計して、外のものを読まない 1 枚の HTML にする。SQL は書かないので、数字は metric と、除外と「注」は caveats と必ず揃う。運用の練習の 12 月に賞与で跳ねた収入と貯蓄率には、そのとき足した caveat がその場に添えられた
 - 合成データで試すと、コンテキストなしの素朴な SQL は 2026-06 の支出を **2.4 倍** に数えた (624,630 円。正しくは 259,700 円)。睡眠の日付の意味を 1 日取り違えると、「睡眠が短い日は外食が倍になる」という傾向が見えなくなった
 - **ダミーデータで 12 月の 1 か月を回してみた。** アプリの更新による形式の変更、ファイル名の違う取り直し、新しいデータソース (件名に人の名前が入るカレンダー) を、送った場の検査、`pdp forget`、`--reprocess`、secret の列で扱えた。賞与で貯蓄率が跳ねたのは、lint ではなく分析で見つかった context の誤りで、caveat を足して直した
 - **移すときは、テーブルではなく元ファイルを移して取り込み直す。** 手元のエミュレータ (S3 互換の RustFS + Iceberg の REST カタログ) に移し、metric と検証済みのクエリ 20 件がローカルとすべて一致した。S3 Tables と Cloudflare の本物では試していない
@@ -22,6 +23,7 @@ context/            コンテキスト層 (正。git で管理する)
   caveats.yaml        期間つきの注意 (exclude: 集計から除く / warn: 答えに添える)
   glossary.md         用語
   queries/*.sql       検証済みのクエリ (問いと SQL)
+  dashboard.yaml      ダッシュボードに並べる metric と検証済みのクエリ (SQL は書かない)
 pipelines/*.sql     元ファイル → テーブルの変換 (<namespace>.<table>.sql)
 pdp/                CLI と MCP サーバ
   lake.py             backend (local / rest / s3tables / basin) ごとのカタログ、DuckDB、sandbox、raw の場所。移すときはここだけ替わる
@@ -29,6 +31,7 @@ pdp/                CLI と MCP サーバ
   context.py          context の読み込み、model.* の VIEW、metric のコンパイル、doc の書き写し
   lint.py             context と実データの食い違いの検査
   bundle.py           LLM に渡す Markdown
+  dashboard.py        dashboard.yaml の metric を集計して 1 枚の HTML にする (雛形は dashboard.html)。--serve で手元に開く
   mcp_server.py       get_context / query_metric / run_sql (読み取り専用)。stdio と HTTP (PDP_MCP_TOKEN があれば Bearer 認証)
 profiles/           backend の設定 (PDP_PROFILE=<name> で読む。秘密は入れない)
   emulator.env        手元のエミュレータ
@@ -53,11 +56,12 @@ templates/          コピペで立てるテンプレート
   aws/                AWS (Terraform)。S3 Tables、raw の S3、ECR、Lambda (Function URL とスケジューラ)、SSM のトークン
 examples/
   bundle.md           pdp bundle の出力例
+  dashboard.html      pdp dashboard の出力例 (合成データ)。dashboard.png がその画面、dashboard-drill.png が運用の練習の 12 月
   drill-log.txt       scripts/drill/run.py --pdp docker の出力
   image-check.txt     scripts/drill/image_check.py の出力
 ```
 
-`inbox/` (元ファイル)、`warehouse/` (Iceberg のデータとカタログ)、`.emulator/` (エミュレータのバイナリとデータ)、`.drill/` (運用の練習の作業場所) は生成物なので git に入れていない。
+`inbox/` (元ファイル)、`warehouse/` (Iceberg のデータとカタログ)、`.emulator/` (エミュレータのバイナリとデータ)、`.drill/` (運用の練習の作業場所)、`dashboard.html` (`demo.sh` が書くダッシュボード) は生成物なので git に入れていない。
 
 ## 動かし方
 
@@ -92,6 +96,8 @@ uv run pdp sql "SELECT category, COUNT(*) FROM model.transactions GROUP BY ALL"
 uv run pdp lint                                     # error があれば終了コード 1
 uv run pdp sync-docs                                # context の説明を Iceberg の列の doc に写す
 uv run pdp bundle -o CONTEXT.md                     # LLM 向けの Markdown
+uv run pdp dashboard -o dashboard.html              # ダッシュボード (--from / --to / --months で期間を変える)
+uv run pdp dashboard --serve 8000                   # 127.0.0.1:8000 で開く。期間を選ぶたびに集計し直す
 ```
 
 Claude Code から MCP サーバとして使う:
@@ -192,6 +198,23 @@ warn  datasets.transactions.fields.category: 説明のない値がある: ポイ
 
 `scripts/mcp_smoke.py` で、MCP サーバを stdio で起動し、エージェントと同じ経路でツールを呼んだ。`query_metric` は SQL、結果、添えるべき caveats、除外した caveats を返す。`run_sql` は COPY と、warehouse の外のファイルを読む SQL を拒否した。
 
+### ダッシュボード
+
+`pdp dashboard` は、`context/dashboard.yaml` に並べた metric を `compile_metric` で SQL にし、DuckDB で集計して 1 枚の HTML にする ([出力例](examples/dashboard.html))。HTML は外のもの (CDN など) を読まず、グラフは SVG で描く。
+
+![ダッシュボード (合成データ、2026-01〜11)](examples/dashboard.png)
+
+- 上に、最後の月の値と前の月との差 (`better` で良し悪しの色と ▲▼ を付ける) と月ごとの推移。下に、縦棒、横棒 (大きい順)、折れ線、検証済みのクエリの表
+- caveats の warn は「注」として添え、縦棒と折れ線には期間を描く (終わりのある注意は帯、終わりのない注意は始まりの縦線)。exclude は「除外」として、何を除いたかを書く
+- 端の欠けた週や月は描かない。データは 1/1 (木) から始まるので、最初の週は 4 日分になる。最後の 11/30 (月) の週は 1 日分しかなく、描くと平均歩数が 10,371 歩に跳ねて見えた。月の途中までのデータなら、タイルに「何日まで」と書き、前の月とは比べない
+- カードごとに、実行した SQL と表を開ける。ツールチップはマウスでもキーボード (左右の矢印) でも出る。明るい表示と暗い表示がある。色は 2 系列で、色覚の多様性のシミュレーションでも見分けられることを確かめた (明るい表示の橙は背景との対比が 3:1 に足りないので、凡例と表で補う)
+- bundle と同じく、secret を除いた context から作る。日次の健康をデータセットごと secret にし、`category` を secret の列にして作ると、どのカードも「作れなかった」になり、値もカテゴリ名も HTML に入らなかった。`category` を条件に使う `spending_jpy` などが出せないことは、`pdp lint` が先に知らせる
+- テーブルがまだないデータセットのカードは「model.daily がない」になり、ほかのカードは出る (作れなかったカードがあれば終了コード 1)
+
+運用の練習の終わり (12 月まで取り込み、カレンダーの件名は secret) で作ると、賞与で跳ねた 12 月の収入と貯蓄率に、練習で足した caveat (`bonus-december`) がそのまま添えられた。カレンダーの件名と人の名前は HTML に入らなかった。
+
+![運用の練習の 12 月](examples/dashboard-drill.png)
+
 ### 移行 (ローカル → エミュレータ)
 
 `./scripts/migrate.sh emulator` で、元ファイル 22 個を RustFS の raw (`s3://raw/inbox/`) に上げ、REST カタログのテーブルに取り込み直した。2 回目は何も上がらず、何も入らなかった。
@@ -269,5 +292,6 @@ PR のレビュー (CodeRabbit) の指摘を確かめて直した。主なもの
 - 取り込む前の検査は、列がまるごと NULL のファイルを止める (アプリの形式が変わって、変換が黙って NULL を返すのを見つけるため)。体重を 1 日も測らなかった月の健康のファイルも、この検査で止まる。いまはそのままにしている
 - S3 Tables と Cloudflare (Basin Catalog、Containers) と Lambda の本物では動かしていない。テンプレートの `setup.sh` と `terraform apply` も、本物のアカウントでは回していない。AWS の認証情報と Cloudflare のアカウントを使わなかったので、共通部分 (Iceberg の REST カタログ + S3 互換ストレージ) を RustFS と REST カタログのテスト用サーバで試しただけ。認証 (SigV4、API トークン)、カタログからの鍵の発行、マネージドな手入れは確かめていない
 - データは合成。実データの癖はもっと多いはずで、caveats がどこまで増えるかはわからない
+- `pdp dashboard` の HTML には、集計した数字がそのまま入る。secret は除くが private のデータの集計は入るので、置く場所に気をつける。`--serve` は認証がないので、127.0.0.1 でしか待ち受けない
 - `context/model.yaml` の形は Apache Ossie (旧 Open Semantic Interchange) に寄せただけで、準拠はしていない
 - 使ったもの: DuckDB 2.0.1 (iceberg、avro、httpfs、aws 拡張)、PyIceberg 0.12.0、MCP Python SDK 2.3.0、RustFS 1.0.7、Iceberg 1.12.0 (`RESTCatalogServer`)、wrangler 4.171.0、`@cloudflare/containers` 0.3.7、cf 1.0.0-rc.9、Terraform 1.17.3 (hashicorp/aws 6.75.0)、Lambda Web Adapter 1.1.0
