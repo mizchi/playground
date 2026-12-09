@@ -1,0 +1,19 @@
+[objects] Share maps of non-extensible dictionary-mode objects
+
+Object.preventExtensions, Object.seal and Object.freeze copied the map
+of every dictionary-mode object they were applied to. Each frozen
+Object.create(null) object therefore had its own map, and property
+access sites that saw more than a few of them became megamorphic.
+
+The integrity level of a dictionary-mode object is stored in its
+property dictionary, so the non-extensible copy depends only on the
+original map and the elements kind. Cache the copy in a new weak
+side-step transition on the original map and reuse it. This applies only
+to JS_OBJECT_TYPE maps that are not prototype maps and are not in
+read-only space. --no-share-non-extensible-dictionary-maps restores the
+old behavior.
+
+In a d8 microbenchmark with frozen null-prototype objects that have
+three properties, creating an object drops from 305 to 101 ns, a load
+over 1000 such objects drops from 13.6 to 1.9 ns per property (the same
+as for unfrozen objects), and each object uses 92 instead of 132 bytes.

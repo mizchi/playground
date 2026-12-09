@@ -1,0 +1,45 @@
+# V8 presubmit for patches/0001 with the commit message patches/0001-commit-message.txt
+# V8 main 7591f7e, depot_tools from the same day. Run locally, without Gerrit credentials.
+# Author is a placeholder (contributor@example.com), so the AUTHORS warning is expected.
+# The environment had CLAUDECODE / AI_AGENT set, so V8's stricter checks for
+# descriptions written by AI agents (_CheckAgentDescription) were active.
+
+## 1. git cl format --dry-run
+exit 0, no changes (clang-format 23.0.0git from buildtools/linux64-format)
+
+## 2. presubmit_support.py --upload (the checks git cl upload runs), without --gerrit_url
+Running presubmit upload checks on branch share-non-extensible-dictionary-maps ...
+Done processing <v8>/src/objects/transitions.h
+Done processing <v8>/src/objects/transitions.cc
+<v8>/src/flags/flag-definitions.h:1786:  (cpplint) Lines should be <= 80 characters long  [whitespace/line_length] [2]
+Done processing <v8>/src/objects/js-objects.cc
+Total C/C++ files found that require formatting: 0
+No changes in Torque files detected. Skipping check
+No changes in JavaScript files detected. Skipping check
+Total violating files: 0
+** Presubmit Warnings: 1 **
+contributor@example.com is not in AUTHORS file. If you are a new contributor, please visit
+https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/contributing.md#Legal-stuff
+and read the "Legal stuff" section.
+If you are a chromite, verify that the contributor signed the CLA.
+** 0 Presubmit Messages, 1 Presubmit Warnings, 0 Presubmit ERRORS **
+Presubmit checks took 6.3s to calculate.
+-> 0 errors. flag-definitions.h:1786 is an existing line in main (a turbolev flag), not part
+   of the patch; cpplint lints whole changed files and it does not fail the check.
+
+## 3. sanity check: the same run with a description that breaks the rules
+title without [component] and longer than 72 chars, non-blank second line, "Bug: none"
+** 0 Presubmit Messages, 1 Presubmit Warnings, 4 Presubmit ERRORS **
+  Commit title must follow "[component] Title" format
+  Commit title is 125 chars (max 72)
+  Second line of commit description must be blank.
+  Line 3: Invalid bug ID(s) in "Bug: none" (use "<number>" for public bugs or "b:<number>" for Buganizer).
+-> the description checks were active, so the 0 errors in 2. includes them.
+
+## Not run
+- CheckOwners / CheckOwnersFormat: they ask Gerrit (code-owners plugin). With git cl presubmit and no
+  credentials this failed with "(401) Unauthorized"; presubmit_support.py without --gerrit_url skips them.
+- _CheckAgentNoDuplicateCL: asks Gerrit for your open CLs (skipped with PRESUBMIT_ALLOW_DUPLICATE_CL=1).
+- Commit checks (--commit): the same common checks plus CheckChangeHasDescription and CheckTreeIsOpen
+  (v8-status.appspot.com); the tree check only matters when landing.
+- _CheckReleaseMjsunit: opt-in (git config v8.presubmit-release-mjsunit true), not enabled.

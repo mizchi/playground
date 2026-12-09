@@ -334,6 +334,49 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 
 main では落とし穴 2 が直り、Map を共有するようになった。その代わり、生成が 1 個あたり 100 ns ほど遅くなっている。`MapUpdater::ApplyPrototypeTransition` が、root Map でプロトタイプを変えてからプロパティの遷移を再生するためだと考えられる (未確認)。Node と d8 ではビルドが違うので、厳密な比較ではない。また `Object.create(P)` の 0.8〜1.3 ns は、オブジェクトがループの外に漏れないので、最適化コンパイラが確保自体を消している可能性が高い。ランタイムを呼ぶ `{__proto__: P}` ではそれができない。案 B (リテラルを最初から指定したプロトタイプで作る) の効果は、main ではさらに大きくなる。
 
+### 上流に送る場合 (コミットメッセージと presubmit)
+
+送り先は GitHub ではなく、Chromium の Gerrit (`chromium-review.googlesource.com` の `v8/v8`) である。`github.com/v8/v8` は公式のミラーで、v8.dev の手順にも GitHub の PR の流れはない。V8 のチェックアウトの `codereview.settings` にも Gerrit が設定されている。
+
+送る前にやること (v8.dev/docs/contribute と V8 のチェックアウトで確認):
+
+- 大きめの変更は、先に v8-dev メーリングリストで相談するよう書かれている。この変更は辞書モードの Map の扱いを変えるので、バグを立てるか v8-dev に投げてから送るほうがよい。
+- Google の CLA に署名する。会社の仕事として出すなら Corporate CLA になる。署名は、レビューで承認されたあと、取り込まれる前まででよい。
+- `AUTHORS` に名前とメールを足す。presubmit の `CheckAuthorizedAuthor` は、作者のメールが `AUTHORS` にないと警告を出す。
+- 認証は chromium.googlesource.com/new-password で `.netrc` を作り、`git cl upload` で送る。
+
+コミットメッセージの下書きは `patches/0001-commit-message.txt` に置いた。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。本文は 14 行で、V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で 72 桁に折り返した。V8 の規約では本文はおよそ 10 行以内が目安なので、レビューで削ってもよい (計測の段落など)。
+
+- `Bug:` の行はまだない。バグを立てたら、本文の後に空行を挟んで `Bug: <番号>` を足す。`Bug: None` は、エージェント向けのチェック (下記) ではエラーになる。
+- V8 の `agents/rules/git-commit.md` には、エージェントが作った変更には `TAG=` と `CONV=` の段落を付ける、という規約がある。例にある `TAG=agy` は、V8 のチームが使っているエージェント向けの値と思われるので、そのままは使えない。このパッチはコーディングエージェントで作ったので、その旨は説明文かレビューで伝えるのがよい。
+
+presubmit の結果 (`results/presubmit.txt`):
+
+| チェック | 結果 |
+|---|---|
+| `git cl format --dry-run` | 整形の差分なし |
+| presubmit、upload 時のチェック (`git cl upload` が走らせるもの) | エラー 0 件、警告 1 件 (作者がプレースホルダで `AUTHORS` にないため) |
+| cpplint | `flag-definitions.h:1786` の行長の指摘が 1 件。main にもともとある行 (turbolev のフラグ) で、パッチの変更箇所ではない。エラー扱いにはならない |
+| 説明文のチェック | 通った (件名の `[component]`、72 桁、2 行目が空行、`Bug:` の形式) |
+
+- V8 の `PRESUBMIT.py` は、環境変数 (`CLAUDECODE`、`AI_AGENT`、`GEMINI_CLI` など) から AI エージェントが実行していると判定し、説明文のチェックを厳しくする (`_CheckAgentDescription`)。今回の環境ではこれが有効だった。わざと規約に反する説明文で流すと 4 件のエラーになったので、チェックが働いた上での 0 件である。
+- 実行していないもの: OWNERS の検査 (Gerrit の code-owners プラグインに問い合わせるので、認証がないと 401 になる)、重複 CL の検査 (Gerrit に自分の CL を問い合わせる)、コミット時だけのツリーの状態の検査。どれも Gerrit に送った後で効くものである。
+
+この環境での実行方法: `--no-history` で取ったチェックアウトには `origin/main` がないので、`git cl presubmit` は「Unable to determine default branch」で止まる。ローカルに `origin/main` を作って upstream にし、Gerrit を指定せずに `presubmit_support.py` を直接呼んだ。普通のチェックアウトで認証を済ませていれば、`git cl presubmit --upload` だけで同じものが流れる。
+
+```bash
+cd v8-build/v8
+export PATH="$PWD/../depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
+# 上の「動かし方」でパッチを当てたツリーで、ローカルのブランチにコミットする
+git update-ref refs/remotes/origin/main 7591f7e1344673e993bdabb1b15cc016b3898ae1
+git checkout -b share-non-extensible-dictionary-maps && git branch --set-upstream-to=origin/main
+git add src test && git commit -F ../../patches/0001-commit-message.txt
+git cl format --dry-run
+PRESUBMIT_ALLOW_DUPLICATE_CL=1 PRESUBMIT_SKIP_NETWORK=1 python3 ../depot_tools/presubmit_support.py \
+  --upload --root "$PWD" --author "$(git config user.email)" \
+  --description_file ../../patches/0001-commit-message.txt --upstream origin/main
+```
+
 ## 5. 回避策 (ユーザー側)
 
 - 辞書として使う (キーが動的な) なら `Map` を使う。`Object.create(null)` で作ったものを freeze しない。
@@ -352,6 +395,7 @@ main では落とし穴 2 が直り、Map を共有するようになった。�
 - `bench/memory.js`: 1 個あたりのヒープと、異なる Map の数
 - `bench/ic-state.js`, `bench/ic-summary.py`: `--log-ic` の出力から読み出し箇所の IC の状態遷移を集計する
 - `bench/d8-bench.js`, `bench/d8-memory.js`: `bench.js` と `memory.js` の d8 版 (4 章)
-- `results/`: 上記の実行結果。`d8-*.txt` 以外は Node 22 / V8 12.4、`d8-*.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ
+- `results/`: 上記の実行結果。`d8-*.txt` と `presubmit.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果
 - `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
+- `patches/0001-commit-message.txt`: 上流に送るときのコミットメッセージの下書き (4 章の最後)
 - `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの
