@@ -37,7 +37,7 @@ from .lake import run_select
 SPEC = CONTEXT / "dashboard.yaml"
 TEMPLATE = pathlib.Path(__file__).with_name("dashboard.html")
 UNITS = {"円": 0, "%": 1, "歩": 0, "時間": 2, "kg": 1}  # 表示する小数の桁 (% は 100 倍してから)
-CHARTS = {"column": 3, "bar": 1, "line": 1}  # 1 枚のグラフに並べられる metric の数
+CHARTS = {"column": 2, "bar": 1, "line": 1}  # 1 枚のグラフに並べられる metric の数 (色を確かめたのは 2 系列まで)
 PRESETS = (3, 6, 12)  # --serve で選べる期間 (か月)。ほかに「全部」
 
 
@@ -332,6 +332,8 @@ class Dashboard:
     def panel(self, p: dict, start: dt.date, end: dt.date) -> dict:
         if "query" in p:
             return self.query(p["query"])
+        if len(p["metrics"]) > CHARTS[p["chart"]]:  # pdp lint も知らせる。色が足りないので描かない
+            raise ValueError(f"{p['chart']} に並べられる metric は {CHARTS[p['chart']]} つまで")
         series, sql, excluded, warnings = [], [], {}, {}
         grain = p["by"] in GRAINS
         if grain:
