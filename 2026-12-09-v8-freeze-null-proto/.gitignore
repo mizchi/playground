@@ -3,3 +3,5 @@ v8/
 v8-12.4/
 # node --log-ic の出力
 *.log
+# V8 のビルド環境 (depot_tools と gclient の checkout)
+v8-build/
