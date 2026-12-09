@@ -1,0 +1,45 @@
+# ダッシュボード (pdp dashboard) に何を並べるか。ここには SQL を書かない。
+# 数字は model.yaml の metric か、検証済みのクエリ (queries/*.sql) から出す。除外と注意は caveats.yaml から来る。
+title: 家計と健康
+months: 12 # データの最終日の月から数えて何か月を出すか (pdp dashboard --from / --to / --months で変えられる)
+
+# metric の見せ方。label (短い名前)、unit (円 / % / 歩 / 時間 / kg)、better (up / down: 前の月との差の色。書かなければ色を付けない)
+metrics:
+  spending_jpy: { label: 支出, unit: 円, better: down }
+  income_jpy: { label: 収入, unit: 円, better: up }
+  savings_rate: { label: 貯蓄率, unit: "%", better: up }
+  avg_steps: { label: 平均歩数, unit: 歩, better: up }
+  avg_sleep_hours: { label: 平均睡眠, unit: 時間, better: up }
+  avg_weight_kg: { label: 平均体重, unit: kg }
+
+# 上に並べる数字。最後の月の値と、前の月との差と、月ごとの推移
+tiles: [spending_jpy, income_jpy, savings_rate, avg_steps, avg_sleep_hours, avg_weight_kg]
+
+# カード。chart は column (縦棒、metric を 2 つまで並べられる)、bar (横棒、大きい順)、line (折れ線)。
+# by は day / week / month / quarter / year か、データセットの列。query は検証済みのクエリを表にする
+panels:
+  - title: 月ごとの支出と収入
+    metrics: [spending_jpy, income_jpy]
+    by: month
+    chart: column
+  - title: カテゴリ別の支出 (期間の合計)
+    metrics: [spending_jpy]
+    by: category
+    chart: bar
+  - title: 月ごとの貯蓄率
+    metrics: [savings_rate]
+    by: month
+    chart: line
+  - title: 週ごとの平均歩数
+    metrics: [avg_steps]
+    by: week
+    chart: line
+  - title: 週ごとの平均睡眠
+    metrics: [avg_sleep_hours]
+    by: week
+    chart: line
+  - title: 週ごとの平均体重 (測らなかった週は線を切る)
+    metrics: [avg_weight_kg]
+    by: week
+    chart: line
+  - query: eating_out_after_short_sleep

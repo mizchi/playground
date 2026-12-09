@@ -65,7 +65,7 @@ git を正にする理由:
 | カタログ | PyIceberg の SQLite カタログ | S3 Tables か Basin Catalog (どちらも Iceberg の REST カタログ) |
 | エンジン | DuckDB 2.0 の iceberg 拡張 | DuckDB の `ATTACH ... (TYPE iceberg)`、大きいときは Athena (DuckDB) |
 | 取り込み | `pdp ingest` (DuckDB で CSV を整え、PyIceberg で追記) | 同じもの。元ファイルはバケットの raw に置き、手元か cron (GitHub Actions、Cloudflare の Worker) で回す |
-| コンテキスト | `context/` と `pdp` (lint、metric、bundle、MCP) | 同じ |
+| コンテキスト | `context/` と `pdp` (lint、metric、bundle、MCP、dashboard) | 同じ |
 
 ## コンテキスト層 (主戦場)
 
@@ -78,6 +78,7 @@ git を正にする理由:
 - **caveats**: 期間つきの注意。`exclude` (集計から自動で除く) と `warn` (答えに添える) の 2 種類。いつ気づいたかも残す
 - **用語集**
 - **検証済みのクエリ**: 問いと SQL の組。エージェントへの例 (few-shot) と、回帰テストを兼ねる
+- **ダッシュボード**: どの metric を、どの粒度で、どのグラフで並べるか (`dashboard.yaml`)。SQL は書かない
 
 ### 書いたことが集計に効くようにする
 
@@ -89,6 +90,7 @@ git を正にする理由:
 | caveats の `warn` | metric の結果に添えて返す。期間が重なり、その列を使う metric のときだけ |
 | metric | SQL にコンパイルされる |
 | 列の説明 | Iceberg の列の doc に写る。ほかのエンジンやカタログの画面からも見える |
+| `dashboard.yaml` | `pdp dashboard` の HTML になる。数字は metric、除外と「注」は caveats から来るので、ダッシュボードだけ定義がずれることがない |
 | 全部 | `pdp bundle` の Markdown と MCP の `get_context` になる |
 
 書いても集計に効かないコンテキストは、人もエージェントも読まなくなり、すぐ古くなる。
@@ -108,6 +110,7 @@ git を正にする理由:
 - 主キーが重なっている行がある (同じ明細を 2 つのファイルから入れた)
 - いまのパイプラインと違う版で入ったファイルがある (直したのに入れ直していない、か、動いているものが古い)
 - カタログに、context にないテーブルがある (エージェントには見せない)
+- `dashboard.yaml` が、ない metric やクエリ、secret のもの (データセット、列、それを使う metric) を指している
 
 エラーなら終了コードが 1 になる。取り込みのあと、エージェントの作業の最後、CI で回す。自動で合否を出せることは自動で出す、というだけのこと。
 

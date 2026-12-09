@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家計と健康</title>
+<!-- pdp dashboard が書いた。手で直さず context/dashboard.yaml を直して作り直す。外のものは読まない -->
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --deemph: #b8b8b8;
+  --band: rgba(11, 11, 11, 0.05);
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --good: #006c10;
+  --bad: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --deemph: #5a5a5a;
+    --band: rgba(255, 255, 255, 0.06);
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --good: #53c556;
+    --bad: #dc3c3d;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --surface: #191919;
+  --text-primary: #efefef;
+  --text-secondary: #9c9c9c;
+  --grid: #303030;
+  --axis: #474747;
+  --border: rgba(255, 255, 255, 0.10);
+  --deemph: #5a5a5a;
+  --band: rgba(255, 255, 255, 0.06);
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --good: #53c556;
+  --bad: #dc3c3d;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh;
+  background: var(--page);
+  color: var(--text-primary);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+.wrap { max-width: 1240px; margin: 0 auto; padding: 24px 20px 48px; }
+header { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+h1 { font-size: 22px; font-weight: 600; margin: 0; }
+.sub { color: var(--text-secondary); font-size: 13px; margin: 4px 0 0; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 16px 0 0; font-size: 13px; }
+.filters .name { color: var(--text-secondary); margin-right: 4px; }
+.filters a {
+  color: var(--text-primary); text-decoration: none; padding: 4px 10px; border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--border); background: var(--surface);
+}
+.filters a:hover { background: var(--band); }
+.filters a[aria-current] { font-weight: 600; box-shadow: 0 0 0 1.5px var(--text-primary); }
+.filters a[aria-current]::before { content: "✓ "; font-weight: 700; }
+button.ghost {
+  font: inherit; font-size: 12px; color: var(--text-secondary); background: var(--surface);
+  border: 0; box-shadow: 0 0 0 1px var(--border); border-radius: 8px; padding: 4px 10px; cursor: pointer;
+}
+button.ghost:hover { background: var(--band); }
+h2.section { font-size: 13px; font-weight: 600; color: var(--text-secondary); margin: 28px 0 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.card, .tile { background: var(--surface); border-radius: 12px; box-shadow: 0 0 0 1px var(--border); }
+.tile { padding: 14px 16px 10px; min-width: 0; }
+.tile .label { font-size: 13px; color: var(--text-secondary); }
+.tile .label sup, .card sup { font-size: 10px; color: var(--text-secondary); }
+.tile .value { font-size: 26px; font-weight: 600; line-height: 1.25; margin-top: 2px; white-space: nowrap; }
+.tile .value .unit { font-size: 14px; font-weight: 400; color: var(--text-secondary); margin-left: 2px; }
+.tile .delta { font-size: 13px; margin-top: 2px; }
+.tile .delta.good { color: var(--good); }
+.tile .delta.bad { color: var(--bad); }
+.tile .delta .vs { color: var(--text-secondary); }
+.tile .spark { margin-top: 6px; height: 36px; position: relative; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 540px), 1fr)); gap: 16px; }
+.card { padding: 16px 18px 14px; min-width: 0; }
+.card-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.card h3 { font-size: 15px; font-weight: 600; margin: 0; }
+.card .meta { color: var(--text-secondary); font-size: 12px; margin: 2px 0 0; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin: 10px 0 0; }
+.legend .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.chart { position: relative; margin-top: 8px; }
+.chart svg { display: block; overflow: visible; }
+.chart svg text { font-family: inherit; }
+.notes { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; color: var(--text-secondary); }
+.notes li { margin-top: 4px; }
+.notes b { color: var(--text-primary); font-weight: 600; }
+details { margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+summary { cursor: pointer; width: fit-content; }
+pre {
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text-primary);
+  background: var(--page); padding: 10px 12px; border-radius: 8px; overflow: auto; margin: 6px 0 0; white-space: pre;
+}
+.table-wrap { overflow-x: auto; margin-top: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+th { font-weight: 600; color: var(--text-secondary); font-size: 12px; }
+th:first-child, td:first-child { text-align: left; }
+.error { color: var(--bad); font-size: 13px; margin-top: 8px; }
+.tooltip {
+  position: fixed; z-index: 10; pointer-events: none; min-width: 120px; max-width: 280px;
+  background: var(--surface); color: var(--text-primary); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+  box-shadow: 0 0 0 1px var(--border), 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+.tooltip .title { color: var(--text-secondary); margin-bottom: 4px; }
+.tooltip .row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tooltip .row + .row { margin-top: 2px; }
+.tooltip .key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; flex: none; }
+.tooltip .v { font-weight: 600; font-size: 13px; }
+.tooltip .s { color: var(--text-secondary); }
+.hit { fill: transparent; cursor: default; outline: none; }
+.hit:focus-visible { stroke: var(--text-secondary); stroke-width: 1; }
+footer { margin-top: 32px; font-size: 12px; color: var(--text-secondary); }
+@media (forced-colors: active) {
+  .tile .delta.good, .tile .delta.bad { color: CanvasText; }
+}
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap" id="app"></div>
+<div class="tooltip" id="tooltip" hidden></div>
+</div>
+<script id="pdp-data" type="application/json">{"title": "家計と健康", "generated": "2026-12-09", "period": {"from": "2026-01-01", "to": "2026-11-30"}, "data": {"from": "2026-01-01", "to": "2026-11-30"}, "presets": null, "tiles": [{"kind": "tile", "metric": "spending_jpy", "label": "支出", "unit": "円", "digits": 0, "better": "down", "description": "支出 (円)。返品を差し引いた純額。振替と収入は除く。", "month": "2026-11", "value": 270070, "previous_month": "2026-10", "previous": 320990, "covered": {"from": "2026-11-01", "to": "2026-11-30"}, "partial": false, "previous_partial": false, "series": [{"x": "2026-01-01", "v": 291210}, {"x": "2026-02-01", "v": 265130}, {"x": "2026-03-01", "v": 295630}, {"x": "2026-04-01", "v": 460400}, {"x": "2026-05-01", "v": 351990}, {"x": "2026-06-01", "v": 259700}, {"x": "2026-07-01", "v": 299950}, {"x": "2026-08-01", "v": 270470}, {"x": "2026-09-01", "v": 318490}, {"x": "2026-10-01", "v": 320990}, {"x": "2026-11-01", "v": 270070}], "sql": [{"metric": "spending_jpy", "sql": "SELECT date_trunc('month', txn_date)::DATE AS month, -SUM(amount_jpy) AS spending_jpy\nFROM model.transactions\nWHERE (NOT is_transfer AND category \u003c\u003e '収入')\n  AND txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": []}, {"kind": "tile", "metric": "income_jpy", "label": "収入", "unit": "円", "digits": 0, "better": "up", "description": "収入 (円)。給与のみ。", "month": "2026-11", "value": 352000, "previous_month": "2026-10", "previous": 352000, "covered": {"from": "2026-11-01", "to": "2026-11-30"}, "partial": false, "previous_partial": false, "series": [{"x": "2026-01-01", "v": 352000}, {"x": "2026-02-01", "v": 352000}, {"x": "2026-03-01", "v": 352000}, {"x": "2026-04-01", "v": 352000}, {"x": "2026-05-01", "v": 352000}, {"x": "2026-06-01", "v": 352000}, {"x": "2026-07-01", "v": 352000}, {"x": "2026-08-01", "v": 352000}, {"x": "2026-09-01", "v": 352000}, {"x": "2026-10-01", "v": 352000}, {"x": "2026-11-01", "v": 352000}], "sql": [{"metric": "income_jpy", "sql": "SELECT date_trunc('month', txn_date)::DATE AS month, SUM(amount_jpy) AS income_jpy\nFROM model.transactions\nWHERE (category = '収入' AND NOT is_transfer)\n  AND txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": []}, {"kind": "tile", "metric": "savings_rate", "label": "貯蓄率", "unit": "%", "digits": 1, "better": "up", "description": "貯蓄率。1 - 支出 / 収入。給与日 (25 日) の前後で期間を切ると大きく振れるので、月単位以上で見る。", "month": "2026-11", "value": 0.233, "previous_month": "2026-10", "previous": 0.088, "covered": {"from": "2026-11-01", "to": "2026-11-30"}, "partial": false, "previous_partial": false, "series": [{"x": "2026-01-01", "v": 0.173}, {"x": "2026-02-01", "v": 0.247}, {"x": "2026-03-01", "v": 0.16}, {"x": "2026-04-01", "v": -0.308}, {"x": "2026-05-01", "v": 0.0}, {"x": "2026-06-01", "v": 0.262}, {"x": "2026-07-01", "v": 0.148}, {"x": "2026-08-01", "v": 0.232}, {"x": "2026-09-01", "v": 0.095}, {"x": "2026-10-01", "v": 0.088}, {"x": "2026-11-01", "v": 0.233}], "sql": [{"metric": "savings_rate", "sql": "SELECT date_trunc('month', txn_date)::DATE AS month, ROUND(1 - (-SUM(amount_jpy) FILTER (WHERE NOT is_transfer AND category \u003c\u003e '収入')) / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入' AND NOT is_transfer), 0), 3) AS savings_rate\nFROM model.transactions\nWHERE txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": []}, {"kind": "tile", "metric": "avg_steps", "label": "平均歩数", "unit": "歩", "digits": 0, "better": "up", "description": "1 日あたりの平均歩数 (記録がある日だけで平均)。", "month": "2026-11", "value": 6968.0, "previous_month": "2026-10", "previous": 6535.0, "covered": {"from": "2026-11-01", "to": "2026-11-30"}, "partial": false, "previous_partial": false, "series": [{"x": "2026-01-01", "v": 6436.0}, {"x": "2026-02-01", "v": 6874.0}, {"x": "2026-03-01", "v": 6172.0}, {"x": "2026-04-01", "v": 6487.0}, {"x": "2026-05-01", "v": 6736.0}, {"x": "2026-06-01", "v": 8141.0}, {"x": "2026-07-01", "v": 7485.0}, {"x": "2026-08-01", "v": 6752.0}, {"x": "2026-09-01", "v": 8590.0}, {"x": "2026-10-01", "v": 6535.0}, {"x": "2026-11-01", "v": 6968.0}], "sql": [{"metric": "avg_steps", "sql": "SELECT date_trunc('month', day)::DATE AS month, ROUND(AVG(steps)) AS avg_steps\nFROM model.daily\nWHERE day \u003e= DATE '2026-01-01'\n  AND day \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": [{"id": "steps-device-change", "action": "warn", "from": "2026-06-01", "to": null, "note": "歩数計を band_v1 から watch_v2 に替えた。watch_v2 は同じ歩き方でも 1 割ほど多く出る。2026-06-01 をまたいで歩数を比べるときは割り引いて読む。"}]}, {"kind": "tile", "metric": "avg_sleep_hours", "label": "平均睡眠", "unit": "時間", "digits": 2, "better": "up", "description": "1 日あたりの平均睡眠時間 (時間)。", "month": "2026-11", "value": 6.6, "previous_month": "2026-10", "previous": 6.82, "covered": {"from": "2026-11-01", "to": "2026-11-30"}, "partial": false, "previous_partial": false, "series": [{"x": "2026-01-01", "v": 6.77}, {"x": "2026-02-01", "v": 6.82}, {"x": "2026-03-01", "v": 6.64}, {"x": "2026-04-01", "v": 6.84}, {"x": "2026-05-01", "v": 6.89}, {"x": "2026-06-01", "v": 6.75}, {"x": "2026-07-01", "v": 7.1}, {"x": "2026-08-01", "v": 6.85}, {"x": "2026-09-01", "v": 6.96}, {"x": "2026-10-01", "v": 6.82}, {"x": "2026-11-01", "v": 6.6}], "sql": [{"metric": "avg_sleep_hours", "sql": "SELECT date_trunc('month', day)::DATE AS month, ROUND(AVG(sleep_minutes) / 60.0, 2) AS avg_sleep_hours\nFROM model.daily\nWHERE day \u003e= DATE '2026-01-01'\n  AND day \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": []}, {"kind": "tile", "metric": "avg_weight_kg", "label": "平均体重", "unit": "kg", "digits": 1, "better": null, "description": "平均体重 (kg)。測った日だけで平均。", "month": "2026-11", "value": 66.5, "previous_month": "2026-10", "previous": 66.9, "covered": {"from": "2026-11-01", "to": "2026-11-30"}, "partial": false, "previous_partial": false, "series": [{"x": "2026-01-01", "v": 68.6}, {"x": "2026-02-01", "v": 68.3}, {"x": "2026-03-01", "v": 68.0}, {"x": "2026-04-01", "v": 68.0}, {"x": "2026-05-01", "v": 67.7}, {"x": "2026-06-01", "v": 67.5}, {"x": "2026-07-01", "v": 67.4}, {"x": "2026-08-01", "v": 67.2}, {"x": "2026-09-01", "v": 67.1}, {"x": "2026-10-01", "v": 66.9}, {"x": "2026-11-01", "v": 66.5}], "sql": [{"metric": "avg_weight_kg", "sql": "SELECT date_trunc('month', day)::DATE AS month, ROUND(AVG(weight_kg), 1) AS avg_weight_kg\nFROM model.daily\nWHERE day \u003e= DATE '2026-01-01'\n  AND day \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": []}], "panels": [{"kind": "column", "title": "月ごとの支出と収入", "by": "month", "range": {"from": "2026-01-01", "to": "2026-11-30"}, "series": [{"metric": "spending_jpy", "label": "支出", "unit": "円", "digits": 0, "better": "down", "description": "支出 (円)。返品を差し引いた純額。振替と収入は除く。", "points": [{"x": "2026-01-01", "v": 291210}, {"x": "2026-02-01", "v": 265130}, {"x": "2026-03-01", "v": 295630}, {"x": "2026-04-01", "v": 460400}, {"x": "2026-05-01", "v": 351990}, {"x": "2026-06-01", "v": 259700}, {"x": "2026-07-01", "v": 299950}, {"x": "2026-08-01", "v": 270470}, {"x": "2026-09-01", "v": 318490}, {"x": "2026-10-01", "v": 320990}, {"x": "2026-11-01", "v": 270070}]}, {"metric": "income_jpy", "label": "収入", "unit": "円", "digits": 0, "better": "up", "description": "収入 (円)。給与のみ。", "points": [{"x": "2026-01-01", "v": 352000}, {"x": "2026-02-01", "v": 352000}, {"x": "2026-03-01", "v": 352000}, {"x": "2026-04-01", "v": 352000}, {"x": "2026-05-01", "v": 352000}, {"x": "2026-06-01", "v": 352000}, {"x": "2026-07-01", "v": 352000}, {"x": "2026-08-01", "v": 352000}, {"x": "2026-09-01", "v": 352000}, {"x": "2026-10-01", "v": 352000}, {"x": "2026-11-01", "v": 352000}]}], "sql": [{"metric": "spending_jpy", "sql": "SELECT date_trunc('month', txn_date)::DATE AS month, -SUM(amount_jpy) AS spending_jpy\nFROM model.transactions\nWHERE (NOT is_transfer AND category \u003c\u003e '収入')\n  AND txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}, {"metric": "income_jpy", "sql": "SELECT date_trunc('month', txn_date)::DATE AS month, SUM(amount_jpy) AS income_jpy\nFROM model.transactions\nWHERE (category = '収入' AND NOT is_transfer)\n  AND txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [{"id": "card-switch-duplicates", "action": "exclude", "from": "2026-06-01", "to": "2026-06-14", "note": "カードを切り替えたとき、家計簿アプリで旧カードを連携し直したら、新カードの明細が旧カードにも入った。この期間の旧カードの行は重複なので除く。"}], "warnings": []}, {"kind": "bar", "title": "カテゴリ別の支出 (期間の合計)", "by": "category", "range": {"from": "2026-01-01", "to": "2026-11-30"}, "series": [{"metric": "spending_jpy", "label": "支出", "unit": "円", "digits": 0, "better": "down", "description": "支出 (円)。返品を差し引いた純額。振替と収入は除く。", "points": [{"x": "住居", "v": 1078000}, {"x": "食費", "v": 1072780}, {"x": "外食", "v": 387330}, {"x": "家電", "v": 384900}, {"x": "交通", "v": 251000}, {"x": "書籍", "v": 100310}, {"x": "日用品", "v": 68440}, {"x": "サブスク", "v": 61270}]}], "sql": [{"metric": "spending_jpy", "sql": "SELECT category, -SUM(amount_jpy) AS spending_jpy\nFROM model.transactions\nWHERE (NOT is_transfer AND category \u003c\u003e '収入')\n  AND txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [{"id": "card-switch-duplicates", "action": "exclude", "from": "2026-06-01", "to": "2026-06-14", "note": "カードを切り替えたとき、家計簿アプリで旧カードを連携し直したら、新カードの明細が旧カードにも入った。この期間の旧カードの行は重複なので除く。"}], "warnings": []}, {"kind": "line", "title": "月ごとの貯蓄率", "by": "month", "range": {"from": "2026-01-01", "to": "2026-11-30"}, "series": [{"metric": "savings_rate", "label": "貯蓄率", "unit": "%", "digits": 1, "better": "up", "description": "貯蓄率。1 - 支出 / 収入。給与日 (25 日) の前後で期間を切ると大きく振れるので、月単位以上で見る。", "points": [{"x": "2026-01-01", "v": 0.173}, {"x": "2026-02-01", "v": 0.247}, {"x": "2026-03-01", "v": 0.16}, {"x": "2026-04-01", "v": -0.308}, {"x": "2026-05-01", "v": 0.0}, {"x": "2026-06-01", "v": 0.262}, {"x": "2026-07-01", "v": 0.148}, {"x": "2026-08-01", "v": 0.232}, {"x": "2026-09-01", "v": 0.095}, {"x": "2026-10-01", "v": 0.088}, {"x": "2026-11-01", "v": 0.233}]}], "sql": [{"metric": "savings_rate", "sql": "SELECT date_trunc('month', txn_date)::DATE AS month, ROUND(1 - (-SUM(amount_jpy) FILTER (WHERE NOT is_transfer AND category \u003c\u003e '収入')) / NULLIF(SUM(amount_jpy) FILTER (WHERE category = '収入' AND NOT is_transfer), 0), 3) AS savings_rate\nFROM model.transactions\nWHERE txn_date \u003e= DATE '2026-01-01'\n  AND txn_date \u003c= DATE '2026-11-30'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [{"id": "card-switch-duplicates", "action": "exclude", "from": "2026-06-01", "to": "2026-06-14", "note": "カードを切り替えたとき、家計簿アプリで旧カードを連携し直したら、新カードの明細が旧カードにも入った。この期間の旧カードの行は重複なので除く。"}], "warnings": []}, {"kind": "line", "title": "週ごとの平均歩数", "by": "week", "range": {"from": "2026-01-05", "to": "2026-11-29"}, "series": [{"metric": "avg_steps", "label": "平均歩数", "unit": "歩", "digits": 0, "better": "up", "description": "1 日あたりの平均歩数 (記録がある日だけで平均)。", "points": [{"x": "2026-01-05", "v": 6236.0}, {"x": "2026-01-12", "v": 6689.0}, {"x": "2026-01-19", "v": 6136.0}, {"x": "2026-01-26", "v": 6541.0}, {"x": "2026-02-02", "v": 7633.0}, {"x": "2026-02-09", "v": 5735.0}, {"x": "2026-02-16", "v": 7943.0}, {"x": "2026-02-23", "v": 6096.0}, {"x": "2026-03-02", "v": 6754.0}, {"x": "2026-03-09", "v": 6205.0}, {"x": "2026-03-16", "v": 4633.0}, {"x": "2026-03-23", "v": 7218.0}, {"x": "2026-03-30", "v": 6259.0}, {"x": "2026-04-06", "v": 6790.0}, {"x": "2026-04-13", "v": 5684.0}, {"x": "2026-04-20", "v": 7031.0}, {"x": "2026-04-27", "v": 5912.0}, {"x": "2026-05-04", "v": 6607.0}, {"x": "2026-05-11", "v": 8358.0}, {"x": "2026-05-18", "v": 6850.0}, {"x": "2026-05-25", "v": 5749.0}, {"x": "2026-06-01", "v": 9119.0}, {"x": "2026-06-08", "v": 8610.0}, {"x": "2026-06-15", "v": 8074.0}, {"x": "2026-06-22", "v": 6871.0}, {"x": "2026-06-29", "v": 6205.0}, {"x": "2026-07-06", "v": 7876.0}, {"x": "2026-07-13", "v": 9158.0}, {"x": "2026-07-20", "v": 6568.0}, {"x": "2026-07-27", "v": 7598.0}, {"x": "2026-08-03", "v": 6916.0}, {"x": "2026-08-10", "v": null}, {"x": "2026-08-17", "v": 6334.0}, {"x": "2026-08-24", "v": 7473.0}, {"x": "2026-08-31", "v": 7688.0}, {"x": "2026-09-07", "v": 7630.0}, {"x": "2026-09-14", "v": 8662.0}, {"x": "2026-09-21", "v": 9042.0}, {"x": "2026-09-28", "v": 7684.0}, {"x": "2026-10-05", "v": 7219.0}, {"x": "2026-10-12", "v": 5703.0}, {"x": "2026-10-19", "v": 7212.0}, {"x": "2026-10-26", "v": 5838.0}, {"x": "2026-11-02", "v": 6840.0}, {"x": "2026-11-09", "v": 7087.0}, {"x": "2026-11-16", "v": 6690.0}, {"x": "2026-11-23", "v": 7223.0}]}], "sql": [{"metric": "avg_steps", "sql": "SELECT date_trunc('week', day)::DATE AS week, ROUND(AVG(steps)) AS avg_steps\nFROM model.daily\nWHERE day \u003e= DATE '2026-01-05'\n  AND day \u003c= DATE '2026-11-29'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": [{"id": "steps-device-change", "action": "warn", "from": "2026-06-01", "to": null, "note": "歩数計を band_v1 から watch_v2 に替えた。watch_v2 は同じ歩き方でも 1 割ほど多く出る。2026-06-01 をまたいで歩数を比べるときは割り引いて読む。"}, {"id": "not-worn-trip", "action": "warn", "from": "2026-08-10", "to": "2026-08-16", "note": "旅行中で歩数計を着けておらず、この期間は行がない (0 歩ではない)。平均は記録がある日だけで取っているので、期間の合計を日数で割った値とは違う。"}]}, {"kind": "line", "title": "週ごとの平均睡眠", "by": "week", "range": {"from": "2026-01-05", "to": "2026-11-29"}, "series": [{"metric": "avg_sleep_hours", "label": "平均睡眠", "unit": "時間", "digits": 2, "better": "up", "description": "1 日あたりの平均睡眠時間 (時間)。", "points": [{"x": "2026-01-05", "v": 6.76}, {"x": "2026-01-12", "v": 6.67}, {"x": "2026-01-19", "v": 6.52}, {"x": "2026-01-26", "v": 6.95}, {"x": "2026-02-02", "v": 6.82}, {"x": "2026-02-09", "v": 6.96}, {"x": "2026-02-16", "v": 6.9}, {"x": "2026-02-23", "v": 6.73}, {"x": "2026-03-02", "v": 6.54}, {"x": "2026-03-09", "v": 6.23}, {"x": "2026-03-16", "v": 6.89}, {"x": "2026-03-23", "v": 6.73}, {"x": "2026-03-30", "v": 6.7}, {"x": "2026-04-06", "v": 6.87}, {"x": "2026-04-13", "v": 6.94}, {"x": "2026-04-20", "v": 6.77}, {"x": "2026-04-27", "v": 6.72}, {"x": "2026-05-04", "v": 6.51}, {"x": "2026-05-11", "v": 7.21}, {"x": "2026-05-18", "v": 6.82}, {"x": "2026-05-25", "v": 7.04}, {"x": "2026-06-01", "v": 7.22}, {"x": "2026-06-08", "v": 6.81}, {"x": "2026-06-15", "v": 6.47}, {"x": "2026-06-22", "v": 6.62}, {"x": "2026-06-29", "v": 6.98}, {"x": "2026-07-06", "v": 7.14}, {"x": "2026-07-13", "v": 7.09}, {"x": "2026-07-20", "v": 7.12}, {"x": "2026-07-27", "v": 6.94}, {"x": "2026-08-03", "v": 6.96}, {"x": "2026-08-10", "v": null}, {"x": "2026-08-17", "v": 6.96}, {"x": "2026-08-24", "v": 6.6}, {"x": "2026-08-31", "v": 6.78}, {"x": "2026-09-07", "v": 6.71}, {"x": "2026-09-14", "v": 7.52}, {"x": "2026-09-21", "v": 6.94}, {"x": "2026-09-28", "v": 6.41}, {"x": "2026-10-05", "v": 7.14}, {"x": "2026-10-12", "v": 6.62}, {"x": "2026-10-19", "v": 7.27}, {"x": "2026-10-26", "v": 6.39}, {"x": "2026-11-02", "v": 6.75}, {"x": "2026-11-09", "v": 6.76}, {"x": "2026-11-16", "v": 6.76}, {"x": "2026-11-23", "v": 6.17}]}], "sql": [{"metric": "avg_sleep_hours", "sql": "SELECT date_trunc('week', day)::DATE AS week, ROUND(AVG(sleep_minutes) / 60.0, 2) AS avg_sleep_hours\nFROM model.daily\nWHERE day \u003e= DATE '2026-01-05'\n  AND day \u003c= DATE '2026-11-29'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": [{"id": "not-worn-trip", "action": "warn", "from": "2026-08-10", "to": "2026-08-16", "note": "旅行中で歩数計を着けておらず、この期間は行がない (0 歩ではない)。平均は記録がある日だけで取っているので、期間の合計を日数で割った値とは違う。"}]}, {"kind": "line", "title": "週ごとの平均体重 (測らなかった週は線を切る)", "by": "week", "range": {"from": "2026-01-05", "to": "2026-11-29"}, "series": [{"metric": "avg_weight_kg", "label": "平均体重", "unit": "kg", "digits": 1, "better": null, "description": "平均体重 (kg)。測った日だけで平均。", "points": [{"x": "2026-01-05", "v": 68.6}, {"x": "2026-01-12", "v": 68.4}, {"x": "2026-01-19", "v": 68.9}, {"x": "2026-01-26", "v": 68.3}, {"x": "2026-02-02", "v": 68.4}, {"x": "2026-02-09", "v": 68.3}, {"x": "2026-02-16", "v": 68.2}, {"x": "2026-02-23", "v": 68.3}, {"x": "2026-03-02", "v": 68.1}, {"x": "2026-03-09", "v": 67.8}, {"x": "2026-03-16", "v": 68.2}, {"x": "2026-03-23", "v": 67.9}, {"x": "2026-03-30", "v": 68.0}, {"x": "2026-04-06", "v": 68.1}, {"x": "2026-04-13", "v": 68.0}, {"x": "2026-04-20", "v": 68.0}, {"x": "2026-04-27", "v": 68.1}, {"x": "2026-05-04", "v": 67.8}, {"x": "2026-05-11", "v": 67.2}, {"x": "2026-05-18", "v": 67.7}, {"x": "2026-05-25", "v": 67.8}, {"x": "2026-06-01", "v": 67.3}, {"x": "2026-06-08", "v": 67.7}, {"x": "2026-06-15", "v": 67.8}, {"x": "2026-06-22", "v": 67.5}, {"x": "2026-06-29", "v": 67.3}, {"x": "2026-07-06", "v": 67.5}, {"x": "2026-07-13", "v": 67.3}, {"x": "2026-07-20", "v": 67.2}, {"x": "2026-07-27", "v": 67.4}, {"x": "2026-08-03", "v": 67.2}, {"x": "2026-08-10", "v": null}, {"x": "2026-08-17", "v": 67.4}, {"x": "2026-08-24", "v": 67.0}, {"x": "2026-08-31", "v": 67.2}, {"x": "2026-09-07", "v": 67.2}, {"x": "2026-09-14", "v": 67.1}, {"x": "2026-09-21", "v": 67.0}, {"x": "2026-09-28", "v": 67.1}, {"x": "2026-10-05", "v": 67.1}, {"x": "2026-10-12", "v": 66.8}, {"x": "2026-10-19", "v": 67.1}, {"x": "2026-10-26", "v": 66.8}, {"x": "2026-11-02", "v": 66.7}, {"x": "2026-11-09", "v": 66.9}, {"x": "2026-11-16", "v": 66.4}, {"x": "2026-11-23", "v": 66.5}]}], "sql": [{"metric": "avg_weight_kg", "sql": "SELECT date_trunc('week', day)::DATE AS week, ROUND(AVG(weight_kg), 1) AS avg_weight_kg\nFROM model.daily\nWHERE day \u003e= DATE '2026-01-05'\n  AND day \u003c= DATE '2026-11-29'\nGROUP BY ALL\nORDER BY ALL"}], "excluded": [], "warnings": [{"id": "not-worn-trip", "action": "warn", "from": "2026-08-10", "to": "2026-08-16", "note": "旅行中で歩数計を着けておらず、この期間は行がない (0 歩ではない)。平均は記録がある日だけで取っているので、期間の合計を日数で割った値とは違う。"}]}, {"kind": "table", "title": "前の晩の睡眠が 6 時間未満の日は、外食が増えるか", "note": "睡眠の記録がない日は除く。1 日あたりの外食の回数と金額で比べる", "verified": "2026-12-07", "path": "context/queries/eating_out_after_short_sleep.sql", "columns": ["short_sleep", "days", "eat_out_per_day", "eat_out_jpy_per_day"], "rows": [[false, 284, 0.3, 1024.0], [true, 43, 0.58, 1870.0]], "sql": [{"metric": null, "sql": "-- question: 前の晩の睡眠が 6 時間未満の日は、外食が増えるか\n-- verified: 2026-12-07\n-- note: 睡眠の記録がない日は除く。1 日あたりの外食の回数と金額で比べる\nWITH eat_out AS (\n    SELECT txn_date AS day, COUNT(*) AS n, -SUM(amount_jpy) AS jpy\n    FROM model.transactions\n    WHERE category = '外食'\n    GROUP BY ALL\n)\nSELECT\n    d.sleep_minutes \u003c 360 AS short_sleep,\n    COUNT(*) AS days,\n    ROUND(AVG(COALESCE(e.n, 0)), 2) AS eat_out_per_day,\n    ROUND(AVG(COALESCE(e.jpy, 0))) AS eat_out_jpy_per_day\nFROM model.daily AS d\nLEFT JOIN eat_out AS e USING (day)\nWHERE d.sleep_minutes IS NOT NULL\nGROUP BY ALL\nORDER BY ALL"}]}]}</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("pdp-data").textContent);
+const SVG = "http://www.w3.org/2000/svg";
+const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+const tip = document.getElementById("tooltip");
+
+// ---- DOM。データ (カテゴリ名など) は textContent でしか入れない
+function h(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "style") Object.assign(e.style, v);
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+function s(tag, attrs, parent) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null) continue;
+    if (k === "style") Object.assign(e.style, v);
+    else if (k === "text") e.textContent = v;
+    else e.setAttribute(k, v);
+  }
+  if (parent) parent.append(e);
+  return e;
+}
+
+// ---- 数字と日付
+function fmt(v, d) {
+  if (v == null) return "—";
+  if (d.unit === "%") return (v * 100).toFixed(d.digits) + "%";
+  const n = v.toLocaleString("ja-JP", { minimumFractionDigits: d.digits, maximumFractionDigits: d.digits });
+  return d.unit ? `${n} ${d.unit}` : n;
+}
+function fmtNumber(v, d) { // 単位を付けない (タイルの大きな数字)
+  if (v == null) return "—";
+  if (d.unit === "%") return (v * 100).toFixed(d.digits);
+  return v.toLocaleString("ja-JP", { minimumFractionDigits: d.digits, maximumFractionDigits: d.digits });
+}
+function fmtDelta(diff, d) {
+  const sign = diff > 0 ? "+" : diff < 0 ? "−" : "±";
+  const a = Math.abs(diff);
+  if (d.unit === "%") return `${sign}${(a * 100).toFixed(d.digits)} pt`;
+  return sign + fmt(a, d);
+}
+const compact = new Intl.NumberFormat("ja-JP", { notation: "compact", maximumFractionDigits: 1 });
+function fmtTick(v, d, step) {
+  if (d.unit === "%") return `${+(v * 100).toFixed(Math.max(0, -Math.floor(Math.log10(step * 100) + 1e-9)))}%`;
+  if (Math.abs(v) >= 10000) return compact.format(v);
+  const digits = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+  return v.toLocaleString("ja-JP", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+function ymd(iso) { const [y, m, d] = iso.slice(0, 10).split("-").map(Number); return { y, m, d }; }
+function time(iso) { const { y, m, d } = ymd(iso); return Date.UTC(y, m - 1, d); }
+const GRAINS = ["day", "week", "month", "quarter", "year"];
+function xShort(x, by) {
+  if (!GRAINS.includes(by)) return String(x);
+  const { y, m, d } = ymd(x);
+  if (by === "month") return `${m}月`;
+  if (by === "quarter") return `Q${Math.ceil(m / 3)}`;
+  if (by === "year") return `${y}`;
+  return `${m}/${d}`;
+}
+function xLong(x, by) {
+  if (!GRAINS.includes(by)) return String(x);
+  const { y, m } = ymd(x);
+  if (by === "month") return `${y}年${m}月`;
+  if (by === "quarter") return `${y}年 Q${Math.ceil(m / 3)}`;
+  if (by === "year") return `${y}年`;
+  if (by === "week") return `${x.slice(0, 10)} からの週`;
+  return x.slice(0, 10);
+}
+function niceTicks(lo, hi, n) {
+  if (!(hi > lo)) { const pad = Math.abs(lo) * 0.1 || 1; lo -= pad; hi += pad; }
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+  const step = (f >= 7.5 ? 10 : f >= 3.5 ? 5 : f >= 1.5 ? 2 : 1) * mag;
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  const ticks = [];
+  for (let v = a; v <= b + step / 2; v += step) ticks.push(+v.toPrecision(12));
+  return { lo: a, hi: b, step, ticks };
+}
+function scale(d0, d1, r0, r1) { return v => r0 + ((v - d0) / (d1 - d0 || 1)) * (r1 - r0); }
+function textWidth(text, size) { // 目安の幅 (全角は 1em、半角は 0.6em)
+  let w = 0;
+  for (const ch of String(text)) w += ch.charCodeAt(0) > 0xff ? 1 : 0.6;
+  return w * size;
+}
+
+// ---- ツールチップ (値が先、名前が後)
+function showTip(title, rows, x, y) {
+  tip.replaceChildren(h("div", { class: "title" }, title));
+  for (const r of rows) {
+    tip.append(h("div", { class: "row" },
+      r.color ? h("span", { class: "key", style: { background: r.color } }) : null,
+      h("span", { class: "v" }, r.value), r.label ? h("span", { class: "s" }, r.label) : null));
+  }
+  tip.hidden = false;
+  const w = tip.offsetWidth, ht = tip.offsetHeight;
+  let left = x + 14, top = y - ht - 10;
+  if (left + w > innerWidth - 8) left = x - w - 14;
+  if (top < 8) top = y + 16;
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${top}px`;
+}
+function hideTip() { tip.hidden = true; }
+function tipAtElement(el, title, rows) {
+  const r = el.getBoundingClientRect();
+  showTip(title, rows, r.left + r.width / 2, r.top + 8);
+}
+
+// ---- 部品
+function barPath(x, y0, y1, w, r) { // 値の側だけ角を丸める (根元は四角)
+  const up = y1 < y0, hgt = Math.abs(y1 - y0);
+  r = Math.min(r, hgt, w / 2);
+  if (hgt < 0.5) return "";
+  if (up) return `M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 + r}V${y0}Z`;
+  return `M${x},${y0}V${y1 - r}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 - r}V${y0}Z`;
+}
+function hbarPath(x0, x1, y, hgt, r) {
+  const right = x1 > x0, w = Math.abs(x1 - x0);
+  r = Math.min(r, w, hgt / 2);
+  if (w < 0.5) return "";
+  if (right) return `M${x0},${y}H${x1 - r}Q${x1},${y} ${x1},${y + r}V${y + hgt - r}Q${x1},${y + hgt} ${x1 - r},${y + hgt}H${x0}Z`;
+  return `M${x0},${y}H${x1 + r}Q${x1},${y} ${x1},${y + r}V${y + hgt - r}Q${x1},${y + hgt} ${x1 + r},${y + hgt}H${x0}Z`;
+}
+function yAxis(svg, ticks, y, x0, x1, d) {
+  for (const t of ticks.ticks) {
+    s("line", { x1: x0, x2: x1, y1: y(t), y2: y(t), style: { stroke: "var(--grid)" }, "shape-rendering": "crispEdges" }, svg);
+    s("text", { x: x0 - 8, y: y(t), dy: "0.32em", "text-anchor": "end", "font-size": 11,
+      style: { fill: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }, text: fmtTick(t, d, ticks.step) }, svg);
+  }
+}
+function legend(series) {
+  if (series.length < 2) return null;
+  return h("div", { class: "legend" }, series.map((sr, i) =>
+    h("span", {}, h("span", { class: "key", style: { background: SERIES[i] } }), sr.label)));
+}
+function tableView(head, rows) {
+  return h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, head.map(c => h("th", { scope: "col" }, c)))),
+    h("tbody", {}, rows.map(r => h("tr", {}, r.map(c => h("td", {}, c)))))));
+}
+function seriesTable(p) {
+  const xs = [...new Set(p.series.flatMap(sr => sr.points.map(q => q.x)))];
+  if (GRAINS.includes(p.by)) xs.sort();
+  const by = p.series.map(sr => new Map(sr.points.map(q => [q.x, q.v])));
+  return tableView([GRAINS.includes(p.by) ? "期間" : p.by, ...p.series.map(sr => sr.label)],
+    xs.map(x => [xLong(x, p.by), ...p.series.map((sr, i) => fmt(by[i].get(x), sr))]));
+}
+// 注意の番号 (カードの中で 1 から)。グラフの印と、下の一覧で同じ番号を使う
+function noteList(p) {
+  const items = [];
+  (p.warnings || []).forEach((c, i) => items.push(h("li", {},
+    h("b", {}, `注${i + 1} `), `[${c.id}] ${c.from} 〜 ${c.to || ""}: ${c.note}`)));
+  (p.excluded || []).forEach(c => items.push(h("li", {},
+    h("b", {}, "除外 "), `[${c.id}] ${c.from} 〜 ${c.to || ""}: ${c.note} (この分は集計から除いてある)`)));
+  return items.length ? h("ul", { class: "notes" }, items) : null;
+}
+function sqlDetails(sqls, summary) {
+  if (!sqls.length) return null;
+  return h("details", {}, h("summary", {}, summary || "SQL (DuckDB で実行したもの)"),
+    sqls.flatMap(q => [q.metric ? h("div", { style: { marginTop: "8px" } }, q.metric) : null, h("pre", {}, q.sql)]));
+}
+
+// ---- グラフ。幅が変わったら描き直す
+function mount(el, draw) {
+  let last = 0;
+  const ro = new ResizeObserver(() => {
+    const w = Math.floor(el.clientWidth);
+    if (w && w !== last) { last = w; el.replaceChildren(); draw(el, w); }
+  });
+  ro.observe(el);
+}
+
+function columnChart(p) {
+  return (el, W) => {
+    const H = 240, M = { t: 18, r: 8, b: 40, l: 56 };
+    const xs = [...new Set(p.series.flatMap(sr => sr.points.map(q => q.x)))];
+    if (GRAINS.includes(p.by)) xs.sort();
+    const maps = p.series.map(sr => new Map(sr.points.map(q => [q.x, q.v])));
+    const vals = maps.flatMap(m => [...m.values()]).filter(v => v != null);
+    if (!vals.length) { el.append(h("div", { class: "meta" }, "この期間の値がない")); return; }
+    const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 4);
+    const y = scale(ticks.lo, ticks.hi, H - M.b, M.t);
+    const svg = s("svg", { width: W, height: H, role: "img", "aria-label": `${p.title} の縦棒グラフ。表でも見られる` }, el);
+    yAxis(svg, ticks, y, M.l, W - M.r, p.series[0]);
+    const band = (W - M.l - M.r) / Math.max(1, xs.length), k = p.series.length, gap = 2;
+    const bw = Math.max(2, Math.min(24, (band * 0.72 - gap * (k - 1)) / k));
+    const groupW = bw * k + gap * (k - 1);
+    if (GRAINS.includes(p.by)) {
+      // 注意の期間: 終わりがあれば、重なる区切りに帯を敷く。なければ、始まりを含む区切りの左に縦線
+      const bucketOf = iso => { let k = -1; xs.forEach((x, i) => { if (x <= iso) k = i; }); return k; };
+      (p.warnings || []).forEach((c, n) => {
+        const a = Math.max(0, bucketOf(c.from)), b = c.to ? bucketOf(c.to) : null;
+        if (b != null && b < 0) return;
+        const xa = M.l + band * a;
+        if (b != null) s("rect", { x: xa, y: M.t, width: band * (b - a + 1), height: H - M.t - M.b, style: { fill: "var(--band)" } }, svg);
+        else if (c.from >= xs[0]) s("line", { x1: xa, x2: xa, y1: M.t, y2: H - M.b, style: { stroke: "var(--axis)" }, "shape-rendering": "crispEdges" }, svg);
+        s("text", { x: xa + 4, y: M.t - 6, "font-size": 11, style: { fill: "var(--text-secondary)" }, text: `注${n + 1}` }, svg);
+      });
+    }
+    const wash = s("rect", { y: M.t, height: H - M.t - M.b, width: band, rx: 6, style: { fill: "var(--band)" }, visibility: "hidden" }, svg);
+    const every = Math.ceil(28 / band) || 1;
+    xs.forEach((x, i) => {
+      const cx = M.l + band * i + band / 2;
+      maps.forEach((m, j) => {
+        const v = m.get(x);
+        if (v == null) return;
+        s("path", { d: barPath(cx - groupW / 2 + j * (bw + gap), y(0), y(v), bw, 4), style: { fill: SERIES[j] } }, svg);
+      });
+      if (i % every === 0) {
+        s("text", { x: cx, y: H - M.b + 16, "text-anchor": "middle", "font-size": 11, style: { fill: "var(--text-secondary)" }, text: xShort(x, p.by) }, svg);
+        const { y: yr, m } = GRAINS.includes(p.by) ? ymd(x) : {};
+        if (p.by === "month" && (i === 0 || m === 1)) {
+          s("text", { x: cx, y: H - M.b + 30, "text-anchor": "middle", "font-size": 11, style: { fill: "var(--text-secondary)" }, text: `${yr}年` }, svg);
+        }
+      }
+    });
+    s("line", { x1: M.l, x2: W - M.r, y1: y(0), y2: y(0), style: { stroke: "var(--axis)" }, "shape-rendering": "crispEdges" }, svg);
+    xs.forEach((x, i) => {
+      const hit = s("rect", { class: "hit", x: M.l + band * i, y: M.t, width: band, height: H - M.t - M.b, tabindex: 0,
+        "aria-label": `${xLong(x, p.by)}: ` + p.series.map((sr, j) => `${sr.label} ${fmt(maps[j].get(x), sr)}`).join("、") }, svg);
+      const rows = () => p.series.map((sr, j) => ({ color: SERIES[j], value: fmt(maps[j].get(x), sr), label: sr.label }));
+      const on = () => { wash.setAttribute("x", M.l + band * i); wash.setAttribute("visibility", "visible"); };
+      const off = () => { wash.setAttribute("visibility", "hidden"); hideTip(); };
+      hit.addEventListener("pointermove", e => { on(); showTip(xLong(x, p.by), rows(), e.clientX, e.clientY); });
+      hit.addEventListener("pointerleave", off);
+      hit.addEventListener("focus", () => { on(); tipAtElement(hit, xLong(x, p.by), rows()); });
+      hit.addEventListener("blur", off);
+    });
+  };
+}
+
+function barChart(p) {
+  const sr = p.series[0];
+  return (el, W) => {
+    const pts = sr.points, row = 30, bh = 16, M = { t: 4, r: 8, b: 4 };
+    if (!pts.some(q => q.v != null)) { el.append(h("div", { class: "meta" }, "この期間の値がない")); return; }
+    const labelW = Math.min(140, Math.max(...pts.map(q => textWidth(q.x, 12)), 24) + 12);
+    const valueW = Math.max(...pts.map(q => textWidth(fmt(q.v, sr), 12)), 24) + 10;
+    const H = M.t + M.b + row * pts.length;
+    const vals = pts.map(q => q.v).filter(v => v != null);
+    const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+    const x = scale(lo, hi || 1, labelW + (lo < 0 ? valueW : 0), W - M.r - valueW);
+    const svg = s("svg", { width: W, height: H, role: "img", "aria-label": `${p.title} の横棒グラフ。表でも見られる` }, el);
+    pts.forEach((q, i) => {
+      const top = M.t + row * i, yb = top + (row - bh) / 2;
+      const wash = s("rect", { x: 0, y: top + 1, width: W, height: row - 2, rx: 6, style: { fill: "var(--band)" }, visibility: "hidden" }, svg);
+      s("text", { x: labelW - 12, y: top + row / 2, dy: "0.32em", "text-anchor": "end", "font-size": 12, style: { fill: "var(--text-primary)" }, text: q.x }, svg);
+      if (q.v != null) {
+        s("path", { d: hbarPath(x(0), x(q.v), yb, bh, 4), style: { fill: SERIES[0] } }, svg);
+        const right = q.v >= 0;
+        s("text", { x: x(q.v) + (right ? 6 : -6), y: top + row / 2, dy: "0.32em", "text-anchor": right ? "start" : "end", "font-size": 12,
+          style: { fill: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }, text: fmt(q.v, sr) }, svg);
+      }
+      const hit = s("rect", { class: "hit", x: 0, y: top, width: W, height: row, tabindex: 0, "aria-label": `${q.x}: ${fmt(q.v, sr)}` }, svg);
+      const rows = () => [{ color: SERIES[0], value: fmt(q.v, sr), label: sr.label }];
+      const off = () => { wash.setAttribute("visibility", "hidden"); hideTip(); };
+      hit.addEventListener("pointermove", e => { wash.setAttribute("visibility", "visible"); showTip(q.x, rows(), e.clientX, e.clientY); });
+      hit.addEventListener("pointerleave", off);
+      hit.addEventListener("focus", () => { wash.setAttribute("visibility", "visible"); tipAtElement(hit, q.x, rows()); });
+      hit.addEventListener("blur", off);
+    });
+    s("line", { x1: x(0), x2: x(0), y1: M.t, y2: H - M.b, style: { stroke: "var(--axis)" }, "shape-rendering": "crispEdges" }, svg);
+  };
+}
+
+// 折れ線 (と、タイルの小さな推移)。x は時間。値がない点で線を切る (記録のない週や月は、集計の側で null を入れてある)
+function lineChart(p, opt) {
+  const sr = p.series[0], small = !!(opt && opt.small);
+  return (el, W) => {
+    const pts = sr.points.filter(q => q.x != null).map(q => ({ ...q, t: time(q.x) }));
+    const H = small ? 36 : 220;
+    const M = small ? { t: 6, r: 6, b: 6, l: 6 } : { t: 18, r: Math.max(56, textWidth(fmt(pts.at(-1)?.v, sr), 12) + 14), b: 40, l: 56 };
+    const vals = pts.map(q => q.v).filter(v => v != null);
+    if (!pts.length || !vals.length) { el.append(h("div", { class: "meta" }, "この期間の値がない")); return; }
+    const range = p.range || DATA.period;
+    const t0 = Math.min(pts[0].t, time(range.from)), t1 = Math.max(pts.at(-1).t, time(range.to));
+    const x = scale(t0, t1, M.l, W - M.r);
+    const ticks = niceTicks(Math.min(...vals), Math.max(...vals), small ? 2 : 4);
+    const y = scale(small ? Math.min(...vals) : ticks.lo, small ? Math.max(...vals) : ticks.hi, H - M.b, M.t);
+    const svg = s("svg", { width: W, height: H, role: "img", "aria-label": `${p.title || sr.label} の折れ線グラフ。表でも見られる` }, el);
+    if (!small) {
+      yAxis(svg, ticks, y, M.l, W - M.r, sr);
+      // 注意の期間: 終わりがあれば帯、なければ始まりの縦線
+      (p.warnings || []).forEach((c, i) => {
+        const a = time(c.from), b = c.to ? time(c.to) + 86400000 : null;
+        if (a > t1 || (b != null && b < t0)) return;
+        const xa = x(Math.max(a, t0));
+        if (b != null) {
+          s("rect", { x: xa, y: M.t, width: Math.max(2, x(Math.min(b, t1)) - xa), height: H - M.t - M.b, style: { fill: "var(--band)" } }, svg);
+        } else if (a >= t0) { // 始まりがグラフより前なら、線は引かず番号だけ置く
+          s("line", { x1: xa, x2: xa, y1: M.t, y2: H - M.b, style: { stroke: "var(--axis)" }, "shape-rendering": "crispEdges" }, svg);
+        }
+        s("text", { x: xa + 4, y: M.t - 6, "font-size": 11, style: { fill: "var(--text-secondary)" }, text: `注${i + 1}` }, svg);
+      });
+      // x の目盛り: 月の初め
+      const start = ymd(new Date(t0).toISOString()), months = [];
+      for (let yy = start.y, mm = start.m; Date.UTC(yy, mm - 1, 1) <= t1; mm === 12 ? (yy++, mm = 1) : mm++) {
+        const t = Date.UTC(yy, mm - 1, 1);
+        if (t >= t0) months.push({ t, y: yy, m: mm });
+      }
+      const every = Math.ceil(months.length / Math.max(1, Math.floor((W - M.l - M.r) / 44)));
+      months.forEach((mo, i) => {
+        if (i % every) return;
+        s("text", { x: x(mo.t), y: H - M.b + 16, "text-anchor": "middle", "font-size": 11, style: { fill: "var(--text-secondary)" }, text: `${mo.m}月` }, svg);
+        if (i === 0 || mo.m === 1) {
+          s("text", { x: x(mo.t), y: H - M.b + 30, "text-anchor": "middle", "font-size": 11, style: { fill: "var(--text-secondary)" }, text: `${mo.y}年` }, svg);
+        }
+      });
+      s("line", { x1: M.l, x2: W - M.r, y1: H - M.b, y2: H - M.b, style: { stroke: "var(--axis)" }, "shape-rendering": "crispEdges" }, svg);
+    }
+    const color = small ? "var(--deemph)" : SERIES[0];
+    let d = "", pen = false;
+    pts.forEach((q, i) => {
+      if (q.v == null) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${x(q.t).toFixed(1)},${y(q.v).toFixed(1)}`;
+      const alone = !pen && (i === pts.length - 1 || pts[i + 1].v == null);
+      if (alone) s("circle", { cx: x(q.t), cy: y(q.v), r: 2, style: { fill: color } }, svg);
+      pen = true;
+    });
+    s("path", { d, style: { fill: "none", stroke: color, strokeWidth: 2, strokeLinejoin: "round", strokeLinecap: "round" } }, svg);
+    const lastPt = [...pts].reverse().find(q => q.v != null);
+    s("circle", { cx: x(lastPt.t), cy: y(lastPt.v), r: 4, style: { fill: SERIES[0], stroke: "var(--surface)", strokeWidth: 2 } }, svg);
+    if (!small) {
+      s("text", { x: x(lastPt.t) + 8, y: y(lastPt.v), dy: "0.32em", "font-size": 12,
+        style: { fill: "var(--text-primary)", fontWeight: 600, fontVariantNumeric: "tabular-nums" }, text: fmt(lastPt.v, sr) }, svg);
+    }
+    // 十字線: いちばん近い点に寄せる。キーボードでは左右の矢印で動かす
+    const cross = s("line", { y1: M.t, y2: H - M.b, style: { stroke: "var(--axis)" }, visibility: "hidden" }, svg);
+    const dot = s("circle", { r: 4, style: { fill: SERIES[0], stroke: "var(--surface)", strokeWidth: 2 }, visibility: "hidden" }, svg);
+    const hit = s("rect", { class: "hit", x: M.l, y: 0, width: Math.max(1, W - M.l - M.r), height: H, tabindex: 0,
+      "aria-label": `${sr.label}。左右の矢印で点を動かす` }, svg);
+    let cur = -1;
+    const at = i => {
+      cur = Math.max(0, Math.min(pts.length - 1, i));
+      const q = pts[cur], cx = x(q.t);
+      cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+      if (q.v != null) { dot.setAttribute("cx", cx); dot.setAttribute("cy", y(q.v)); dot.setAttribute("visibility", "visible"); }
+      else dot.setAttribute("visibility", "hidden");
+      return q;
+    };
+    const by = (opt && opt.by) || p.by;
+    const rows = q => [{ color: SERIES[0], value: q.v == null ? "記録なし" : fmt(q.v, sr), label: sr.label }];
+    const nearest = cx => {
+      let best = 0;
+      pts.forEach((q, i) => { if (Math.abs(x(q.t) - cx) < Math.abs(x(pts[best].t) - cx)) best = i; });
+      return best;
+    };
+    hit.addEventListener("pointermove", e => {
+      const r = svg.getBoundingClientRect(), q = at(nearest(e.clientX - r.left));
+      showTip(xLong(q.x, by), rows(q), e.clientX, e.clientY);
+    });
+    const off = () => { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); hideTip(); };
+    hit.addEventListener("pointerleave", off);
+    hit.addEventListener("blur", off);
+    const showAt = i => { const q = at(i), r = svg.getBoundingClientRect(); showTip(xLong(q.x, by), rows(q), r.left + x(q.t), r.top + (q.v == null ? M.t : y(q.v))); };
+    hit.addEventListener("focus", () => showAt(cur < 0 ? pts.length - 1 : cur));
+    hit.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); showAt(cur + (e.key === "ArrowLeft" ? -1 : 1)); }
+    });
+  };
+}
+
+// ---- カード
+function card(p) {
+  if (p.kind === "error") {
+    return h("section", { class: "card" }, h("h3", {}, p.title), h("div", { class: "error" }, `作れなかった: ${p.error}`));
+  }
+  if (p.kind === "table") {
+    const cell = v => v === true ? "はい" : v === false ? "いいえ" : typeof v === "number" ? v.toLocaleString("ja-JP") : v == null ? "—" : String(v);
+    return h("section", { class: "card" },
+      h("h3", {}, p.title),
+      h("p", { class: "meta" }, `検証済みのクエリ ${p.path}${p.verified ? ` (${p.verified} に確かめた)` : ""}。期間で切らず、クエリのまま実行する`),
+      p.note ? h("p", { class: "meta" }, p.note) : null,
+      tableView(p.columns, p.rows.map(r => r.map(cell))),
+      sqlDetails(p.sql, "SQL (検証済みのクエリ)"));
+  }
+  const chartEl = h("div", { class: "chart" });
+  const tableEl = h("div", { hidden: true }, seriesTable(p));
+  const draw = p.kind === "column" ? columnChart(p) : p.kind === "bar" ? barChart(p) : lineChart(p);
+  const toggle = h("button", { class: "ghost", type: "button", "aria-pressed": "false", onclick: () => {
+    const showTable = chartEl.hidden === false;
+    chartEl.hidden = showTable; tableEl.hidden = !showTable;
+    toggle.textContent = showTable ? "グラフ" : "表";
+    toggle.setAttribute("aria-pressed", String(showTable));
+  } }, "表");
+  const metrics = p.series.map(sr => sr.metric).join(", ");
+  const units = [...new Set(p.series.map(sr => sr.unit).filter(Boolean))].join("、");
+  const grain = { day: "日", week: "週", month: "月", quarter: "四半期", year: "年" }[p.by];
+  const empty = p.range === null; // まるごと入る週や月がなく、集計していない
+  const trimmed = p.range && (p.range.from !== DATA.period.from || p.range.to !== DATA.period.to);
+  const el = h("section", { class: "card" },
+    h("div", { class: "card-head" },
+      h("div", {}, h("h3", {}, p.title),
+        h("p", { class: "meta" }, `metric ${metrics}${units ? ` (${units})` : ""}${GRAINS.includes(p.by) ? "" : `、${p.by} ごと`}`),
+        empty ? h("p", { class: "meta" }, `この期間には、まるごと入る${grain}がない (端の欠けた${grain}は描かない)`)
+          : trimmed ? h("p", { class: "meta" }, `端の欠けた${grain}は除いて ${p.range.from} 〜 ${p.range.to}`) : null),
+      empty ? null : toggle),
+    empty ? null : [legend(p.series), chartEl, tableEl], noteList(p), sqlDetails(p.sql));
+  if (!empty) mount(chartEl, draw);
+  return el;
+}
+
+function tile(t, notes) {
+  if (t.kind === "error") return h("div", { class: "tile" }, h("div", { class: "label" }, t.title), h("div", { class: "error" }, t.error));
+  const { m } = ymd(`${t.month}-01`), pm = ymd(`${t.previous_month}-01`).m;
+  const marks = (t.warnings || []).map(c => {
+    let n = notes.findIndex(x => x.caveat.id === c.id);
+    if (n < 0) n = notes.push({ labels: [], caveat: c }) - 1;
+    notes[n].labels.push(t.label);
+    return n + 1;
+  });
+  // 月の一部しか期間に入らないときは、入る日を書き、前の月とは比べない
+  const a = t.covered && ymd(t.covered.from).d, b = t.covered && ymd(t.covered.to).d;
+  const partial = !t.partial || !t.covered ? "" : a === 1 ? ` (${b} 日まで)` : a === b ? ` (${a} 日)` : ` (${a}〜${b} 日)`;
+  const note = text => h("div", { class: "delta" }, h("span", { class: "vs" }, text));
+  let delta;
+  if (t.value == null) delta = note("この月の記録がない");
+  else if (t.partial) delta = note(`${a === 1 ? "月の途中まで" : "月の一部だけ"}なので、前の月とは比べない`);
+  else if (t.previous_partial) delta = note(`${pm}月は期間で欠けるので、比べない`);
+  else if (t.previous == null) delta = note("前の月の記録がない");
+  else {
+    const diff = t.value - t.previous;
+    const good = t.better && diff !== 0 ? ((diff > 0) === (t.better === "up") ? "good" : "bad") : "";
+    const arrow = diff > 0 ? "▲ " : diff < 0 ? "▼ " : "";
+    delta = h("div", { class: `delta ${good}` }, arrow + fmtDelta(diff, t), h("span", { class: "vs" }, ` ${pm}月から`));
+  }
+  const spark = h("div", { class: "spark" });
+  const el = h("div", { class: "tile", title: t.description },
+    h("div", { class: "label" }, `${t.label} · ${m}月${partial}`, marks.map(n => h("sup", {}, ` 注${n}`))),
+    h("div", { class: "value" }, fmtNumber(t.value, t), t.value != null ? h("span", { class: "unit" }, t.unit) : null),
+    delta, spark);
+  mount(spark, lineChart({ title: t.label, series: [{ ...t, points: t.series }], by: "month" }, { small: true, by: "month" }));
+  return el;
+}
+
+function app() {
+  const root = document.getElementById("app");
+  const p = DATA.period, d = DATA.data;
+  const theme = h("button", { class: "ghost", type: "button", onclick: () => {
+    const dark = document.documentElement.dataset.theme
+      ? document.documentElement.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = dark ? "light" : "dark";
+  } }, "明るさを切り替える");
+  root.append(h("header", {},
+    h("div", {}, h("h1", {}, DATA.title),
+      h("p", { class: "sub" }, `${p.from} 〜 ${p.to} (データは ${d.from} 〜 ${d.to})。${DATA.generated} に pdp dashboard で集計した`)),
+    theme));
+  if (DATA.presets) {
+    root.append(h("nav", { class: "filters", "aria-label": "期間" }, h("span", { class: "name" }, "期間"),
+      DATA.presets.map(x => h("a", { href: x.href, "aria-current": x.selected ? "true" : null }, x.label))));
+  }
+  const notes = [];
+  if (DATA.tiles.length) {
+    root.append(h("h2", { class: "section" }, `最後の月 (${ymd(p.to).y}年${ymd(p.to).m}月) と、前の月との差`));
+    root.append(h("div", { class: "tiles" }, DATA.tiles.map(t => tile(t, notes))));
+    // 比べる 2 か月に、除外 (exclude) が当たっているものも書く
+    const excluded = new Map();
+    for (const t of DATA.tiles) for (const c of t.excluded || []) {
+      if (!excluded.has(c.id)) excluded.set(c.id, { labels: [], caveat: c });
+      excluded.get(c.id).labels.push(t.label);
+    }
+    if (notes.length || excluded.size) {
+      root.append(h("ul", { class: "notes" },
+        notes.map((n, i) => h("li", {}, h("b", {}, `注${i + 1} `),
+          `${n.labels.join("、")}: [${n.caveat.id}] ${n.caveat.from} 〜 ${n.caveat.to || ""}: ${n.caveat.note}`)),
+        [...excluded.values()].map(n => h("li", {}, h("b", {}, "除外 "),
+          `${n.labels.join("、")}: [${n.caveat.id}] ${n.caveat.from} 〜 ${n.caveat.to || ""}: ${n.caveat.note} (この分は集計から除いてある)`))));
+    }
+    root.append(sqlDetails(DATA.tiles.filter(t => t.sql).flatMap(t => t.sql), "タイルの SQL (月ごとに集計し、最後の 2 か月を比べる)"));
+  }
+  root.append(h("h2", { class: "section" }, "推移と内訳"));
+  root.append(h("div", { class: "cards" }, DATA.panels.map(card)));
+  root.append(h("footer", {},
+    "数字はすべて context/model.yaml の metric (または検証済みのクエリ) を DuckDB で集計したもの。",
+    "caveats の exclude は集計から除き、warn は「注」として添えた。secret のデータセットと列は出していない。"));
+}
+app();
+</script>
+</body>
+</html>

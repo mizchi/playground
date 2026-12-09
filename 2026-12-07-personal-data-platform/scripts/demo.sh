@@ -38,3 +38,6 @@ uv run python scripts/engine_swap.py
 
 step "MCP"
 uv run python scripts/mcp_smoke.py 2>/dev/null
+
+step "ダッシュボード (context/dashboard.yaml の metric を集計した 1 枚の HTML)"
+uv run pdp dashboard -o dashboard.html && echo "dashboard.html を書いた"

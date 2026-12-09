@@ -7,7 +7,7 @@
 import re
 from dataclasses import dataclass
 
-from . import ingest
+from . import dashboard, ingest
 from .context import Context, compile_metric, period, view_sql
 from .lake import run_select, table_info, table_names
 
@@ -194,5 +194,18 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
     for ref in sorted(set(re.findall(r"`([^`]+)`", ctx.glossary))):
         if ref not in known_names and not re.search(r"[ =<>]", ref):
             warn("glossary.md", f"`{ref}` は metric にも列にも値にもない")
+
+    if dashboard.SPEC.exists():
+        try:
+            spec = dashboard.load_spec()
+        except Exception as e:  # noqa: BLE001
+            err("dashboard.yaml", f"読めない: {e}")
+        else:
+            try:
+                found = dashboard.problems(ctx, spec)
+            except Exception as e:  # noqa: BLE001  確かめる途中で落ちても、ほかの指摘は返す
+                found = [("", f"確かめられない: {type(e).__name__}: {e}")]
+            for w, m in found:
+                err(f"dashboard.yaml {w}".rstrip(), m)
 
     return out
