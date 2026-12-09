@@ -13,9 +13,10 @@ import pathlib
 import re
 from dataclasses import dataclass, field
 
+import duckdb
 import yaml
 
-from .lake import ROOT, backend, catalog, engine, lock_down, table_names
+from .lake import ROOT, backend, catalog, engine, lock_down, relations, table_names
 
 CONTEXT = ROOT / "context"
 GRAINS = ("day", "week", "month", "quarter", "year")
@@ -50,7 +51,10 @@ class Context:
         raise KeyError(f"metric がない: {name} (あるのは {', '.join(m['name'] for _, m in self.metrics())})")
 
     def time_field(self, ds: dict) -> str:
-        return next(f["name"] for f in ds["fields"] if f.get("dimension", {}).get("is_time"))
+        for f in ds["fields"]:
+            if f.get("dimension", {}).get("is_time"):
+                return f["name"]
+        raise ValueError(f"{ds['name']} に時刻の列 (dimension.is_time) がない")
 
     def caveats_for(self, ds_name: str) -> list[dict]:
         return [c for c in self.caveats if c["dataset"] == ds_name]
@@ -93,25 +97,38 @@ def _period_sql(time_field: str, c: dict) -> str:
     return f"{time_field} >= DATE '{start}'"
 
 
-def view_sql(ctx: Context, ds: dict) -> str:
-    tf = ctx.time_field(ds)
+def view_sql(ctx: Context, ds: dict, hide: list[str] | None = None) -> str:
+    """model.<dataset> の中身。hide (見せない列) があれば、全部の列の pdp_full で除外を済ませてから、その列を外す。"""
+    excludes = [c for c in ctx.caveats_for(ds["name"]) if c["action"] == "exclude"]
+    tf = ctx.time_field(ds) if excludes else None
     conds = [
         # 条件が NULL になる行 (列が NULL など) まで落とさないよう COALESCE する
         f"NOT COALESCE({_period_sql(tf, c)} AND ({c['exclude_where']}), false)"
-        for c in ctx.caveats_for(ds["name"])
-        if c["action"] == "exclude"
+        for c in excludes
     ]
     where = "\nWHERE " + "\n  AND ".join(conds) if conds else ""
+    if hide:
+        ns, tbl = ds["source"].split(".")
+        cols = ", ".join(f'"{c}"' for c in hide)
+        return f'SELECT * EXCLUDE ({cols}) FROM pdp_full."{ns}__{tbl}"{where}'
     return f"SELECT * FROM {ds['source']}{where}"
 
 
-def install_views(con, ctx: Context) -> None:
-    """model.<dataset> の VIEW を作る。テーブルがまだないデータセット (取り込む前) は飛ばす (pdp lint が知らせる)。"""
+def install_views(con, ctx: Context, hide: dict[str, list[str] | None] | None = None) -> None:
+    """model.<dataset> の VIEW を作る。テーブルがまだないデータセット (取り込む前) は飛ばす (pdp lint が知らせる)。
+
+    時刻の列がないなど、context が壊れているデータセットも飛ばす。pdp lint がそこを知らせられるように。
+    """
+    hide = hide or {}
     con.execute("CREATE SCHEMA IF NOT EXISTS model")
     have = {f"{s}.{v}" for s, v in con.sql("SELECT schema_name, view_name FROM duckdb_views()").fetchall()}
     for ds in ctx.datasets:
         if ds["source"] in have:
-            con.execute(f"CREATE OR REPLACE VIEW model.{ds['name']} AS {view_sql(ctx, ds)}")
+            try:
+                sql = view_sql(ctx, ds, hide.get(ds["source"]))
+            except ValueError:
+                continue
+            con.execute(f"CREATE OR REPLACE VIEW model.{ds['name']} AS {sql}")
 
 
 def _secret_columns(ds: dict) -> list[str]:
@@ -134,23 +151,61 @@ def hidden(ctx: Context, cat) -> dict[str, list[str] | None]:
     return out
 
 
+def _mentions(names: set[str], text: str) -> bool:
+    """text に names のどれかが出てくるか。大文字小文字は区別しない (DuckDB の名前と同じ)。
+
+    前後に英数字と _ が続かなければ当たる。`title = '...'` の中の title、lake.finance.transactions の中の
+    finance.transactions、日本語に続く title も当たる (見せないものは、多めに除く)。
+    """
+    return any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", text, re.IGNORECASE) for n in names)
+
+
+def _secret_names(ctx: Context) -> set[str]:
+    """エージェントに見せないものの名前: secret のデータセット (model.<dataset> とテーブル) とその metric、secret の列。"""
+    secret = [ds for ds in ctx.datasets if ds.get("sensitivity") == "secret"]
+    names = {f"model.{ds['name']}" for ds in secret} | {ds["source"] for ds in secret}
+    names |= {m["name"] for ds in secret for m in ds.get("metrics", [])}
+    return names | {c for ds in ctx.datasets for c in _secret_columns(ds)}
+
+
+def _mentions_secret(ctx: Context, sql: str) -> bool:
+    """検証済みのクエリが secret のデータセットを読むか、secret のものの名前を含むか。"""
+    secret = [ds for ds in ctx.datasets if ds.get("sensitivity") == "secret"]
+    tables = {f"model.{ds['name']}" for ds in secret} | {ds["source"] for ds in secret}
+    tables |= {f"lake.{t}" for t in tables}
+    try:
+        if tables & {r.lower() for r in relations(duckdb.connect(), sql)}:
+            return True
+    except ValueError:
+        return True
+    return _mentions(_secret_names(ctx), sql)
+
+
 def for_agent(ctx: Context) -> Context:
-    """エージェント用のコンテキスト。secret のデータセットを除き、secret の列は「見せない」とだけ書く。"""
+    """エージェント用のコンテキスト。secret のデータセットを除き、secret の列は「見せない」とだけ書く。
+
+    検証済みのクエリと用語集からも、secret のデータセット、その metric、secret の列に触れるもの (用語集は行ごと) を除く。
+    """
     model = copy.deepcopy(ctx.model)
     model["datasets"] = [ds for ds in model["datasets"] if ds.get("sensitivity") != "secret"]
     names = {ds["name"] for ds in model["datasets"]}
     for ds in model["datasets"]:
         secret = _secret_columns(ds)
         for f in ds["fields"]:
-            if f["name"] in secret and "(secret:" not in f["description"]:
-                f["description"] = f"{f['description'].strip()} (secret: エージェントには見せない。SQL でも読めない)"
+            if f["name"] in secret:
                 f.pop("values", None)
+                if "(secret:" not in f["description"]:
+                    f["description"] = (
+                        f"{f['description'].strip()} (secret: エージェントには見せない。SQL でも読めない)"
+                    )
     model["relationships"] = [r for r in model.get("relationships", []) if r["from"] in names and r["to"] in names]
+    hidden_names = _secret_names(ctx)
+    glossary = "\n".join(line for line in ctx.glossary.splitlines() if not _mentions(hidden_names, line))
     return Context(
         model=model,
         caveats=[c for c in ctx.caveats if c["dataset"] in names],
-        glossary=ctx.glossary,
-        queries=ctx.queries,
+        glossary=glossary,
+        queries=[q for q in ctx.queries if not _mentions_secret(ctx, q["sql"])],
     )
 
 
@@ -169,13 +224,14 @@ def open_session(sandbox: bool = False, agent: bool = False):
     ctx = load()
     b = backend()
     cat = catalog(b)
+    hide = None
     if agent:
         hide = hidden(ctx, cat)
         ctx = for_agent(ctx)
         con = engine(cat, b, hide=hide)
     else:
         con = engine(cat, b)
-    install_views(con, ctx)
+    install_views(con, ctx, hide)
     if sandbox or agent:
         lock_down(con, cat, b)
     return ctx, con, cat

@@ -2,9 +2,9 @@
 ## 準備: エミュレータを空にして、11 月までのデータを入れる
 .drill/phone/: 家計簿 途中 27 行 / 12 月分 92 行、健康 31 行、予定 514 件
 $ pdp catalog
-  finance.transactions      955 行   11 スナップショット  最終取り込み 2026-12-07T15:13:29 (money_2026-11.csv)
-  health.daily              327 行   11 スナップショット  最終取り込み 2026-12-07T15:13:31 (health_2026-11.csv)
-コンテナ pdp-drill: イメージ pdp:dev (abe7891d4704、1.55 GB)
+  finance.transactions      955 行   11 スナップショット  最終取り込み 2026-12-08T07:24:15 (money_2026-11.csv)
+  health.daily              327 行   11 スナップショット  最終取り込み 2026-12-08T07:24:17 (health_2026-11.csv)
+コンテナ pdp-drill: イメージ pdp:dev (ecfd139f9775、1.04 GB)
 
 Worker (wrangler dev) → Docker のコンテナの pdp mcp --http → エミュレータ、とつないだ。
 
@@ -20,7 +20,7 @@ $ PUT /inbox/money_2026-12.csv (1737 バイト) -> 200
 
 夜の cron (Worker の scheduled) が取り込みを走らせる。
 $ GET /cdn-cgi/handler/scheduled -> 200
-  pdp history finance.transactions の最後: 2026-12-07T15:13:37  append    +27   -0    計 982   money_2026-12.csv
+  pdp history finance.transactions の最後: 2026-12-08T07:24:23  append    +27   -0    計 982   money_2026-12.csv
   ✓ cron で 12 月の途中の分が入った
 
 エージェントに「今月ここまでの支出は、先月の同じ時期と比べてどうか」と聞かれた想定で、MCP を呼ぶ。
@@ -180,7 +180,7 @@ $ pdp lint
   ✓ lint がきれいになる
 
 ## 1/2: エージェントに分析させる (Worker 経由の MCP)
-$ MCP get_context -> 6547 文字
+$ MCP get_context -> 6621 文字
   - 期間: 2026-01-01 〜 2026-12-31 (1015 行)
   - 期間: 2026-01-01 〜 2026-12-31 (358 行)
   - 期間: 2026-01-01 〜 2026-12-30 (514 行)
@@ -275,14 +275,14 @@ $ pdp sql SELECT title, COUNT(*) AS n FROM calendar.events GROUP BY ALL ORDER BY
 
 ## 振り返り: 何が起きたかは Iceberg のスナップショットに残っている
 $ pdp history finance.transactions (12 月の分)
-  2026-12-07T15:13:37  append    +27   -0    計 982   money_2026-12.csv
-  2026-12-07T15:13:40  overwrite +0    -27   計 955   外した money_2026-12.csv
-  2026-12-07T15:13:40  append    +92   -0    計 1047  money_2026-12_full.csv
+  2026-12-08T07:24:23  append    +27   -0    計 982   money_2026-12.csv
+  2026-12-08T07:24:26  overwrite +0    -27   計 955   外した money_2026-12.csv
+  2026-12-08T07:24:27  append    +92   -0    計 1047  money_2026-12_full.csv
   ほか、入れ直し (reprocess) が 22 スナップショット
 $ pdp catalog
-  calendar.events           514 行    1 スナップショット  最終取り込み 2026-12-07T15:13:53 (calendar_2026.csv)
-  finance.transactions     1047 行   36 スナップショット  最終取り込み 2026-12-07T15:13:46 (money_2026-11.csv)
-  health.daily              358 行   34 スナップショット  最終取り込み 2026-12-07T15:13:49 (health_2026-11.csv)
+  calendar.events           514 行    1 スナップショット  最終取り込み 2026-12-08T07:24:42 (calendar_2026.csv)
+  finance.transactions     1047 行   36 スナップショット  最終取り込み 2026-12-08T07:24:33 (money_2026-11.csv)
+  health.daily              358 行   34 スナップショット  最終取り込み 2026-12-08T07:24:38 (health_2026-11.csv)
 $ POST /ingest -> 200
   ✓ もう一度取り込んでも何も変わらない (忘れたファイルも入らない)
 

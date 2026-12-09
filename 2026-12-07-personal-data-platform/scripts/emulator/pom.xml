@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Iceberg の REST カタログのテスト用サーバ (RESTCatalogServer) を動かすための依存一式。
      Docker の apache/iceberg-rest-fixture と同じものを、Docker なしで java -cp で起動する。
-     mvn -q -f scripts/emulator/pom.xml dependency:copy-dependencies -DoutputDirectory=.emulator/rest-catalog/lib -->
+     up.sh が取ってくる。手で取るなら (outputDirectory は絶対パスにする。相対だと scripts/emulator/ の下になる):
+     mvn -q -f scripts/emulator/pom.xml dependency:copy-dependencies -DoutputDirectory="$PWD/.emulator/rest-catalog/lib" -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>local.pdp</groupId>

@@ -6,7 +6,9 @@
 
 Iceberg のテーブル (メタデータとデータファイル) をそのままコピーする方法もある。ただ、S3 Tables はデータの置き場所を自分で管理するので、外で作ったテーブルを持ち込みにくい。カタログをまたいでスナップショットの履歴を持ち込むのも面倒になる。
 
-そこで、テーブルではなく元ファイル (`inbox/`) を移し、移行先で取り込みをやり直す。取り込みは冪等で、元ファイルとパイプラインのハッシュをスナップショットに残しているので、同じ State が再現できる。失うのは、ローカルでのスナップショットの日時だけ。
+そこで、テーブルではなく元ファイル (`inbox/`) を移し、移行先で取り込みをやり直す。取り込みは冪等で、元ファイルとパイプラインのハッシュをテーブルの台帳 (プロパティの `pdp.files`) とスナップショットに残しているので、同じ State が再現できる。
+
+失うものは 2 つある。ローカルでのスナップショットの日時と、`pdp forget` で外したという記録 (台帳の `pdp.forgotten`)。移行先には台帳がないので、forget したファイルが `inbox/` に残っていると、移行先では入ってしまう。差し替えのファイルと行が重なれば、重なった方で取り込みが止まり、やり直しても直らない。そこで `migrate.sh` は、何かを書く前に、ローカルで forget したのと同じ中身のファイルが `inbox/` に残っていないかを確かめ、残っていれば止まる。そのファイルを `inbox/` の外に移してから実行し直す。
 
 これは設計の確認にもなる。**元ファイルとパイプライン (コード) と context (意味) があれば、テーブルはいつでも作り直せる。** だから元ファイルも State として、オブジェクトストレージの raw に置く。
 
@@ -14,6 +16,7 @@ Iceberg のテーブル (メタデータとデータファイル) をそのま�
 
 `scripts/migrate.sh <profile>` が順にやる。
 
+0. 確認: `profiles/<profile>.env` と違う値の `PDP_*` が export されていないか (profile は環境変数にない値だけを足すので、残っていると移行先がすり替わる)。ローカルで forget したファイルが `inbox/` に残っていないか
 1. `pdp push-raw`: ローカルの `inbox/` を、移行先の raw (`PDP_RAW`、例: `s3://<bucket>`) の `inbox/` に上げる。中身が同じものは上げない
 2. `pdp ingest`: raw から取り込み直す。一覧とハッシュは DuckDB の `read_blob` で取るので、ローカルでもオブジェクトストレージでも同じコード
 3. `pdp sync-docs`: 列の説明を Iceberg の列の doc に写す
@@ -134,7 +137,7 @@ S3 Tables はスナップショットを既定で 120 時間 (5 日) しか残�
 要る権限の目安:
 
 - `s3tables:` CreateTableBucket、ListTableBuckets、GetTableBucket、CreateNamespace、ListNamespaces、GetNamespace、CreateTable、ListTables、GetTable、GetTableMetadataLocation、UpdateTableMetadataLocation、GetTableData、PutTableData、PutTableMaintenanceConfiguration (スナップショットを延ばすとき) (片付けに DeleteTable、DeleteNamespace、DeleteTableBucket)
-- `s3:` CreateBucket、PutBucketPublicAccessBlock、ListBucket、GetObject、PutObject (片付けに DeleteObject、DeleteBucket)
+- `s3:` CreateBucket、PutBucketPublicAccessBlock、GetBucketPublicAccessBlock (かけたことを読んで確かめる)、ListBucket、GetObject、PutObject (片付けに ListBucketVersions、DeleteObject、DeleteObjectVersion、DeleteBucket。古い版と削除マーカーまで消すので)
 - `sts:GetCallerIdentity`
 
 片付け (テーブル、名前空間、テーブルバケット、raw のバケットを消す):

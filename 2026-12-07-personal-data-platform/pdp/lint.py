@@ -109,6 +109,8 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
         warn("catalog", f"テーブル {name} が context にない。エージェントには見せない (context/model.yaml に足す)")
 
     for p in ingest.pipelines(ctx):
+        if p.dataset is None:
+            err(f"pipelines/{p.path.name}", f"context/model.yaml に {p.table} のデータセットがない")
         if p.table not in physical:
             continue
         files, _ = ingest.file_state(cat.load_table(p.table))
@@ -119,8 +121,6 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
                 f"{len(stale)} ファイルが、いまのパイプラインと違う版で入っている ({', '.join(stale[:3])}{' など' if len(stale) > 3 else ''})。"
                 "パイプラインを直したのなら pdp ingest --reprocess で入れ直す。動いているもの (コンテナ) が古いなら、先にデプロイする",
             )
-        if p.dataset is None:
-            err(f"pipelines/{p.path.name}", f"context/model.yaml に {p.table} のデータセットがない")
 
     ds_names = {ds["name"] for ds in ctx.datasets}
     for c in ctx.caveats:
@@ -145,7 +145,10 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
         if end and end < start:
             err(cw, "period の to が from より前")
         if c["action"] == "exclude":
-            tf = ctx.time_field(ds)
+            try:
+                tf = ctx.time_field(ds)
+            except ValueError:
+                continue  # 時刻の列がないことは、データセットの検査で知らせている
             cond = f"{tf} >= DATE '{start}'" + (f" AND {tf} <= DATE '{end}'" if end else "")
             try:
                 n = con.sql(f"SELECT COUNT(*) FROM {ds['source']} WHERE {cond} AND ({c['exclude_where']})").fetchall()[
@@ -169,10 +172,14 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
         if a["source"] not in physical or b["source"] not in physical:
             continue
         on = " AND ".join(f"a.{x} = b.{y}" for x, y in zip(r["from_columns"], r["to_columns"]))
-        total, matched = con.sql(
-            f"SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM model.{b['name']} b WHERE {on})) "
-            f"FROM model.{a['name']} a"
-        ).fetchall()[0]
+        try:
+            total, matched = con.sql(
+                f"SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM model.{b['name']} b WHERE {on})) "
+                f"FROM model.{a['name']} a"
+            ).fetchall()[0]
+        except Exception as e:  # noqa: BLE001  model の VIEW が作れなかった (データセットの検査で知らせている) など
+            err(rw, f"確かめられない: {e}")
+            continue
         info(rw, f"{a['name']} の {matched}/{total} 行に相手がいる")
 
     for q in ctx.queries:

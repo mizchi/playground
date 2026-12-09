@@ -50,6 +50,11 @@ def main() -> int:
                 break
             except httpx.HTTPError:
                 time.sleep(0.5)
+        else:
+            logs = subprocess.run(["docker", "logs", "--tail", "30", NAME], capture_output=True, text=True, check=False)
+            raise SystemExit(
+                f"{image} が 60 秒で起きなかった ({URL}/healthz)。コンテナのログ:\n{logs.stdout}{logs.stderr}"
+            )
         print(f"# {image}\n\n起動まで {time.time() - t0:.1f} 秒、/healthz: {health}")
 
         ctx, n_dec, n_cal, title = asyncio.run(
