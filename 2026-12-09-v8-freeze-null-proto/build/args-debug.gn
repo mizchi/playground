@@ -1,0 +1,13 @@
+# Debug d8 (DCHECK 有効) with Intl and Temporal, for mjsunit and test262.
+is_debug = true
+is_component_build = false
+# 行番号だけのデバッグ情報にして、リンクとディスクを軽くする
+symbol_level = 1
+# test262 を全部流すため Intl と Temporal を有効にする (WebAssembly は切ったまま)
+v8_enable_i18n_support = true
+v8_enable_temporal_support = true
+v8_enable_webassembly = false
+v8_use_external_startup_data = false
+use_remoteexec = false
+use_siso = false
+treat_warnings_as_errors = false
