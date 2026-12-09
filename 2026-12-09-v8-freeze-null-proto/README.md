@@ -201,7 +201,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 
 - **場所**: `src/objects/js-objects.cc:4957` (`PreventExtensionsWithTransition` の slow path)。同じ TODO が `:4760` (sloppy arguments の preventExtensions) にもある。
 - **案**: キャッシュのキーを (元の辞書 Map, integrity level, 新しい elements kind) にし、`Map::Copy` の結果を使い回す。置き場所の候補は 2 つある。
-  - 元の Map の TransitionArray にある side-step transition (`src/objects/transitions.h:30`) に、`kFrozen`、`kSealed`、`kNonExtensible` の 3 種を足す。side-step transition は CloneObjectIC や `Object.assign` が使っている、遷移木とは別のキャッシュである。辞書 Map も、プロトタイプ遷移のために TransitionArray を持てる (`TransitionsAccessor::PutPrototypeTransition` は back pointer のない Map が対象)。
+  - 元の Map の TransitionArray にある side-step transition (`src/objects/transitions.h:30`) に、`kFrozen`、`kSealed`、`kNonExtensible` の 3 種を足す。side-step transition は CloneObjectIC や `Object.assign` が使っている、遷移木とは別のキャッシュである。(当初ここに「辞書 Map もプロトタイプ遷移のために TransitionArray を持てる」と書いていたが、誤りだった。`TransitionsAccessor::PutPrototypeTransition` は辞書 Map では何もせずに返るので、既存のコードで辞書 Map が TransitionArray を持つことはない。5 章を参照。)
   - 最頻出の `slow_object_with_null_prototype_map` についてだけ、native context に frozen 版や sealed 版のスロットを足す。
 - **安全だと考える理由**:
   - 辞書 Map は descriptor を持たず、プロパティの中身はオブジェクト側の辞書にあるので、コピーした Map の内容は元の Map と integrity level だけで決まる。
@@ -261,7 +261,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 
 `JSObject::PreventExtensionsWithTransition` の slow path (辞書モードのオブジェクトが来たとき。main の `src/objects/js-objects.cc:4957`) で、毎回の `Map::Copy` をやめる。代わりに、新しく足した `GetNonExtensibleDictionaryMap` (パッチ後の `src/objects/js-objects.cc:4865`) で Map を選ぶ。
 
-- **キャッシュの置き場所**: 元の辞書 Map の TransitionArray にある side-step transition に、`kNonExtensibleDictionaryMap` という枠を 1 つ足した (`src/objects/transitions.h`)。ここにコピーした non-extensible な Map を弱参照で置き、次に同じ Map のオブジェクトが来たら使い回す。
+- **キャッシュの置き場所**: side-step transition に `kNonExtensibleDictionaryMap` という枠を 1 つ足し (`src/objects/transitions.h`)、元の辞書 Map に TransitionArray を作ってその枠を使う。ここにコピーした non-extensible な Map を弱参照で置き、次に同じ Map のオブジェクトが来たら使い回す。辞書 Map が TransitionArray を持つのは、このパッチが初めてである (5 章)。
   - side-step transition は CloneObjectIC や `Object.assign` のために既にある仕組みである。弱参照の Map の枠 (`kFirstMapIdx`〜`kLastMapIdx`) に足しただけなので、GC やヒープ検証の扱いは既存の枠と同じになる。
   - 枠は preventExtensions、seal、freeze で共通の 1 つにした。辞書モードでは、3 つの違いが Map に出ないからである (下の「安全だと考える理由」)。
   - freeze したオブジェクトがすべて消えれば、コピーした Map も GC で回収される。
@@ -269,7 +269,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 - **キャッシュを使う前の確認**: 取り出した Map が、元の Map から作ったものとまだ一致するかを確かめる (`IsReusableNonExtensibleDictionaryMap`)。見るのは、プロトタイプ、constructor、instance type とサイズ、bit_field、elements kind である。念のための防御である。
 - **対象を絞った**: instance type が `JS_OBJECT_TYPE` の普通のオブジェクトだけを対象にし、prototype Map と read-only 領域の Map は外した。配列、関数、arguments、Error、API オブジェクト、String wrapper などは今までどおり毎回コピーする。sloppy arguments 用のもう 1 つの TODO (`:4760`) も手を付けていない。
 - **フラグ**: `--share-non-extensible-dictionary-maps` (既定は有効) で切り替えられる。`--no-...` を付ければ元の動作になる。
-- TODO(adamk) の案は「NormalizedMapCache を non-extensible な Map にも広げる」だった。NormalizedMapCache は fast mode の Map をキーにしたキャッシュで、GC のたびに空になる。今回の問題は、すでに辞書モードの Map (`slow_object_with_null_prototype_map` など) から先のコピーなので、元の Map 自体にぶら下げるほうが素直だと判断した。
+- TODO(adamk) の案は「NormalizedMapCache を non-extensible な Map にも広げる」だった。NormalizedMapCache は fast mode の Map をキーにした 64 エントリの direct-mapped なキャッシュで、値の Map を弱参照で持つ (`src/objects/map.h:1321`)。今回の問題は、すでに辞書モードの Map (`slow_object_with_null_prototype_map` など) から先のコピーなので、元の Map 自体にぶら下げるほうが素直だと判断した。ただし、元の Map が NormalizedMapCache に入っている場合の扱いを見落としていた (5 章)。
 
 ### 安全だと考える理由
 
@@ -307,7 +307,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
   - パッチ版で失敗が 0 件だったので、このビルドのベースラインは作っていない。
 - debug ビルドについて:
   - `is_debug = true` で、DCHECK と debug code とヒープ検証が有効になる。Intl と Temporal は有効、WebAssembly は外した (`build/args-debug.gn`)。ベースラインとパッチ版を同じ設定でビルドした。
-  - 6 回の実行のどれでも、DCHECK や CHECK の失敗、クラッシュ、タイムアウトは 1 件もなかった。
+  - 6 回の実行のどれでも、DCHECK や CHECK の失敗、クラッシュ、タイムアウトは 1 件もなかった。ただし slow DCHECK (`v8_enable_slow_dchecks`) は有効にしていなかった。V8 の CI の debug bot は有効にしており、パッチはその 1 つに反する (5 章の「見落とし 1」)。
   - mjsunit で両方に共通して落ちる 4 件は、WebAssembly を外したことによる 2 テスト × 2 variant である。release で Intl のために落ちた 2 件は、Intl を有効にしたので通った。
   - ベースラインとパッチ版の違いは、新しい回帰テスト (ベースラインでだけ失敗) だけだった。test262 の結果は、両方とも失敗 0 件で同じだった。
   - 件数が release と少し違うのは、status ファイルが飛ばすテストが変わるからである (`mode == debug` や `no_i18n` の条件)。たとえば freeze 関連の 352 件が 350 件になったのは、`regress/regress-create-exception` が debug では SKIP になっているためである。
@@ -391,7 +391,85 @@ PRESUBMIT_ALLOW_DUPLICATE_CL=1 PRESUBMIT_SKIP_NETWORK=1 python3 ../depot_tools/p
   --description_file ../../patches/0001-commit-message.txt --upstream origin/main
 ```
 
-## 5. 回避策 (ユーザー側)
+## 5. 見直し: なぜ今まで直っていなかったか、何を見落としていたか
+
+4 章の数字は大きく、出す前に「速くなりすぎていないか」を確かめた。V8 の履歴と過去のレビューを読み、パッチが前提にしていたことを洗い直した。
+
+### 結論
+
+- 大筋は「優先度が低いまま残っていた」で合っている。2013 年に TODO として後回しにされ、その後この TODO に手を付けた変更はない (名前の変更や handle 化などで周りのコードは何度も書き換えられている)。Gerrit を検索した範囲では、この TODO を直そうとした CL (進行中のものも、却下されたものも) は見つからなかった。
+- 速くなった理由は特殊なものではない。fast mode のオブジェクトなら freeze しても受けられる扱い (Map の共有、monomorphic な IC) を、辞書モードにも広げただけである。
+  - 読み出しの 13.6 → 1.9 ns は、IC が megamorphic から monomorphic に戻った分である。上流でも同じ種類の遅さ (オブジェクトごとに辞書 Map ができて megamorphic になる) が、2026-09 に vitest で store が 7 倍遅くなる問題として報告され、バグとして直されている (`d6fd1b3dd`。原因は NormalizedMapCache の衝突で、今回とは別の経路)。
+  - 生成の 300 → 100 ns は、オブジェクトごとの `Map::Copy` がなくなった分である。Map は old space に確保される。100 万個を作って freeze すると、ベースラインは old space に 34 MB の Map を積んで major GC が 1 回走り、パッチ版では 0 回だった (`--trace-gc`、release の d8)。
+- ただし、見落としが 2 つあった。
+  1. **NormalizedMapCache に入っている辞書 Map に遷移を付けていた。** V8 には「キャッシュから取り出した正規化 Map は、新しく作った正規化 Map とビット単位で一致する」ことを確かめる slow DCHECK があり、パッチはこれに反する。テストに使った debug ビルドは slow DCHECK を有効にしていなかったので、見つからなかった。V8 の CI の debug bot は slow DCHECK を有効にしている。
+  2. **リテラルの場合は、上流に別の解がすでにある。** `--fast-null-proto-literals` (2026-11、既定は off で Finch で試験中) を有効にすると、`Object.freeze({__proto__: null, ...})` はパッチなしでも Map を共有し、読み出しはパッチより速い。パッチでしか直らないのは、`Object.create(null)` に後からプロパティを足したものと、`delete` などで辞書モードになったものである。
+
+### この実装になっていた理由 (履歴)
+
+| 時期 | コミット / レビュー | 内容 |
+|---|---|---|
+| 2010-09 | `cfbc1eed9` "Prevent modification of cached normalized maps" | 正規化した辞書 Map をキャッシュして、無関係なオブジェクトで共有するようになった。共有された Map に、特定のオブジェクトにしか当てはまらないもの (当時は IC の stub) を付けてはいけない、というルールができた (`is_shared` ビット。今の main にこのビットはなく、代わりに下の「見落とし 1」の slow DCHECK が同じ前提を確かめている)。 |
+| 2013-05 | `648e99e30` / `36e91242f` "Make Object.freeze fast" (codereview 14888005) | fast mode の freeze を遷移で共有するようにした。辞書モードの経路は「`map()->Copy()` + TODO(adamk)」としてこのとき書かれた。レビューで adamk は、NormalizedMapCache に入れなかった理由を「この用途で Map を詰め込むと、重要なケースを遅くするかもしれない」と書いている。このキャッシュは Map の簡単なハッシュで引く 64 エントリの表で、等価でない Map が来ると上書きされる。 |
+| 2014-12 | `4fa7ae1c0` "Optimize Object.seal and Object.preventExtensions" (codereview 776143005) | seal と preventExtensions も同じ仕組みにした。辞書モードの経路は `SlowCopyForPreventExtensions` という名前になり、TODO はそのまま残った。レビューでは触れられていない。 |
+| 2016-10、2017-04 | `532c16eca`、`3f73fecb1` | `Object.create(null)` と `{__proto__: null}` を最初から辞書モードにした (1 章)。「null プロトタイプのオブジェクトは辞書として使われる」という想定なので、freeze された辞書はまれな組み合わせになる。 |
+| 2017-06 | `668194980` (v8:6450、codereview 2915863004) | 同じオブジェクトを freeze し直すたびに遷移が増えてメモリがリークする問題の修正。すでにその状態なら何もしないようにした (`TestIntegrityLevel`)。レビュアーは「十分な理由ができるまでは、これ以上最適化しなくてよい」と書いている。辞書モードのコピーには触れていない。 |
+| 2024-05〜10 | `4bec1839d` ほか | side-step transition が CloneObjectIC のために導入された。パッチが使った仕組みである。クラッシュなどのため、無効化と revert を何度か繰り返した (Gerrit 5584978、5625901、5886972)。無効化や revert の一部はリリースブランチにもマージされた (5584740、5630498、5890286 など)。2024-10 の reland (5912818) で有効に戻った。これが入るまでは、辞書 Map から派生した Map を覚えておく安い置き場所がなかった。 |
+| 2026-09 | `d6fd1b3dd` | NormalizedMapCache の衝突で、オブジェクトごとに辞書 Map ができて megamorphic になる問題の修正 (上記の vitest の件)。 |
+| 2026-11 | `ba8098869` `--fast-null-proto-literals` (Gerrit 8476491) | `{__proto__: null, a: 1}` を fast mode で作るフラグ。レビューでは「null プロトタイプを辞書モードにしたのは、辞書として使うオブジェクトで Map が爆発しないようにするための意図的な設計だった」と指摘があり、すぐ切れるようにフラグにして、既定 off で Finch で試すことになった。 |
+| 2026-10〜11 | `7587a107c`、`f97a9a89c`、`4fa369bdc` ほか | non-extensible な Map と MapUpdater、正規化のまわりの修正が続いている (nonextensible-applies-to-private 提案の実装に伴うもの)。 |
+
+まとめると、
+
+- この形は、2013 年に「NormalizedMapCache を汚したくない」という理由で後回しにされた。
+- その後、null プロトタイプのオブジェクトが辞書モードになったことで、「freeze された辞書」は想定外の使い方になった。
+- 直すのに向いた仕組み (side-step transition) が入ったのは 2024 年で、その仕組み自体もしばらく不安定だった。
+
+side-step transition の置き場所を変える WIP の CL (7544498、6652168) もあるが、2026-02 から更新がない。
+
+### 見落とし 1: キャッシュされた正規化 Map に遷移を付けた
+
+`Map::Normalize` (`src/objects/map.cc:1381`) は、`ENABLE_SLOW_DCHECKS` のとき、NormalizedMapCache から取り出した Map をその場で作った正規化 Map と memcmp で比べる。比較から外しているのは、dependent code と prototype validity cell、それに prototype Map の PrototypeInfo だけである。prototype Map でない Map では、遷移を持つフィールド (`transitions_or_prototype_info_`) も比べる。
+
+パッチは、元の辞書 Map に TransitionArray を作って side-step transition を置く。元の Map が NormalizedMapCache に入っている正規化 Map だと、この比較に引っかかる。そうなるのは、`delete` で辞書モードになったオブジェクトや、slow path の freeze で正規化されたオブジェクトである。同じ形の別のオブジェクトを正規化したとき (キャッシュに当たったとき) に、比較が失敗するはずである。
+
+- 4 章の debug ビルド (`build/args-debug.gn`) は `v8_enable_slow_dchecks` を有効にしていなかった。V8 の CI の debug bot は有効にしている (`infra/mb/mb_config.pyl` の `debug_bot` mixin。`V8 Linux64 - debug builder` もこれを使う)。
+- 既存のコードで、辞書 Map に TransitionArray を付けるものはない。プロトタイプ遷移 (`TransitionsAccessor::PutPrototypeTransition`) は辞書 Map では何もせずに返り、CloneObjectIC も辞書 Map を対象にしない。パッチは、辞書 Map が遷移を持つ最初のケースになる。
+- 意味の上では問題ないと考える。付けた遷移は「この Map の non-extensible 版」で、元の Map だけで決まり、その Map を持つどのオブジェクトにも当てはまる。2010 年のルールが禁じたのは、特定のオブジェクトにしか当てはまらないものを共有 Map に付けることだった。
+- 直し方の案: slow DCHECK の比較から、prototype Map 以外でも `transitions_or_prototype_info_` を外し、代わりに「普通の遷移は 0 個」であることを確かめる。別案として、NormalizedMapCache に入りうる Map を対象から外す方法もあるが、キャッシュに入っているかを安く判定する方法がない (2010 年の変更が `Contains` での判定をやめた理由もそこにある)。
+
+(slow DCHECK を有効にした debug ビルドで、再現と修正の確認を進めている。結果はこの節に追記する。)
+
+### 見落とし 2: リテラルは `--fast-null-proto-literals` で解ける
+
+`--fast-null-proto-literals` (1 章の表) は、`{__proto__: null, a, b, c}` のように形がリテラルで分かるものを、最初から fast mode で作る。fast mode のオブジェクトの freeze は遷移で共有されるので、このフラグがあれば `Object.freeze({__proto__: null, ...})` は、パッチなしでも Map を共有する。
+
+ベースラインとパッチ版を、それぞれフラグなしとフラグありで測った (release の d8。debug ビルドと並行して測ったので数字はぶれている。傾向だけを見る)。
+
+| 作り方 | ベースライン | ベースライン + フラグ | パッチ | パッチ + フラグ |
+|---|---|---|---|---|
+| `Object.freeze({__proto__: null, a, b, c})`: 生成 ns / 読み出し ns (1000 個) / Map の数 | 275 / 11.9 / 1000 | 59 / 0.84 / 1 | 89 / 2.85 / 1 | 59 / 0.81 / 1 |
+| `Object.freeze(Object.create(null) + a,b,c)`: 同上 | 367 / 18.2 / 1000 | 351 / 15.9 / 1000 | 191 / 1.88 / 1 | 179 / 2.95 / 1 |
+
+- リテラルの場合、フラグのほうが速い。オブジェクトが fast mode のままなので、読み出しは辞書の探索にならない。
+- `Object.create(null)` にあとからプロパティを足した場合は、フラグでは変わらない。パッチでしか直らない。`delete` で辞書モードになったものも同じである。
+- フラグは既定 off で、Finch での試験中である。既定で有効になれば、パッチの対象は上の残りの場合だけになる。
+
+### 確認して問題がなかったこと
+
+- 最適化コンパイラが non-extensible な Map から推論するのは、「空のプロパティ領域や空の elements は空のまま」ということだけである (`src/compiler/access-info.cc:433` `ObjectMayHaveElements`、`:447` `ObjectMayHaveOwnProperties`)。Map を共有しても、オブジェクトごとに成り立つ。
+- Map をその場で書き換える処理 (プロトタイプの設定、elements kind の変更、`is_extensible` を落とす処理など) を洗い出した。どれも新しく作った Map か prototype Map が対象で、共有した non-extensible な辞書 Map を書き換えるものはなかった。
+- side-step transition をたどるのは、`MapUpdater` のフィールド型の更新 (`src/objects/map-updater.cc:1302`) と遷移木の deprecate (`src/objects/map.cc:718`) である。どちらも fast mode の Map の遷移木を根からたどるので、辞書 Map には届かない。
+- ヒープ検証の side-step transition のチェック (`TransitionsAccessor::IsConsistentWithBackPointers`) は、遷移先の in-object プロパティの数が元と同じことを求める。`Map::Copy` はこの値を引き継ぐので成り立つ。
+- CloneObjectIC は辞書 Map を対象にしない (`GetCloneModeForMapPreCheck` の `OnlyHasSimpleProperties`)。既存の side-step transition と枠を取り合うことはない。
+
+### upstream に出すなら
+
+- slow DCHECK の扱いを直したうえで、キャッシュされた正規化 Map を通るケースを回帰テストに足す (`NormalizedMapCacheHit` を追加した)。slow DCHECK を有効にした debug ビルドで mjsunit を流し直す。
+- CL の説明に `--fast-null-proto-literals` との関係を書く。リテラルはそちらに任せ、`Object.create(null)` と `delete` で辞書モードになったものを補う、という位置づけになる。
+- side-step transition は 2024 年に何度も無効化された仕組みで、辞書 Map に遷移を付けるのは前例がない。いきなり CL を送るより、先に crbug で数字を添えて issue を立て、方針 (side-step transition を使うか、別のキャッシュにするか) を相談するのが安全である。
+
+## 6. 回避策 (ユーザー側)
 
 - 辞書として使う (キーが動的な) なら `Map` を使う。`Object.create(null)` で作ったものを freeze しない。
 - null プロトタイプのレコードを freeze したいときは、`const NP = Object.create(null)` を 1 個だけ作り、`Object.create(NP)` にプロパティを足してから freeze する。
