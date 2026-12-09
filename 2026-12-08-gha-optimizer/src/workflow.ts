@@ -74,7 +74,7 @@ export function workflowYaml(plan: Plan, cloud: CloudModel, emu: EmulationOption
       - uses: actions/cache@v4${when}
         with:
           path: .npm-cache
-          key: npm-v1
+          key: npm-\${{ hashFiles('package-lock.json') }}
       - run: npm ci --no-audit --no-fund${when}${emulatedSetup}
       - id: ${STEP.test}${when}
         run: |

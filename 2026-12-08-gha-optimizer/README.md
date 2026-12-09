@@ -32,6 +32,14 @@ results/races/    ジョブごとの遅れを入れて同時に走らせた記�
 
 ## 動かし方
 
+actrun は [mizchi/actrun#45](https://github.com/mizchi/actrun/pull/45) の入った main（0c70cec 以降）を使う。npm の 0.32.0 では setup-node で止まるので、emulator は `ACTRUN_BIN` がないと 0.32.x を断る（下の「actrun で当たったこと」）。main を JS にして渡す（moon が要る）:
+
+```bash
+git clone https://github.com/mizchi/actrun && cd actrun && git submodule update --init
+moon build --release src/cmd/actrun --target js && moon build --release src --target js && node scripts/bundle-js.js --no-minify
+export ACTRUN_BIN=$PWD/dist/actrun.js
+```
+
 ```bash
 npm install
 node src/fixture.ts                                  # work/repo にテスト用リポジトリを作る
@@ -73,7 +81,7 @@ npm test
 
 - **vitest の既定のワーカー数が、小さい runner で効く**。`vitest run` はワーカーをコア数 − 1 にするので、2 コアの runner では 1 ワーカーになり、1 コアの runner と同じ時間で倍の費用がかかる。4 コアでも `--maxWorkers=4` で 22% 縮んだ
 - **件数で分けると偏る**。`--shard`（パスのハッシュ順に件数で切る）で 4 つに分けると、いちばん長いジョブは 47.8s。履歴の時間で長いものから配ると 33.5s。名前順に件数で切ると、遅い領域がまとまって 57.6s（3 分割）
-- actrun のローカルの段取り（checkout、setup-node、cache、npm ci）は 1〜2s しかかからない。checkout はローカルの clone、setup-node はホストの node を使い、npm ci もこの環境では速い。実際の GitHub の段取りは、クラウドの側（下）で分布として足す
+- actrun のローカルの段取り（checkout、setup-node、cache、npm ci）は 1〜2s しかかからない。checkout はローカルの clone、setup-node はホストの node を使い、npm ci もこの環境では速い（cache は一度も当たっておらず、npm ci は毎回空の cache から。下の「actrun で当たったこと」）。実際の GitHub の段取りは、クラウドの側（下）で分布として足す
 
 **予測の誤差**（実行ごとに、その実行を除いた履歴から予測。`node src/cli.ts validate`）: 21 個の計画で、いちばん長いジョブの時間は平均 2.2%（最大 8%）。vitest の `--shard` の割り当ては、vitest と同じ計算（パスの sha1 の順に件数で切る）で 46 ジョブとも当たった。クラウドを合成した p90 は、下の 3 つの条件のどれでも ±3% に入った（キュー待ちは同じ乱数で引くので、差はジョブの時間の予測の誤差だけ）。
 
@@ -362,15 +370,23 @@ npm test
 - エミュレーションの GitHub API はローカルの代わり。本物の API には投げていない
 - 単価はコア数 × 分の相対値。実際の料金表は入れていない
 
-### actrun で当たったこと（0.32.0、npm の最新）
+### actrun で当たったこと
 
-- `actions/setup-node` の代わりに置く `node` のラッパーが、PATH の上で自分自身を `exec 'node'` して止まらなくなった（CPU 100% のまま）。`ACTRUN_NODE_BIN` に node の絶対パスを渡すと避けられる（`src/emulator.ts`）
+1〜6 の結果は npm の 0.32.0（最新）に、下の 2 つの回避策を入れて測った。
+
+- `actions/setup-node` の代わりに置く `node` のラッパーが、PATH の上で自分自身を `exec 'node'` して止まらなくなった（CPU 100% のまま）。`ACTRUN_NODE_BIN` に node の絶対パスを渡して避けた
 - `actions/cache` の `key` に `${{ hashFiles('package-lock.json') }}`、`path` に `${{ runner.temp }}` を書くと、入力が空になって `cache requires with.key` で落ちた。キーは固定の文字列、パスは相対パスにした
 - リポジトリは 0.32.1 だが、npm には 0.32.0 までしかない。main（0.32.1）でも上の 2 つは同じように起きた
 - 上の 2 つを直す PR を出し、main にマージされた（2026-12-09）: [mizchi/actrun#45](https://github.com/mizchi/actrun/pull/45)。`with:` の値の `${{ }}` を実行時に置き換えるようにした。shim は PATH 上で自分のディレクトリを飛ばして本物の node を探すようにした
   - レビューを受けて、`${{ }}` の中の `==`・`&&`・`||`・`!`、関数の引数、数値も GitHub と同じように評価するようにした
-  - この実験で使った npm の 0.32.0 には入っていない。ここでは `ACTRUN_NODE_BIN` と固定のキーで避けたまま
+- **main（0c70cec）で回避策を外して試した（2026-12-09）**。`ACTRUN_NODE_BIN` をやめ、cache の key を `npm-${{ hashFiles('package-lock.json') }}` にした（パスは相対のまま。下の「直していないこと」）
+  - `emulate lpt-linux-2c-x2-w2` を 6 回: setup-node は止まらずに進み、全ジョブ成功。key は `npm-5cd91e5c…` になった。package-lock.json から GitHub の `hashFiles` と同じ計算（ファイルの sha256 の sha256）をした値と一致した
+  - `race`: `queue-linux-2c-x2-status-lease10` は lane が status を出した（68.6s）。`--crash last` では報告役を失い、リースで手渡されたレーンが出した（79.0s）。watchdog も main の actrun で走り、status を見つけて何もせずに終わった
+  - actrun 自身の時間（ジョブの wall − ステップの合計）: main は 0.48〜0.66s、同じ時刻に 0.32.0（回避策あり）で同じ計画を 2 回走らせると 0.63〜0.87s。差はない。最初の 1 回だけ 1.72s かかった（VM の起動直後。cache の置き場の大きさは関係なかった。strace で、古い cache の項目を読んでいないことを見た）
+  - この確認の結果は `results/` に入れていない。予測の履歴は 0.32.0 で測ったものだけにしてある
+- **cache は、ジョブをまたいで一度も当たっていなかった**（0.32.0 でも main でも）。actrun は cache を `<cache-root>/<ワークスペースの絶対パス>/<key>` に置き、restore もそのパスの下しか探さない。emulator は `--workspace-mode tmp` で毎回新しいワークスペース（`ws-<時刻>`）を使うので、restore は毎回外れ、保存だけが溜まった（325 個、8.7G）。GitHub の cache の範囲はリポジトリとブランチなので、2 回目からは当たる。ここでは npm ci が 1.2s と短いので、結果への影響は小さい（クラウドの段取りは別に分布で足している）
 - 直していないこと:
+  - cache の範囲がワークスペースのパスごとで、tmp のワークスペースでは当たらない（上）
   - cache の保存はワークスペースの外（`runner.temp`）のパスを受け付けない
   - post の保存で対象ファイルが 1 つもないとジョブが落ちる（actions/cache は警告だけ）
   - `GITHUB_PATH` を書いた後のステップでは、ジョブの `env:` の `PATH` が消える

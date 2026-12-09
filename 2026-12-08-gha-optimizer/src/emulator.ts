@@ -120,7 +120,18 @@ export interface RaceRun {
 }
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-const actrun = join(root, 'node_modules/.bin/actrun');
+// The emulation needs mizchi/actrun#45 (main 0c70cec or later): before it, the setup-node shim
+// loops on itself and actions/cache's key loses its ${{ }}. No release on npm has it yet, so
+// ACTRUN_BIN names a build of main; the npm one (0.32.x) is refused rather than left to hang.
+const actrun = process.env.ACTRUN_BIN ?? join(root, 'node_modules/.bin/actrun');
+
+function checkActrun() {
+  if (process.env.ACTRUN_BIN) return;
+  const { version } = JSON.parse(readFileSync(join(root, 'node_modules/@mizchi/actrun/package.json'), 'utf8'));
+  const [major, minor, patch] = version.split('.').map(Number);
+  if (major === 0 && (minor < 32 || (minor === 32 && patch <= 1)))
+    throw new Error(`actrun ${version} lacks mizchi/actrun#45: set ACTRUN_BIN to a build of its main (see README)`);
+}
 
 function commitWorkflow(repo: string, yaml: string, watchdog?: string) {
   const dir = join(repo, '.github/workflows');
@@ -147,9 +158,8 @@ function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheR
     '--run-root', join(dir, 'runs'), '--workspace', join(dir, 'ws'), '--cache-root', cacheRoot, '--trust', '--workspace-mode', 'tmp'];
   const t0 = performance.now();
   return new Promise((resolve) => {
-    // actrun's setup-node shim runs `node` by name, which finds the shim itself and loops: give it the real one
     // its own process group, so that a cancellation can stop actrun and everything it started
-    const p = spawn('taskset', args, { cwd: repo, env: { ...process.env, ACTRUN_NODE_BIN: process.execPath }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const p = spawn('taskset', args, { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     onSpawn?.(p);
     const log: Buffer[] = [];
     p.stdout.on('data', (b) => log.push(b));
@@ -180,6 +190,7 @@ function runJob(repo: string, out: string, job: JobSpec, cores: number[], cacheR
 
 /** Run every job of the plan on emulated runners; returns when all have finished. */
 export async function emulate(plan: Plan, cloud: CloudModel, repo: string, out: string, cacheRoot: string): Promise<EmulatedRun> {
+  checkActrun();
   if (plan.jobs.some((j) => j.queue)) throw new Error(`${plan.name}: queue plans need race (their jobs share the work)`);
   commitWorkflow(repo, workflowYaml(plan, cloud));
   mkdirSync(out, { recursive: true });
@@ -225,6 +236,7 @@ export async function emulate(plan: Plan, cloud: CloudModel, repo: string, out: 
  * delays[i].setupMs after its local setup. Queue jobs take files from a coordinator in `order`.
  */
 export async function race(plan: Plan, cloud: CloudModel, repo: string, out: string, cacheRoot: string, delays: Delay[], order: string[], draw: RaceRun['draw'], crash?: Crash, watchdogQueueMs = 0): Promise<RaceRun> {
+  checkActrun();
   const machine = availableParallelism();
   const need = plan.jobs.reduce((a, j) => a + runnerOf(cloud, j.runner).cores, 0);
   if (need > machine) throw new Error(`${plan.name} needs ${need} cores at once, this machine has ${machine}`);
