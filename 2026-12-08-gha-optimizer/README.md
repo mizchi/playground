@@ -366,7 +366,12 @@ npm test
 
 - `actions/setup-node` の代わりに置く `node` のラッパーが、PATH の上で自分自身を `exec 'node'` して止まらなくなった（CPU 100% のまま）。`ACTRUN_NODE_BIN` に node の絶対パスを渡すと避けられる（`src/emulator.ts`）
 - `actions/cache` の `key` に `${{ hashFiles('package-lock.json') }}`、`path` に `${{ runner.temp }}` を書くと、入力が空になって `cache requires with.key` で落ちた。キーは固定の文字列、パスは相対パスにした
-- リポジトリは 0.32.1 だが、npm には 0.32.0 までしかない。0.32.1 で直っているかは確かめていない
+- リポジトリは 0.32.1 だが、npm には 0.32.0 までしかない。main（0.32.1）でも上の 2 つは同じように起きた
+- 上の 2 つを直す PR を出した: [mizchi/actrun#45](https://github.com/mizchi/actrun/pull/45)。`with:` の値の `${{ }}` を実行時に置き換えるようにした。shim は PATH 上で自分のディレクトリを飛ばして本物の node を探すようにした
+- 直していないこと:
+  - cache の保存はワークスペースの外（`runner.temp`）のパスを受け付けない
+  - post の保存で対象ファイルが 1 つもないとジョブが落ちる（actions/cache は警告だけ）
+  - `GITHUB_PATH` を書いた後のステップでは、ジョブの `env:` の `PATH` が消える
 
 ## 次の一歩
 
