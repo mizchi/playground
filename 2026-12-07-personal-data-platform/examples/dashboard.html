@@ -567,8 +567,8 @@ function tile(t, notes) {
     return n + 1;
   });
   // 月の一部しか期間に入らないときは、入る日を書き、前の月とは比べない
-  const a = ymd(t.covered.from).d, b = ymd(t.covered.to).d;
-  const partial = !t.partial ? "" : a === 1 ? ` (${b} 日まで)` : a === b ? ` (${a} 日)` : ` (${a}〜${b} 日)`;
+  const a = t.covered && ymd(t.covered.from).d, b = t.covered && ymd(t.covered.to).d;
+  const partial = !t.partial || !t.covered ? "" : a === 1 ? ` (${b} 日まで)` : a === b ? ` (${a} 日)` : ` (${a}〜${b} 日)`;
   const note = text => h("div", { class: "delta" }, h("span", { class: "vs" }, text));
   let delta;
   if (t.value == null) delta = note("この月の記録がない");

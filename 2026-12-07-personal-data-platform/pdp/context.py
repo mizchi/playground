@@ -262,7 +262,7 @@ def _overlaps(c: dict, start: dt.date | None, end: dt.date | None) -> bool:
 
 def _uses(m: dict, column: str) -> bool:
     """metric の式と filter に column が出てくるか。大文字小文字は区別しない (DuckDB の名前と同じ)。"""
-    return _mentions({column}, m["expression"]["sql"] + " " + m.get("filter", ""))
+    return _mentions({column}, m["expression"]["sql"] + " " + (m.get("filter") or ""))  # filter: が空なら None
 
 
 def compile_metric(ctx: Context, name: str, by=(), start=None, end=None, where: str | None = None) -> Compiled:

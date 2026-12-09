@@ -214,6 +214,7 @@ class Dashboard:
         self.ctx, self.con, self.spec = ctx, con, spec
         self.allowed = agent_relations(ctx, cat)
         self.errors: list[str] = []
+        self.spans: dict[str, tuple[dt.date, dt.date]] = {}  # データセットごとの最初と最後の日 (bounds が入れる)
         # 取り込む前のデータセットや、VIEW が作れないデータセットは model.* にない (pdp lint が知らせる)
         self.views = {
             v for (v,) in con.sql("SELECT view_name FROM duckdb_views() WHERE schema_name = 'model'").fetchall()
@@ -278,8 +279,21 @@ class Dashboard:
                 continue
             a, b = self.con.sql(f"SELECT MIN({tf}), MAX({tf}) FROM model.{ds['name']}").fetchall()[0]
             if a is not None:
+                self.spans[ds["name"]] = (a, b)
                 lo, hi = min(lo or a, a), max(hi or b, b)
         return (lo, hi) if lo else None
+
+    def clip(self, names, start: dt.date, end: dt.date) -> tuple[dt.date, dt.date]:
+        """期間を、metric のデータセットにデータのある日に縮める。
+
+        データセットごとに取り込んだ範囲が違う (健康は 15 日まで、家計は月末まで、など) ので、
+        欠けた月や週は、ページ全体の期間ではなくデータセットの範囲で決める。データの最後の日で測るので、
+        月末の数日に記録がないだけの月も、途中までに見える。
+        """
+        spans = [self.spans[ds["name"]] for ds in (self.ctx.metric(n)[0] for n in names) if ds["name"] in self.spans]
+        if not spans:
+            return start, end
+        return max(start, min(a for a, _ in spans)), min(end, max(b for _, b in spans))
 
     def _guard(self, title: str, f):
         try:
@@ -294,7 +308,8 @@ class Dashboard:
         series = _fill(self.rows(c.sql), start, end, "month")
         by_month = {p["x"]: p["v"] for p in series}
         last, prev = _month(end), _month(end, 1)
-        covered = max(start, last)  # この月のうち、期間に入る最初の日
+        a, b = self.clip([name], start, end)
+        covered = max(a, last)  # この月のうち、期間に入り、データもある最初の日
         # 添える注意は、比べる 2 か月に重なるものだけ
         cav = compile_metric(self.ctx, name, start=max(prev, start), end=end)
         return {
@@ -305,9 +320,9 @@ class Dashboard:
             "previous_month": prev.isoformat()[:7],
             "previous": by_month.get(prev.isoformat()),
             # 月の一部しか期間に入らなければ、その月の値は少ない日数のもの。前の月と比べない
-            "covered": {"from": covered.isoformat(), "to": end.isoformat()},
-            "partial": covered > last or end < _month_end(end),
-            "previous_partial": start > prev,
+            "covered": {"from": covered.isoformat(), "to": b.isoformat()} if covered <= b else None,
+            "partial": covered > last or b < _month_end(end),
+            "previous_partial": a > prev,
             "series": series,
             "sql": [{"metric": name, "sql": c.sql}],
             "excluded": [_caveat(x) for x in cav.excluded],
@@ -319,6 +334,8 @@ class Dashboard:
             return self.query(p["query"])
         series, sql, excluded, warnings = [], [], {}, {}
         grain = p["by"] in GRAINS
+        if grain:
+            start, end = self.clip(p["metrics"], start, end)
         whole = _whole(start, end, p["by"]) if grain else (start, end)
         for name in p["metrics"]:
             ds = self.dataset(name)
