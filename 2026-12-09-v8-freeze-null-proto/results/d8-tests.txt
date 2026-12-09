@@ -65,4 +65,24 @@ times (run-tests.py -j 4):
 debug build of d8 (2802 steps): 51 min 45 s with -j 5. The baseline rebuild after reverting the patch
   (1020 steps) took 115 min at nice 19 and -j 3 while the patched tests ran.
 
-## Not run: cctest, unittests, builds with WebAssembly.
+## 7. debug build with slow DCHECKs (build/args-debug-slow.gn = args-debug.gn + v8_enable_slow_dchecks = true,
+##    as the debug_bot mixin of infra/mb/mb_config.pyl). Patched source only; see README chapter 5.
+##    out/debug-slow-unfixed = the patch as in 1.-6., out/debug-slow = the patch plus the relaxed slow
+##    DCHECK in Map::Normalize (src/objects/map.cc) and the new NormalizedMapCacheHit case in the test.
+7a. new regression test + 175 freeze-related mjsunit files, --variants=default,stress --extra-flags=--verify-heap
+unfixed : 350 tests ran, 2 failed = object-prevent-extensions-dictionary-map x 2 variants:
+          "Fatal error in ../../src/objects/map.cc, line 1459
+           Debug check failed: 0 == memcmp(... fresh->address() + offset ... new_map->address() + offset ...,
+           Map::kSize - offset)" (the cached-normalized-map check in Map::Normalize).
+          The case DifferentSourceMapsDoNotMix of the original test already hits it.
+          With --no-share-non-extensible-dictionary-maps the unfixed d8 does not hit the DCHECK.
+fixed   : 350 tests ran, all tests succeeded
+7b. whole mjsunit, --variants=default,stress
+unfixed : 16601 tests ran, 6 failed = the 4 WebAssembly failures of 6b + object-prevent-extensions-dictionary-map x 2
+          (the same DCHECK). No existing mjsunit test hit it.
+fixed   : 16601 tests ran, 4 failed = the 4 WebAssembly failures of 6b. No "Debug check failed" / "Fatal error".
+times (run-tests.py -j 4): 7a 28 s / 27 s, 7b 13 min 44 s / 13 min 33 s.
+debug build with slow DCHECKs (2802 steps): 45 min 27 s with -j 4. Rebuild after the map.cc change: 1.5-2 min.
+test262 was not rerun on this build.
+
+## Not run: cctest, unittests, builds with WebAssembly, test262 with slow DCHECKs.

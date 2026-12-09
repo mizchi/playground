@@ -57,6 +57,12 @@ python3 tools/run-tests.py --outdir=out/full --variants=default,stress --exit-af
 # debug ビルド (DCHECK 有効) で同じテストを流す。ビルドに 50 分、テストに 75 分ほどかかる
 mkdir -p out/debug && cp ../../build/args-debug.gn out/debug/args.gn && buildtools/linux64/gn gen out/debug && third_party/ninja/ninja -C out/debug d8
 python3 tools/run-tests.py --outdir=out/debug --variants=default,stress --exit-after-n-failures=0 mjsunit test262
+# slow DCHECK も有効にした debug ビルド (V8 の CI の debug bot と同じ。5 章)。ビルドに 45 分、mjsunit に 14 分
+mkdir -p out/debug-slow && cp ../../build/args-debug-slow.gn out/debug-slow/args.gn && buildtools/linux64/gn gen out/debug-slow && third_party/ninja/ninja -C out/debug-slow d8
+python3 tools/run-tests.py --outdir=out/debug-slow --variants=default,stress --exit-after-n-failures=0 mjsunit
+# --fast-null-proto-literals との比較と、freeze したときの GC (5 章)
+out/baseline/d8 --allow-natives-syntax --fast-null-proto-literals ../../bench/d8-bench.js -- 'null|literal'
+out/baseline/d8 --trace-gc ../../bench/d8-freeze-gc.js
 # 計測 (ベースライン / パッチ / パッチを実行時に無効化)
 out/baseline/d8 --allow-natives-syntax ../../bench/d8-bench.js
 out/patched/d8 --allow-natives-syntax ../../bench/d8-bench.js
@@ -261,6 +267,8 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 
 `JSObject::PreventExtensionsWithTransition` の slow path (辞書モードのオブジェクトが来たとき。main の `src/objects/js-objects.cc:4957`) で、毎回の `Map::Copy` をやめる。代わりに、新しく足した `GetNonExtensibleDictionaryMap` (パッチ後の `src/objects/js-objects.cc:4865`) で Map を選ぶ。
 
+5 章の見直しのあと、`Map::Normalize` の slow DCHECK (`src/objects/map.cc`) を直す変更と、それを通る回帰テストのケース (`NormalizedMapCacheHit`) をパッチに足した。DCHECK だけの変更なので、release ビルドの動作と 4 章の計測値は変わらない。
+
 - **キャッシュの置き場所**: side-step transition に `kNonExtensibleDictionaryMap` という枠を 1 つ足し (`src/objects/transitions.h`)、元の辞書 Map に TransitionArray を作ってその枠を使う。ここにコピーした non-extensible な Map を弱参照で置き、次に同じ Map のオブジェクトが来たら使い回す。辞書 Map が TransitionArray を持つのは、このパッチが初めてである (5 章)。
   - side-step transition は CloneObjectIC や `Object.assign` のために既にある仕組みである。弱参照の Map の枠 (`kFirstMapIdx`〜`kLastMapIdx`) に足しただけなので、GC やヒープ検証の扱いは既存の枠と同じになる。
   - 枠は preventExtensions、seal、freeze で共通の 1 つにした。辞書モードでは、3 つの違いが Map に出ないからである (下の「安全だと考える理由」)。
@@ -313,7 +321,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
   - 件数が release と少し違うのは、status ファイルが飛ばすテストが変わるからである (`mode == debug` や `no_i18n` の条件)。たとえば freeze 関連の 352 件が 350 件になったのは、`regress/regress-create-exception` が debug では SKIP になっているためである。
   - かかった時間 (4 並列、ベースラインのみの単独実行): mjsunit 全体 9 分、test262 全体 63 分。パッチ版は、並行してベースラインを再ビルドしていたので遅く、それぞれ 15 分と 104 分だった。
 - かかった時間 (4 並列): mjsunit 全体は default だけなら 1 分、default + stress に `--verify-heap` を付けて 4 分だった。test262 全体は 1 回 8 分だった。結果の要約は `results/d8-tests.txt`。
-- 試していないもの: cctest / unittests、WebAssembly を有効にしたビルド、x64 以外のアーキテクチャ、V8 の CI にあるほかの variant。上流に送れば CI (CQ の dry run) で流れる。
+- 試していないもの: cctest / unittests、WebAssembly を有効にしたビルド、slow DCHECK 版での test262 (mjsunit は 5 章で流した)、x64 以外のアーキテクチャ、V8 の CI にあるほかの variant。上流に送れば CI (CQ の dry run) で流れる。
 
 ### 計測
 
@@ -400,10 +408,10 @@ PRESUBMIT_ALLOW_DUPLICATE_CL=1 PRESUBMIT_SKIP_NETWORK=1 python3 ../depot_tools/p
 - 大筋は「優先度が低いまま残っていた」で合っている。2013 年に TODO として後回しにされ、その後この TODO に手を付けた変更はない (名前の変更や handle 化などで周りのコードは何度も書き換えられている)。Gerrit を検索した範囲では、この TODO を直そうとした CL (進行中のものも、却下されたものも) は見つからなかった。
 - 速くなった理由は特殊なものではない。fast mode のオブジェクトなら freeze しても受けられる扱い (Map の共有、monomorphic な IC) を、辞書モードにも広げただけである。
   - 読み出しの 13.6 → 1.9 ns は、IC が megamorphic から monomorphic に戻った分である。上流でも同じ種類の遅さ (オブジェクトごとに辞書 Map ができて megamorphic になる) が、2026-09 に vitest で store が 7 倍遅くなる問題として報告され、バグとして直されている (`d6fd1b3dd`。原因は NormalizedMapCache の衝突で、今回とは別の経路)。
-  - 生成の 300 → 100 ns は、オブジェクトごとの `Map::Copy` がなくなった分である。Map は old space に確保される。100 万個を作って freeze すると、ベースラインは old space に 34 MB の Map を積んで major GC が 1 回走り、パッチ版では 0 回だった (`--trace-gc`、release の d8)。
+  - 生成の 300 → 100 ns は、主にオブジェクトごとの `Map::Copy` がなくなった分と考えられる (内訳は測っていない)。Map は old space に確保される。100 万個を作って freeze すると、ベースラインは old space に 34 MB の Map を積んで major GC が 1 回走り、パッチ版では 0 回だった (`--trace-gc`、release の d8)。
 - ただし、見落としが 2 つあった。
-  1. **NormalizedMapCache に入っている辞書 Map に遷移を付けていた。** V8 には「キャッシュから取り出した正規化 Map は、新しく作った正規化 Map とビット単位で一致する」ことを確かめる slow DCHECK があり、パッチはこれに反する。テストに使った debug ビルドは slow DCHECK を有効にしていなかったので、見つからなかった。V8 の CI の debug bot は slow DCHECK を有効にしている。
-  2. **リテラルの場合は、上流に別の解がすでにある。** `--fast-null-proto-literals` (2026-11、既定は off で Finch で試験中) を有効にすると、`Object.freeze({__proto__: null, ...})` はパッチなしでも Map を共有し、読み出しはパッチより速い。パッチでしか直らないのは、`Object.create(null)` に後からプロパティを足したものと、`delete` などで辞書モードになったものである。
+  1. **NormalizedMapCache に入っている辞書 Map に遷移を付けていた。** V8 には「キャッシュから取り出した正規化 Map は、新しく作った正規化 Map とビット単位で一致する」ことを確かめる slow DCHECK があり、パッチはこれに反していた。4 章の debug ビルドは slow DCHECK を有効にしていなかったので、見つからなかった。V8 の CI の debug bot は slow DCHECK を有効にしている。slow DCHECK 版をビルドして、パッチ自身の回帰テストがこの DCHECK で落ちることを確かめ、DCHECK 側を直した。
+  2. **リテラルの場合は、上流に別の解がすでにある。** `--fast-null-proto-literals` (2026-11 に入った。既定は off で、Finch で試す予定) を有効にすると、`Object.freeze({__proto__: null, ...})` はパッチなしでも Map を共有し、読み出しはパッチより速い。パッチでしか直らないのは、`Object.create(null)` に後からプロパティを足したものと、`delete` などで辞書モードになったものである。
 
 ### この実装になっていた理由 (履歴)
 
@@ -431,29 +439,50 @@ side-step transition の置き場所を変える WIP の CL (7544498、6652168) 
 
 `Map::Normalize` (`src/objects/map.cc:1381`) は、`ENABLE_SLOW_DCHECKS` のとき、NormalizedMapCache から取り出した Map をその場で作った正規化 Map と memcmp で比べる。比較から外しているのは、dependent code と prototype validity cell、それに prototype Map の PrototypeInfo だけである。prototype Map でない Map では、遷移を持つフィールド (`transitions_or_prototype_info_`) も比べる。
 
-パッチは、元の辞書 Map に TransitionArray を作って side-step transition を置く。元の Map が NormalizedMapCache に入っている正規化 Map だと、この比較に引っかかる。そうなるのは、`delete` で辞書モードになったオブジェクトや、slow path の freeze で正規化されたオブジェクトである。同じ形の別のオブジェクトを正規化したとき (キャッシュに当たったとき) に、比較が失敗するはずである。
+パッチは、元の辞書 Map に TransitionArray を作って side-step transition を置く。元の Map が NormalizedMapCache に入っている正規化 Map だと、この比較に引っかかる。そうなるのは、`delete` で辞書モードになったオブジェクトや、slow path の freeze で正規化されたオブジェクトである。同じ形の別のオブジェクトを正規化したとき (キャッシュに当たったとき) に、比較が失敗する。
 
 - 4 章の debug ビルド (`build/args-debug.gn`) は `v8_enable_slow_dchecks` を有効にしていなかった。V8 の CI の debug bot は有効にしている (`infra/mb/mb_config.pyl` の `debug_bot` mixin。`V8 Linux64 - debug builder` もこれを使う)。
 - 既存のコードで、辞書 Map に TransitionArray を付けるものはない。プロトタイプ遷移 (`TransitionsAccessor::PutPrototypeTransition`) は辞書 Map では何もせずに返り、CloneObjectIC も辞書 Map を対象にしない。パッチは、辞書 Map が遷移を持つ最初のケースになる。
 - 意味の上では問題ないと考える。付けた遷移は「この Map の non-extensible 版」で、元の Map だけで決まり、その Map を持つどのオブジェクトにも当てはまる。2010 年のルールが禁じたのは、特定のオブジェクトにしか当てはまらないものを共有 Map に付けることだった。
-- 直し方の案: slow DCHECK の比較から、prototype Map 以外でも `transitions_or_prototype_info_` を外し、代わりに「普通の遷移は 0 個」であることを確かめる。別案として、NormalizedMapCache に入りうる Map を対象から外す方法もあるが、キャッシュに入っているかを安く判定する方法がない (2010 年の変更が `Contains` での判定をやめた理由もそこにある)。
 
-(slow DCHECK を有効にした debug ビルドで、再現と修正の確認を進めている。結果はこの節に追記する。)
+slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、2802 ステップで 45 分) で確かめた。
+
+| テスト (パッチ版、variant default + stress) | 修正前 | slow DCHECK を直した後 |
+|---|---|---|
+| 再現用のスクリプト (同じ形の 2 個を `delete` で辞書にし、1 個目を freeze してから 2 個目を正規化する。回帰テストに `NormalizedMapCacheHit` として入れた) | `map.cc:1459` の DCHECK で落ちる | 通る |
+| freeze 関連の 175 ファイルと回帰テスト、`--verify-heap` 付き (350 件) | 2 件失敗 (回帰テスト × 2。同じ DCHECK) | **すべて成功** |
+| mjsunit 全体 (16601 件) | 6 件失敗 (WebAssembly を外した 4 件と、回帰テスト × 2) | 4 件失敗 (WebAssembly を外した 4 件だけ。4 章と同じ) |
+
+- 4 章の回帰テストの `DifferentSourceMapsDoNotMix` が、まさにこの経路 (`delete` で正規化してから freeze) を通っていた。このまま送っていれば、CI の debug bot でパッチ自身のテストが落ちていた。
+- 既存の mjsunit には、この経路を通るテストはなかった (落ちたのは回帰テストだけ)。
+- `--no-share-non-extensible-dictionary-maps` を付けると、修正前の d8 でも落ちない。原因はパッチの共有の処理だけである。
+
+直し方は、slow DCHECK の比較から、prototype Map 以外でも `transitions_or_prototype_info_` を外すことにした。代わりに、新しく作った Map は遷移を持たないこと、キャッシュの Map は普通の遷移を持たないこと (`NumberOfTransitions() == 0`) を確かめる (パッチの `src/objects/map.cc`)。比較はもともと dependent code などを外しており、「共有 Map に付いても、その Map のどのオブジェクトにも当てはまるもの」を外す、という既存の考え方に沿う。
+
+別の直し方も考えたが、採らなかった。
+
+- NormalizedMapCache に入りうる Map を共有の対象から外す: キャッシュに入っているかを安く確実に判定する方法がない。2010 年の変更が `Contains` での判定をやめたのも、その判定が当てにならないためだった (別の context に漏れた場合や、追い出された後)。
+- `slow_object_with_null_prototype_map` のような、キャッシュに入らない root の辞書 Map だけを対象にする: `delete` で辞書になったものと、slow path の freeze で正規化されたものが対象から外れる。
+- TODO(adamk) のとおり NormalizedMapCache 自体を広げる: 2013 年に懸念された、エントリの取り合いがそのまま起きる。
+
+レビューでは、slow DCHECK を緩めること自体が議論になる可能性がある。
 
 ### 見落とし 2: リテラルは `--fast-null-proto-literals` で解ける
 
 `--fast-null-proto-literals` (1 章の表) は、`{__proto__: null, a, b, c}` のように形がリテラルで分かるものを、最初から fast mode で作る。fast mode のオブジェクトの freeze は遷移で共有されるので、このフラグがあれば `Object.freeze({__proto__: null, ...})` は、パッチなしでも Map を共有する。
 
-ベースラインとパッチ版を、それぞれフラグなしとフラグありで測った (release の d8。debug ビルドと並行して測ったので数字はぶれている。傾向だけを見る)。
+ベースラインとパッチ版を、それぞれフラグなしとフラグありで測った (release の d8、`results/fast-null-proto-literals.txt`)。各欄は「生成 ns/個 / 読み出し ns/prop (1000 個) / Map の数 (1000 個中)」。
 
 | 作り方 | ベースライン | ベースライン + フラグ | パッチ | パッチ + フラグ |
 |---|---|---|---|---|
-| `Object.freeze({__proto__: null, a, b, c})`: 生成 ns / 読み出し ns (1000 個) / Map の数 | 275 / 11.9 / 1000 | 59 / 0.84 / 1 | 89 / 2.85 / 1 | 59 / 0.81 / 1 |
-| `Object.freeze(Object.create(null) + a,b,c)`: 同上 | 367 / 18.2 / 1000 | 351 / 15.9 / 1000 | 191 / 1.88 / 1 | 179 / 2.95 / 1 |
+| `Object.freeze({__proto__: null, a, b, c})` | 264.7 / 10.24 / 1000 | **33.2 / 0.52 / 1** | 82.2 / 1.78 / 1 | 35.8 / 0.56 / 1 |
+| `Object.freeze(Object.create(null) + a,b,c)` | 307.6 / 11.25 / 1000 | 300.8 / 11.21 / 1000 | **96.9 / 1.76 / 1** | 100.5 / 1.92 / 1 |
+| `Object.freeze(` `delete` で辞書になったもの `)` | 527.8 / 10.28 / 1000 | 531.0 / 12.74 / 1000 | **278.3 / 1.90 / 1** | 305.5 / 1.94 / 1 |
+| `Object.freeze({a, b, c})` (fast mode、参考) | 32.3 / 0.51 / 1 | 32.3 / 0.59 / 1 | 32.1 / 0.53 / 1 | 31.8 / 0.51 / 1 |
 
-- リテラルの場合、フラグのほうが速い。オブジェクトが fast mode のままなので、読み出しは辞書の探索にならない。
+- リテラルの場合、フラグのほうが速い。オブジェクトが fast mode のままなので、freeze しても普通のオブジェクトと同じ数字になる (生成 33 ns、読み出し 0.5 ns)。パッチでは辞書モードのままなので、読み出しは辞書の探索 (1.8 ns) になる。
 - `Object.create(null)` にあとからプロパティを足した場合は、フラグでは変わらない。パッチでしか直らない。`delete` で辞書モードになったものも同じである。
-- フラグは既定 off で、Finch での試験中である。既定で有効になれば、パッチの対象は上の残りの場合だけになる。
+- フラグは既定 off で、Finch で試す予定になっている (レビューで、そのためのトラッキング用のバグが立てられた)。既定で有効になれば、パッチの対象は上の残りの場合だけになる。
 
 ### 確認して問題がなかったこと
 
@@ -465,7 +494,8 @@ side-step transition の置き場所を変える WIP の CL (7544498、6652168) 
 
 ### upstream に出すなら
 
-- slow DCHECK の扱いを直したうえで、キャッシュされた正規化 Map を通るケースを回帰テストに足す (`NormalizedMapCacheHit` を追加した)。slow DCHECK を有効にした debug ビルドで mjsunit を流し直す。
+- slow DCHECK の修正と、キャッシュされた正規化 Map を通る回帰テストのケース (`NormalizedMapCacheHit`) は、パッチに入れた。slow DCHECK 版で mjsunit を流し直した結果は「見落とし 1」の表のとおり。コミットメッセージにも 1 文足した (`patches/0001-commit-message.txt`、本文は 10 行のまま)。presubmit も流し直し、結果は同じだった (エラー 0 件、`AUTHORS` の警告 1 件)。
+- 送る前に、slow DCHECK を緩める以外の方針がよいかを相談するのがよい。たとえば、今回のように slow DCHECK の比較から遷移を外すのか、「side-step transition を持つ Map は、キャッシュに当たっても使わずに作り直す」のか (こちらは DCHECK を変えずに済むが、freeze したオブジェクトの Map が元の Map ごとに分かれる) は、レビュアーの好みが分かれそうである。
 - CL の説明に `--fast-null-proto-literals` との関係を書く。リテラルはそちらに任せ、`Object.create(null)` と `delete` で辞書モードになったものを補う、という位置づけになる。
 - side-step transition は 2024 年に何度も無効化された仕組みで、辞書 Map に遷移を付けるのは前例がない。いきなり CL を送るより、先に crbug で数字を添えて issue を立て、方針 (side-step transition を使うか、別のキャッシュにするか) を相談するのが安全である。
 
@@ -487,7 +517,8 @@ side-step transition の置き場所を変える WIP の CL (7544498、6652168) 
 - `bench/memory.js`: 1 個あたりのヒープと、異なる Map の数
 - `bench/ic-state.js`, `bench/ic-summary.py`: `--log-ic` の出力から読み出し箇所の IC の状態遷移を集計する
 - `bench/d8-bench.js`, `bench/d8-memory.js`: `bench.js` と `memory.js` の d8 版 (4 章)
-- `results/`: 上記の実行結果。`d8-*.txt` と `presubmit.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果
+- `bench/d8-freeze-gc.js`: 100 万個を作って freeze したときの GC を `--trace-gc` で見る (5 章)
+- `results/`: 上記の実行結果。`d8-*.txt`、`presubmit.txt`、`fast-null-proto-literals.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果、`fast-null-proto-literals.txt` と `d8-freeze-gc.txt` は 5 章の計測 (V8 main の d8)
 - `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
 - `patches/0001-commit-message.txt`: 上流に送るときのコミットメッセージの下書き (4 章の最後)
-- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの
+- `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの。`build/args-debug-slow.gn` は、さらに slow DCHECK を有効にしたもの (V8 の CI の debug bot と同じ)

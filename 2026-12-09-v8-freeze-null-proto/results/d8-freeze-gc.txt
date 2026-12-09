@@ -1,0 +1,11 @@
+# d8 --trace-gc ../../bench/d8-freeze-gc.js, release d8 of V8 main 7591f7e (build/args.gn), 2026-12-09
+# The ms= lines were measured while mjsunit ran on the same 4 cores, so do not compare them; use results/d8-bench.txt for timings. The GC counts do not depend on the load.
+
+## out/baseline
+scavenges: 79, mark-compacts: 1
+[14282:0x1c5c0031c000]      250 ms: Incremental Mark-Compact 33.9 (35.8) -> 1.6 (5.2) MB, pooled: 30.5 MB, 3.12 / 0.00 ms (+ 0.6 ms in 18 steps since start of marking, biggest step 0.1 ms, walltime since start of marking 7 ms) (average mu = 0.984, current mu = 0.984) finalize incremental marking via stack guard; GC in old space requested
+ms=285.5 last=999999
+
+## out/patched
+scavenges: 88, mark-compacts: 0
+ms=261.7 last=999999

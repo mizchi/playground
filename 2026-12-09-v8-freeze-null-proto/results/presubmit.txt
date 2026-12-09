@@ -1,6 +1,8 @@
 # V8 presubmit for patches/0001 with the commit message patches/0001-commit-message.txt
-# Run twice: first with a 14-line body, then with the current 10-line body. Both runs gave
-# the same result (format: no changes; presubmit: 0 errors, the AUTHORS warning, the cpplint line).
+# Run three times: with a 14-line body, with a 10-line body, and (after the review in README
+# chapter 5) with the patch that also relaxes the slow DCHECK in Map::Normalize (src/objects/map.cc)
+# and the current 10-line message. All runs gave the same result (format: no changes;
+# presubmit: 0 errors, the AUTHORS warning, the cpplint line). Section 2 is the third run.
 # V8 main 7591f7e, depot_tools from the same day. Run locally, without Gerrit credentials.
 # Author is a placeholder (contributor@example.com), so the AUTHORS warning is expected.
 # The environment had CLAUDECODE / AI_AGENT set, so V8's stricter checks for
@@ -11,8 +13,9 @@ exit 0, no changes (clang-format 23.0.0git from buildtools/linux64-format)
 
 ## 2. presubmit_support.py --upload (the checks git cl upload runs), without --gerrit_url
 Running presubmit upload checks on branch share-non-extensible-dictionary-maps ...
-Done processing <v8>/src/objects/transitions.h
 Done processing <v8>/src/objects/transitions.cc
+Done processing <v8>/src/objects/transitions.h
+Done processing <v8>/src/objects/map.cc
 <v8>/src/flags/flag-definitions.h:1786:  (cpplint) Lines should be <= 80 characters long  [whitespace/line_length] [2]
 Done processing <v8>/src/objects/js-objects.cc
 Total C/C++ files found that require formatting: 0
@@ -24,8 +27,11 @@ contributor@example.com is not in AUTHORS file. If you are a new contributor, pl
 https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/contributing.md#Legal-stuff
 and read the "Legal stuff" section.
 If you are a chromite, verify that the contributor signed the CLA.
+
 ** 0 Presubmit Messages, 1 Presubmit Warnings, 0 Presubmit ERRORS **
-Presubmit checks took 6.3s to calculate.
+
+Presubmit checks took 3.1s to calculate.
+There were presubmit warnings. 
 -> 0 errors. flag-definitions.h:1786 is an existing line in main (a turbolev flag), not part
    of the patch; cpplint lints whole changed files and it does not fail the check.
 

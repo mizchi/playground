@@ -1,0 +1,15 @@
+# Debug d8 with slow DCHECKs (SLOW_DCHECK, as on the V8 CI debug bots: debug_bot mixin in infra/mb/mb_config.pyl), with Intl and Temporal.
+is_debug = true
+is_component_build = false
+# 行番号だけのデバッグ情報にして、リンクとディスクを軽くする
+symbol_level = 1
+# test262 を全部流すため Intl と Temporal を有効にする (WebAssembly は切ったまま)
+v8_enable_i18n_support = true
+v8_enable_temporal_support = true
+v8_enable_webassembly = false
+v8_use_external_startup_data = false
+use_remoteexec = false
+use_siso = false
+treat_warnings_as_errors = false
+# SLOW_DCHECK と、Map::Normalize のキャッシュの検査などを有効にする (args-debug.gn との違いはこの行だけ)
+v8_enable_slow_dchecks = true

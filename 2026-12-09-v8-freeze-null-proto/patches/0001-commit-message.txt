@@ -1,12 +1,12 @@
 [objects] Share maps of non-extensible dictionary-mode objects
 
 Object.preventExtensions, seal and freeze copied the map of every
-dictionary-mode object, so each frozen Object.create(null) object had
-its own map and made property access sites megamorphic. The integrity
-level of such an object lives in its property dictionary, so the copy
-depends only on the original map and the elements kind. Cache it as a
-weak side-step transition on the original map and share it.
+dictionary-mode object, making property access sites megamorphic. The
+copy depends only on the original map and the elements kind, since the
+integrity level lives in the property dictionary, so cache it as a weak
+side-step transition on the original map. Cached normalized maps can now
+have this transition, so the slow check in Map::Normalize ignores it.
 
 In d8, creating and freezing a null-prototype object with three
-properties drops from 305 to 101 ns, and a property load at a site that
-sees 1000 such objects drops from 13.6 to 1.9 ns.
+properties drops from 305 to 101 ns, and a load at a site that sees
+1000 such objects drops from 13.6 to 1.9 ns.

@@ -125,6 +125,36 @@ index 3f2b9511..7cbcefc6 100644
      JSObject::MigrateToMap(isolate, object, new_map);
  
      if (attrs != NONE) {
+diff --git a/src/objects/map.cc b/src/objects/map.cc
+index d58166b8..a32a933a 100644
+--- a/src/objects/map.cc
++++ b/src/objects/map.cc
+@@ -1446,14 +1446,17 @@ Handle<Map> Map::Normalize(Isolate* isolate, DirectHandle<Map> fast_map,
+       DCHECK_EQ(0, memcmp(reinterpret_cast<void*>(fresh->address() + offset),
+                           reinterpret_cast<void*>(new_map->address() + offset),
+                           offsetof(Map, dependent_code_) - offset));
+-      offset = offsetof(Map, prototype_validity_cell_) + kTaggedSize;
+-      if (new_map->is_prototype_map()) {
+-        // For prototype maps, the PrototypeInfo is not copied.
+-        static_assert(offsetof(Map, transitions_or_prototype_info_) ==
+-                      offsetof(Map, prototype_validity_cell_) + kTaggedSize);
+-        offset = offsetof(Map, transitions_or_prototype_info_) + kTaggedSize;
+-        DCHECK_EQ(fresh->raw_transitions(), Smi::zero());
+-      }
++      // The PrototypeInfo of prototype maps is not copied. Other maps may have
++      // gained side-step transitions since they were cached (see
++      // JSObject::PreventExtensionsWithTransition); those depend only on the
++      // map itself, so they hold for every object that gets it from the cache.
++      static_assert(offsetof(Map, transitions_or_prototype_info_) ==
++                    offsetof(Map, prototype_validity_cell_) + kTaggedSize);
++      DCHECK_EQ(fresh->raw_transitions(), Smi::zero());
++      DCHECK_IMPLIES(
++          !new_map->is_prototype_map(),
++          TransitionsAccessor(isolate, *new_map).NumberOfTransitions() == 0);
++      offset = offsetof(Map, transitions_or_prototype_info_) + kTaggedSize;
+       DCHECK_EQ(0, memcmp(reinterpret_cast<void*>(fresh->address() + offset),
+                           reinterpret_cast<void*>(new_map->address() + offset),
+                           Map::kSize - offset));
 diff --git a/src/objects/transitions.cc b/src/objects/transitions.cc
 index 8b55c497..46d21eeb 100644
 --- a/src/objects/transitions.cc
@@ -164,10 +194,10 @@ index 985174fd..31366f29 100644
    friend class ObjectAssignAssembler;
 diff --git a/test/mjsunit/object-prevent-extensions-dictionary-map.js b/test/mjsunit/object-prevent-extensions-dictionary-map.js
 new file mode 100644
-index 00000000..41c7b95a
+index 00000000..eee0d27e
 --- /dev/null
 +++ b/test/mjsunit/object-prevent-extensions-dictionary-map.js
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,173 @@
 +// Copyright 2026 the V8 project authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -277,6 +307,30 @@ index 00000000..41c7b95a
 +  assertEquals(Object.getPrototypeOf(n1), P);
 +  assertFalse(%HaveSameMap(n1, Object.freeze(makeDict(1))));
 +  assertEquals(Object.getPrototypeOf(n2), P);
++})();
++
++(function NormalizedMapCacheHit() {
++  // Objects normalized from the same fast map get the dictionary map cached
++  // in the NormalizedMapCache. Freezing one of them attaches the
++  // non-extensible copy to that cached map. Normalizing another object of the
++  // same shape then hits the cache, and with slow DCHECKs Map::Normalize
++  // compares the cached map with a freshly normalized one.
++  function make() { return { p: 1, q: 2, r: 3 }; }
++  const x = make();
++  const y = make();
++  assertTrue(%HaveSameMap(x, y));
++  delete x.p;
++  Object.freeze(x);
++  delete y.p;
++  assertFalse(%HasFastProperties(y));
++  assertTrue(Object.isExtensible(y));
++  y.s = 4;
++  assertEquals(4, y.s);
++  Object.freeze(y);
++  assertTrue(Object.isFrozen(x));
++  assertTrue(Object.isFrozen(y));
++  y.q = 5;
++  assertEquals(2, y.q);
 +})();
 +
 +(function PrototypeMapsAreNotShared() {

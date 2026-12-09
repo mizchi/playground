@@ -1,0 +1,60 @@
+# d8-bench.js (filter 'null|literal') with and without --fast-null-proto-literals
+# V8 main 7591f7e, release d8 (build/args.gn): out/baseline and out/patched. Measured 2026-12-09 on the 4-core VM, no other load.
+# Command: out/<build>/d8 --allow-natives-syntax [--fast-null-proto-literals] ../../bench/d8-bench.js -- 'null|literal'
+
+=== baseline (no flag)
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   0.8            0.52         0.60          1
+freeze(literal)                          32.3            0.51         0.59          1
+Object.create(null)                      44.1            1.75         1.58          1
+freeze(Object.create(null))             307.6           11.25         7.97       1000
+seal(Object.create(null))               278.9           10.25         7.55       1000
+preventExt(Object.create(null))         275.7           13.92         7.71       1000
+{__proto__:null,...}                     34.4            1.74         1.59          1
+freeze({__proto__:null,...})            264.7           10.24         7.92       1000
+freeze(literal + delete)                527.8           10.28         7.60       1000
+setProto(literal,null)                  137.4            0.51         0.59          1
+freeze(setProto(literal,null))          174.3            0.51         0.59          1
+=== baseline --fast-null-proto-literals
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   0.8            0.52         0.60          1
+freeze(literal)                          32.3            0.59         0.59          1
+Object.create(null)                      44.1            1.79         1.59          1
+freeze(Object.create(null))             300.8           11.21         8.86       1000
+seal(Object.create(null))               329.9           11.22         7.85       1000
+preventExt(Object.create(null))         280.8           10.08         7.72       1000
+{__proto__:null,...}                      0.8            0.53         0.72          1
+freeze({__proto__:null,...})             33.2            0.52         0.60          1
+freeze(literal + delete)                531.0           12.74         7.48       1000
+setProto(literal,null)                  137.4            0.51         0.60          1
+freeze(setProto(literal,null))          176.7            0.51         0.59          1
+=== patched (no flag)
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   0.9            0.53         0.60          1
+freeze(literal)                          32.1            0.53         0.66          1
+Object.create(null)                      47.7            1.78         1.58          1
+freeze(Object.create(null))              96.9            1.76         1.59          1
+seal(Object.create(null))               101.8            2.08         1.73          1
+preventExt(Object.create(null))          98.2            1.89         1.68          1
+{__proto__:null,...}                     36.3            2.05         1.68          1
+freeze({__proto__:null,...})             82.2            1.78         1.59          1
+freeze(literal + delete)                278.3            1.90         1.59          1
+setProto(literal,null)                  146.0            0.52         0.59          1
+freeze(setProto(literal,null))          181.6            0.51         0.59          1
+=== patched --fast-null-proto-literals
+d8 16.1.0 (candidate)
+case                                create ns  read ns (1000)  read ns (8)  maps/1000
+literal                                   0.8            0.52         0.61          1
+freeze(literal)                          31.8            0.51         0.60          1
+Object.create(null)                      44.9            1.76         1.60          1
+freeze(Object.create(null))             100.5            1.92         1.68          1
+seal(Object.create(null))               124.9            2.31         2.02          1
+preventExt(Object.create(null))         111.8            2.00         1.63          1
+{__proto__:null,...}                      0.8            0.53         0.62          1
+freeze({__proto__:null,...})             35.8            0.56         0.62          1
+freeze(literal + delete)                305.5            1.94         1.70          1
+setProto(literal,null)                  164.8            0.57         0.59          1
+freeze(setProto(literal,null))          225.9            0.56         0.72          1
