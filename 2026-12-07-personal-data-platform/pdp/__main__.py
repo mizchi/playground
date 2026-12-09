@@ -49,7 +49,12 @@ def main(argv=None) -> int:
     pd.add_argument(
         "--months", type=int, help="データの最終日の月から何か月 (0 で全部。既定は dashboard.yaml の months)"
     )
-    pd.add_argument("--serve", type=int, metavar="PORT", help="127.0.0.1:PORT で開く。開くたびに集計し直す")
+    pd.add_argument(
+        "--serve",
+        type=int,
+        metavar="PORT",
+        help="127.0.0.1:PORT で開く。開くたびに集計し直す。--from/--to/--months は最初に開く期間 (選び直すと --to だけ残る)",
+    )
     pmcp = sub.add_parser("mcp", help="MCP サーバを起動する (既定は stdio)")
     pmcp.add_argument("--http", metavar="HOST:PORT", help="streamable HTTP で出す (例: 0.0.0.0:8080)")
     pmcp.add_argument("--allow-ingest", action="store_true", help="--http のとき POST /ingest を有効にする")
@@ -86,7 +91,7 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "dashboard":
         if a.serve:
-            dashboard.serve(a.serve)
+            dashboard.serve(a.serve, start=a.start, end=a.end, months=a.months)
             return 0
         page, errors = dashboard.render(start=a.start, end=a.end, months=a.months)
         if a.output:

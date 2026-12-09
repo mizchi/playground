@@ -312,8 +312,9 @@ function noteList(p) {
   return items.length ? h("ul", { class: "notes" }, items) : null;
 }
 function sqlDetails(sqls, summary) {
+  if (!sqls.length) return null;
   return h("details", {}, h("summary", {}, summary || "SQL (DuckDB で実行したもの)"),
-    sqls.map(q => [q.metric ? h("div", { style: { marginTop: "8px" } }, q.metric) : null, h("pre", {}, q.sql)]));
+    sqls.flatMap(q => [q.metric ? h("div", { style: { marginTop: "8px" } }, q.metric) : null, h("pre", {}, q.sql)]));
 }
 
 // ---- グラフ。幅が変わったら描き直す
@@ -333,6 +334,7 @@ function columnChart(p) {
     if (GRAINS.includes(p.by)) xs.sort();
     const maps = p.series.map(sr => new Map(sr.points.map(q => [q.x, q.v])));
     const vals = maps.flatMap(m => [...m.values()]).filter(v => v != null);
+    if (!vals.length) { el.append(h("div", { class: "meta" }, "この期間の値がない")); return; }
     const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 4);
     const y = scale(ticks.lo, ticks.hi, H - M.b, M.t);
     const svg = s("svg", { width: W, height: H, role: "img", "aria-label": `${p.title} の縦棒グラフ。表でも見られる` }, el);
@@ -388,6 +390,7 @@ function barChart(p) {
   const sr = p.series[0];
   return (el, W) => {
     const pts = sr.points, row = 30, bh = 16, M = { t: 4, r: 8, b: 4 };
+    if (!pts.some(q => q.v != null)) { el.append(h("div", { class: "meta" }, "この期間の値がない")); return; }
     const labelW = Math.min(140, Math.max(...pts.map(q => textWidth(q.x, 12)), 24) + 12);
     const valueW = Math.max(...pts.map(q => textWidth(fmt(q.v, sr), 12)), 24) + 10;
     const H = M.t + M.b + row * pts.length;
@@ -417,7 +420,7 @@ function barChart(p) {
   };
 }
 
-// 折れ線 (と、タイルの小さな推移)。x は時間。値がない点で線を切る
+// 折れ線 (と、タイルの小さな推移)。x は時間。値がない点で線を切る (記録のない週や月は、集計の側で null を入れてある)
 function lineChart(p, opt) {
   const sr = p.series[0], small = !!(opt && opt.small);
   return (el, W) => {
@@ -540,15 +543,17 @@ function card(p) {
   const metrics = p.series.map(sr => sr.metric).join(", ");
   const units = [...new Set(p.series.map(sr => sr.unit).filter(Boolean))].join("、");
   const grain = { day: "日", week: "週", month: "月", quarter: "四半期", year: "年" }[p.by];
+  const empty = p.range === null; // まるごと入る週や月がなく、集計していない
   const trimmed = p.range && (p.range.from !== DATA.period.from || p.range.to !== DATA.period.to);
   const el = h("section", { class: "card" },
     h("div", { class: "card-head" },
       h("div", {}, h("h3", {}, p.title),
         h("p", { class: "meta" }, `metric ${metrics}${units ? ` (${units})` : ""}${GRAINS.includes(p.by) ? "" : `、${p.by} ごと`}`),
-        trimmed ? h("p", { class: "meta" }, `端の欠けた${grain}は除いて ${p.range.from} 〜 ${p.range.to}`) : null),
-      toggle),
-    legend(p.series), chartEl, tableEl, noteList(p), sqlDetails(p.sql));
-  mount(chartEl, draw);
+        empty ? h("p", { class: "meta" }, `この期間には、まるごと入る${grain}がない (端の欠けた${grain}は描かない)`)
+          : trimmed ? h("p", { class: "meta" }, `端の欠けた${grain}は除いて ${p.range.from} 〜 ${p.range.to}`) : null),
+      empty ? null : toggle),
+    empty ? null : [legend(p.series), chartEl, tableEl], noteList(p), sqlDetails(p.sql));
+  if (!empty) mount(chartEl, draw);
   return el;
 }
 
@@ -561,11 +566,15 @@ function tile(t, notes) {
     notes[n].labels.push(t.label);
     return n + 1;
   });
-  const partial = DATA.partial ? ` (${ymd(DATA.period.to).d} 日まで)` : "";
+  // 月の一部しか期間に入らないときは、入る日を書き、前の月とは比べない
+  const a = ymd(t.covered.from).d, b = ymd(t.covered.to).d;
+  const partial = !t.partial ? "" : a === 1 ? ` (${b} 日まで)` : a === b ? ` (${a} 日)` : ` (${a}〜${b} 日)`;
+  const note = text => h("div", { class: "delta" }, h("span", { class: "vs" }, text));
   let delta;
-  if (DATA.partial && t.value != null) delta = h("div", { class: "delta" }, h("span", { class: "vs" }, "月の途中なので、前の月とは比べない"));
-  else if (t.value == null) delta = h("div", { class: "delta" }, h("span", { class: "vs" }, "この月の記録がない"));
-  else if (t.previous == null) delta = h("div", { class: "delta" }, h("span", { class: "vs" }, "前の月の記録がない"));
+  if (t.value == null) delta = note("この月の記録がない");
+  else if (t.partial) delta = note(`${a === 1 ? "月の途中まで" : "月の一部だけ"}なので、前の月とは比べない`);
+  else if (t.previous_partial) delta = note(`${pm}月は期間で欠けるので、比べない`);
+  else if (t.previous == null) delta = note("前の月の記録がない");
   else {
     const diff = t.value - t.previous;
     const good = t.better && diff !== 0 ? ((diff > 0) === (t.better === "up") ? "good" : "bad") : "";

@@ -201,7 +201,11 @@ def lint(ctx: Context, con, cat) -> list[Finding]:
         except Exception as e:  # noqa: BLE001
             err("dashboard.yaml", f"読めない: {e}")
         else:
-            for w, m in dashboard.problems(ctx, spec):
-                err(f"dashboard.yaml {w}", m)
+            try:
+                found = dashboard.problems(ctx, spec)
+            except Exception as e:  # noqa: BLE001  確かめる途中で落ちても、ほかの指摘は返す
+                found = [("", f"確かめられない: {type(e).__name__}: {e}")]
+            for w, m in found:
+                err(f"dashboard.yaml {w}".rstrip(), m)
 
     return out

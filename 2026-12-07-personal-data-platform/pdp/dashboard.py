@@ -45,9 +45,34 @@ def load_spec(path: pathlib.Path = SPEC) -> dict:
     return yaml.safe_load(path.read_text())
 
 
-def problems(ctx: Context, spec: dict) -> list[tuple[str, str]]:
-    """dashboard.yaml の誤り: (場所, 理由)。ctx は secret を除く前の context (pdp lint が渡す)。"""
+def _shape(spec) -> list[tuple[str, str]]:
+    """YAML としては読めても、形の違うもの (metrics の値が文字列、panels が mapping など)。"""
+    if not isinstance(spec, dict):
+        return [("", "中身は mapping (title, metrics, tiles, panels)")]
     out = []
+    metrics = spec.get("metrics")
+    if metrics is not None and not isinstance(metrics, dict):
+        out.append(("metrics", "metric の名前から表示の設定への mapping"))
+    for name, d in (metrics if isinstance(metrics, dict) else {}).items():
+        if d is not None and not isinstance(d, dict):
+            out.append((f"metrics.{name}", "label, unit, better などの mapping (なければ空)"))
+    for key, kind, what in (("tiles", str, "metric の名前"), ("panels", dict, "mapping (chart, metrics, by か query)")):
+        v = spec.get(key)
+        if v is not None and not isinstance(v, list):
+            out.append((key, "list"))
+        for i, x in enumerate(v if isinstance(v, list) else []):
+            if not isinstance(x, kind):
+                out.append((f"{key}[{i}]", what))
+    months = spec.get("months")
+    if months is not None and (not isinstance(months, int) or isinstance(months, bool) or months < 0):
+        out.append(("months", f"0 以上の整数 (0 なら全部): {months}"))
+    return out
+
+
+def problems(ctx: Context, spec) -> list[tuple[str, str]]:
+    """dashboard.yaml の誤り: (場所, 理由)。ctx は secret を除く前の context (pdp lint が渡す)。"""
+    if out := _shape(spec):
+        return out
     agent = for_agent(ctx)
     visible = {m["name"] for _, m in agent.metrics()}
 
@@ -74,7 +99,7 @@ def problems(ctx: Context, spec: dict) -> list[tuple[str, str]]:
         return True
 
     for name, d in (spec.get("metrics") or {}).items():
-        w = f"metrics.{name}"
+        w, d = f"metrics.{name}", d or {}
         metric_ok(w, name)
         if d.get("unit") and d["unit"] not in UNITS:
             out.append((w, f"unit は {' / '.join(UNITS)} のどれか: {d['unit']}"))
@@ -161,7 +186,7 @@ def _bucket(d: dt.date, by: str) -> tuple[dt.date, dt.date]:
 def _whole(start: dt.date, end: dt.date, by: str) -> tuple[dt.date, dt.date]:
     """期間を、まるごと入る区切りだけに縮める (端の欠けた週や月は、少ない日数の値になって目立つので描かない)。
 
-    縮めると何も残らないときは、そのまま返す。
+    まるごと入る区切りがひとつもなければ None。
     """
     a, b = start, end
     first, last = _bucket(start, by), _bucket(end, by)
@@ -169,7 +194,17 @@ def _whole(start: dt.date, end: dt.date, by: str) -> tuple[dt.date, dt.date]:
         a = first[1] + dt.timedelta(days=1)
     if last[1] != end:
         b = last[0] - dt.timedelta(days=1)
-    return (a, b) if a <= b else (start, end)
+    return (a, b) if a <= b else None
+
+
+def _fill(points: list[dict], start: dt.date, end: dt.date, by: str) -> list[dict]:
+    """区切りごとの値に、記録のない区切りを None で足す (折れ線をそこで切り、表には — を出す)。"""
+    out, a = {}, _bucket(start, by)[0]
+    while a <= end:
+        out[a.isoformat()] = {"x": a.isoformat(), "v": None}
+        a = _bucket(a, by)[1] + dt.timedelta(days=1)
+    out |= {p["x"]: p for p in points if p["x"] is not None}
+    return [out[k] for k in sorted(out)]
 
 
 class Dashboard:
@@ -186,7 +221,10 @@ class Dashboard:
 
     def dataset(self, name: str) -> dict:
         """metric のデータセット。model.<dataset> の VIEW がなければ、わかる言葉で止める。"""
-        ds, _ = self.ctx.metric(name)
+        ds, m = self.ctx.metric(name)
+        # secret の列は VIEW にないので SQL も落ちるが、その前にわかる言葉で止める
+        if used := [c for c in _secret_columns(ds) if _uses(m, c)]:
+            raise ValueError(f"metric {name} は secret の列 ({', '.join(used)}) を使うので出せない")
         if ds["name"] not in self.views:
             raise ValueError(
                 f"model.{ds['name']} がない (まだ取り込んでいないか、VIEW が作れない。pdp lint で確かめる)"
@@ -197,7 +235,7 @@ class Dashboard:
         return ds
 
     def display(self, name: str) -> dict:
-        d = (self.spec.get("metrics") or {}).get(name, {})
+        d = (self.spec.get("metrics") or {}).get(name) or {}
         unit = d.get("unit", "")
         _, m = self.ctx.metric(name)
         return {
@@ -213,7 +251,11 @@ class Dashboard:
         return [{"x": _value(x), "v": _value(v)} for x, v in run_select(self.con, sql, allowed=self.allowed).fetchall()]
 
     def bounds(self) -> tuple[dt.date, dt.date] | None:
-        """ダッシュボードが使うデータセットの、最初と最後の日。"""
+        """ダッシュボードが使うデータセットの、最初と最後の日。
+
+        metric から使えるデータセットがひとつもなければ (検証済みのクエリだけのダッシュボードなど)、
+        見せてよいデータセットのうち model.* にあるもの全部で測る。クエリは期間で切らないので、見出しに出すだけ。
+        """
         names = list(self.spec.get("tiles") or [])
         for p in self.spec.get("panels") or []:
             names += p.get("metrics") or []
@@ -225,8 +267,15 @@ class Dashboard:
             except (KeyError, ValueError):
                 continue  # カードの方で、作れない理由を出す
             datasets[ds["name"]] = ds
+        if not datasets:
+            datasets = {ds["name"]: ds for ds in self.ctx.datasets if ds["name"] in self.views}
         for ds in datasets.values():
-            tf = self.ctx.time_field(ds)
+            try:
+                tf = self.ctx.time_field(ds)
+            except ValueError:
+                continue
+            if tf in _secret_columns(ds):
+                continue
             a, b = self.con.sql(f"SELECT MIN({tf}), MAX({tf}) FROM model.{ds['name']}").fetchall()[0]
             if a is not None:
                 lo, hi = min(lo or a, a), max(hi or b, b)
@@ -242,9 +291,10 @@ class Dashboard:
     def tile(self, name: str, start: dt.date, end: dt.date) -> dict:
         self.dataset(name)
         c = compile_metric(self.ctx, name, by=["month"], start=start, end=end)
-        series = self.rows(c.sql)
+        series = _fill(self.rows(c.sql), start, end, "month")
         by_month = {p["x"]: p["v"] for p in series}
         last, prev = _month(end), _month(end, 1)
+        covered = max(start, last)  # この月のうち、期間に入る最初の日
         # 添える注意は、比べる 2 か月に重なるものだけ
         cav = compile_metric(self.ctx, name, start=max(prev, start), end=end)
         return {
@@ -254,6 +304,10 @@ class Dashboard:
             "value": by_month.get(last.isoformat()),
             "previous_month": prev.isoformat()[:7],
             "previous": by_month.get(prev.isoformat()),
+            # 月の一部しか期間に入らなければ、その月の値は少ない日数のもの。前の月と比べない
+            "covered": {"from": covered.isoformat(), "to": end.isoformat()},
+            "partial": covered > last or end < _month_end(end),
+            "previous_partial": start > prev,
             "series": series,
             "sql": [{"metric": name, "sql": c.sql}],
             "excluded": [_caveat(x) for x in cav.excluded],
@@ -264,12 +318,18 @@ class Dashboard:
         if "query" in p:
             return self.query(p["query"])
         series, sql, excluded, warnings = [], [], {}, {}
-        if p["by"] in GRAINS:
-            start, end = _whole(start, end, p["by"])
+        grain = p["by"] in GRAINS
+        whole = _whole(start, end, p["by"]) if grain else (start, end)
         for name in p["metrics"]:
-            self.dataset(name)
-            c = compile_metric(self.ctx, name, by=[p["by"]], start=start, end=end)
-            series.append({**self.display(name), "points": self.rows(c.sql)})
+            ds = self.dataset(name)
+            if not grain and p["by"] in _secret_columns(ds):
+                raise ValueError(f"by の列 {p['by']} は secret")
+            if whole is None:  # まるごと入る週や月がない。集計しない
+                series.append({**self.display(name), "points": []})
+                continue
+            c = compile_metric(self.ctx, name, by=[p["by"]], start=whole[0], end=whole[1])
+            points = self.rows(c.sql)
+            series.append({**self.display(name), "points": _fill(points, *whole, p["by"]) if grain else points})
             sql.append({"metric": name, "sql": c.sql})
             excluded |= {x["id"]: _caveat(x) for x in c.excluded}
             warnings |= {x["id"]: _caveat(x) for x in c.warnings}
@@ -279,7 +339,7 @@ class Dashboard:
             "kind": p["chart"],
             "title": p.get("title") or "、".join(s["label"] for s in series),
             "by": p["by"],
-            "range": {"from": start.isoformat(), "to": end.isoformat()},
+            "range": {"from": whole[0].isoformat(), "to": whole[1].isoformat()} if whole else None,
             "series": series,
             "sql": sql,
             "excluded": list(excluded.values()),
@@ -326,7 +386,6 @@ class Dashboard:
             "generated": dt.datetime.now().astimezone().date().isoformat(),
             "period": {"from": start.isoformat(), "to": end.isoformat()},
             "data": {"from": lo.isoformat(), "to": hi.isoformat()},
-            "partial": end < _month_end(end),
             "presets": None,
             "tiles": [self._guard(n, lambda n=n: self.tile(n, start, end)) for n in self.spec.get("tiles") or []],
             "panels": [
@@ -367,8 +426,16 @@ def render(start=None, end=None, months=None, presets: bool = False) -> tuple[st
         con.close()
 
 
-def serve(port: int) -> None:
-    """手元だけで待ち受ける。開くたび (期間を選ぶたび) に、DuckDB で集計し直す。認証はないので外には出さない。"""
+def serve(port: int, start=None, end=None, months=None) -> None:
+    """手元だけで待ち受ける。開くたび (期間を選ぶたび) に、DuckDB で集計し直す。認証はないので外には出さない。
+
+    start, end, months (pdp dashboard の --from, --to, --months) は、? のない / で開いたときの期間。
+    ?months=N で選んだときは、終わりの日 (end) だけを残して N か月にする。
+    """
+    for x in (start, end):
+        _date(x)  # 日付の誤りは、待ち受ける前に知らせる
+    if months is not None and months < 0:
+        raise ValueError(f"months は 0 以上: {months}")
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     class Handler(BaseHTTPRequestHandler):
@@ -378,12 +445,14 @@ def serve(port: int) -> None:
                 self.send_error(404)
                 return
             q = urllib.parse.parse_qs(u.query)
-            months = q.get("months", [None])[0]
             try:
-                n = int(months) if months is not None else None
-                if n is not None and n < 0:
-                    raise ValueError("months は 0 以上")
-                body, errors = render(months=n, presets=True)
+                if "months" in q:
+                    n = int(q["months"][0])
+                    if n < 0:
+                        raise ValueError("months は 0 以上")
+                    body, errors = render(end=end, months=n, presets=True)
+                else:
+                    body, errors = render(start=start, end=end, months=months, presets=True)
                 status = 200
             except Exception as e:  # noqa: BLE001
                 body, errors, status = f"作れなかった: {html.escape(str(e))}", [], 500
