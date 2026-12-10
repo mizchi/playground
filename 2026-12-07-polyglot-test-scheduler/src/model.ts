@@ -1,7 +1,29 @@
 // Core data model. Everything the planner sees is plain data, so the scheduler
 // is independent of any particular language or runner.
 
-export type AdapterName = 'vitest' | 'playwright' | 'e2e' | 'pytest' | 'go';
+import type { Format } from './results.ts';
+
+export type AdapterName = 'vitest' | 'playwright' | 'e2e' | 'pytest' | 'go' | 'command';
+
+/**
+ * adapter 'command': any runner in any language, told how to run it and which format its results
+ * come in (src/results.ts). Templates: {units} as a whole argument becomes the batch's units, one
+ * argument each (appended when no argument is {units}); {workers}, {out} (the batch's directory),
+ * {cwd} and {root} (this project) expand inside any argument, report path or env value.
+ */
+export interface CommandSpec {
+  run: string[];
+  /** argv that prints the units one per line, or globs relative to cwd. Without it the suite is one unit, '.' */
+  discover?: string[] | { glob: string | string[] };
+  format: Format;
+  /** the file the runner writes its results to; default its stdout (streamed when the format allows) */
+  report?: string;
+  env?: Record<string, string>;
+  /** prior for the per-unit isolation cost before history has data, ms (default 50) */
+  perUnitOverheadPriorMs?: number;
+  /** the runner writes its report only inside its cwd */
+  outDirInCwd?: boolean;
+}
 
 /** A long-lived dependency that is expensive to start: a browser, a dev server, a simulator. */
 export interface ServiceSpec {
@@ -28,6 +50,8 @@ export interface ResourceSpec {
 export interface SuiteSpec {
   name: string;
   adapter: AdapterName;
+  /** adapter 'command': how to run it */
+  command?: CommandSpec;
   /** Directory the runner is invoked in, relative to the config file. */
   cwd: string;
   /** Services the suite needs before it can start. */

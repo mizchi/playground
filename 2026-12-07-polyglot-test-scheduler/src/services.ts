@@ -75,7 +75,7 @@ export async function startService(spec: ServiceSpec, root: string): Promise<Run
 
   if (spec.kind === 'static') {
     const dir = resolve(root, spec.dir ?? '.');
-    const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
+    const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
     const server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://x');
       let p = join(dir, decodeURIComponent(url.pathname));

@@ -23,6 +23,7 @@ import type { BatchCpu, CpuSample, Share } from './cpu.ts';
 import { addShare, CpuSampler, ioStallMs, killTree, procAvailable, readWrappedCpuMs, shareOf, windowShare, wrapForCpu, ZERO_SHARE } from './cpu.ts';
 import type { History } from './history.ts';
 import type { Batch, Config, Plan, SuiteSpec } from './model.ts';
+import type { TestCase } from './results.ts';
 import { coresOf } from './model.ts';
 import { lptMakespan } from './planner.ts';
 import type { RunningService } from './services.ts';
@@ -54,6 +55,8 @@ export interface BatchRun {
   interference?: number;
   /** the span id of the batch in the run's trace (TRACEPARENT of its runner) */
   spanId?: string;
+  /** its test cases, when the adapter reads them (src/results.ts) */
+  cases?: TestCase[];
 }
 
 /**
@@ -131,6 +134,8 @@ export interface ExecOptions {
   log: (line: string) => void;
   /** measure CPU per batch through /proc (default: when available) */
   measureCpu?: boolean;
+  /** each test case as it completes: while the runner writes it when its results are a stream, else at the batch's end */
+  onCase?: (c: TestCase, batch: Batch) => void;
 }
 
 const BATCH_TIMEOUT_MS = 10 * 60_000;
@@ -279,12 +284,30 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const argv = sampler ? wrapForCpu(inv.argv, statFile) : inv.argv;
     const startMs = now();
     o.log(`start ${b.id} k=${b.workers} units=${b.units.length} est=${(b.estMs / 1000).toFixed(1)}s`);
+    const live = adapter.live?.(cwd, s.name);
+    const streamed: TestCase[] = [];
+    const caseDone = (cs: TestCase[]) => {
+      for (const c of cs) {
+        streamed.push(c);
+        o.onCase?.(c, b);
+      }
+    };
     const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>((res) => {
       const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
       if (child.pid) sampler?.addBatch(b.id, child.pid, s.services ?? [], b.workers);
       let stdout = '';
       let stderr = '';
-      child.stdout.on('data', (d) => (stdout += d));
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (d: string) => {
+        stdout += d;
+        if (live) {
+          try {
+            caseDone(live.push(d));
+          } catch {
+            // a line the parser cannot read: the report at the end says what went wrong
+          }
+        }
+      });
       child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-8000)));
       const timer = setTimeout(() => (child.pid ? killTree(child.pid) : child.kill('SIGKILL')), BATCH_TIMEOUT_MS);
       child.on('close', (c) => {
@@ -294,10 +317,22 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     });
     const endMs = now();
     const cpu = sampler?.finishBatch(b.id, endMs - startMs, readWrappedCpuMs(statFile));
+    let cases: TestCase[] | undefined;
+    try {
+      if (live) {
+        caseDone(live.end());
+        cases = streamed;
+      } else if (adapter.cases) {
+        cases = adapter.cases(cwd, outDir, stdout, s.name);
+        for (const c of cases) o.onCase?.(c, b);
+      }
+    } catch {
+      cases = live ? streamed : undefined;
+    }
     let units: UnitResult[] = [];
     let error: string | undefined;
     try {
-      units = adapter.parse(cwd, outDir, stdout);
+      units = adapter.parse(cwd, outDir, stdout, cases, b.units.map((u) => u.path));
     } catch (e) {
       error = `could not read the report: ${(e as Error).message}\n${stderr.slice(-2000)}`;
     }
@@ -313,7 +348,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       (isCold(cpu?.ioStallMs, endMs - startMs) ? `, cold: machine stalled on I/O ${((cpu!.ioStallMs! / (endMs - startMs)) * 100).toFixed(0)}% of the time` : '');
     o.log(`done  ${b.id} in ${((endMs - startMs) / 1000).toFixed(1)}s exit=${code} (overhead ${(residualMs / 1000).toFixed(1)}s${cpuNote})`);
     await release(b);
-    return { batch: b, startMs, endMs, code, units, residualMs, error, cpu, spanId };
+    return { batch: b, startMs, endMs, code, units, residualMs, error, cpu, spanId, ...(cases ? { cases } : {}) };
   };
 
   // ---- strategies

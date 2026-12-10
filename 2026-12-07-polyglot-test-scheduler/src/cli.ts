@@ -7,7 +7,14 @@
 //   node src/cli.ts calibrate [--ks K,K,...]       every suite alone at its default k, then at each k (learns)
 //   node src/cli.ts bench [--reps N]               experiments for the README
 //   node src/cli.ts bench-search [--reps N]        the planner's searches compared on this machine (README, 12)
+//   node src/cli.ts report [suite=]FORMAT:FILE ...  any runners' results (FILE - = stdin) as one report
+//   node src/cli.ts exec --format F [--suite S] [--results FILE] -- CMD ...
+//                                                  any test command, its results read as they come
 //
+// --reporter R[=FILE] (several, or R,R): run, report and exec write the cases in these formats
+//          (src/reporters.ts: tap, junit, dot, ctrf, list), to FILE or stdout. FORMAT: src/results.ts
+//          (tap, junit, go-json, ctrf, vitest-json, playwright-json, e2e-json).
+// --config FILE: another config keeps its units and history in .pts/<its name>/
 // --shapes suite=MxK,...: optimized keeps these shapes (M batches of K workers) instead of searching them
 // --search descent | full: optimized searches the shapes by coordinate descent (default), or with
 //          src/search.ts (Perotin-Sun starts, upward rank, SGS with forward-backward improvement,
@@ -23,8 +30,9 @@
 //          learned  util x the learned cores per busy worker (see src/cpu.ts)
 //          CPU use is measured and learned whatever the model.
 
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Adapter } from './adapters.ts';
 import { adapterFor } from './adapters.ts';
@@ -41,16 +49,20 @@ import { chromeTrace, planGantt, runGantt, summarizePlan } from './report.ts';
 import type { RecordedPlan } from './replay.ts';
 import { planLabel, replay } from './replay.ts';
 import { planSearch } from './search.ts';
+import type { Reporter, ReporterName } from './reporters.ts';
+import { REPORTERS, reporter } from './reporters.ts';
+import type { Format, TestCase } from './results.ts';
+import { FORMATS, parser } from './results.ts';
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-const stateDir = join(root, '.pts');
+const defaultConfig = join(root, 'pts.config.json');
 
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     strategy: { type: 'string', default: 'optimized' },
     cores: { type: 'string' },
-    config: { type: 'string', default: join(root, 'pts.config.json') },
+    config: { type: 'string', default: defaultConfig },
     'own-browser': { type: 'boolean', default: false },
     'no-learn': { type: 'boolean', default: false },
     'cpu-model': { type: 'string', default: 'learned' },
@@ -63,8 +75,43 @@ const { values: flags, positionals } = parseArgs({
     ks: { type: 'string' },
     search: { type: 'string', default: 'descent' },
     'search-margin': { type: 'string', default: '0.05' },
+    reporter: { type: 'string', multiple: true },
+    /** exec: the format of the command's results, its suite name, and the file it writes them to (default its stdout) */
+    format: { type: 'string', default: 'tap' },
+    suite: { type: 'string' },
+    results: { type: 'string' },
   },
 });
+
+// another config keeps its own units and history
+const stateDir = resolve(flags.config!) === defaultConfig ? join(root, '.pts') : join(root, '.pts', basename(flags.config!, '.json'));
+
+/** --reporter R[=FILE]: reporters, and whether one writes to stdout (the run's own summary then goes to stderr) */
+function openReporters(specs: string[]): { onCase(c: TestCase): void; end(summary?: { wallMs?: number }): void; stdout: boolean } {
+  const rs: { r: Reporter; flush?: () => void }[] = [];
+  let stdout = false;
+  for (const spec of specs.flatMap((x) => x.split(','))) {
+    const [name, file] = spec.split('=') as [ReporterName, string | undefined];
+    if (!REPORTERS.includes(name)) throw new Error(`--reporter must be one of ${REPORTERS.join(', ')} (optionally =FILE)`);
+    if (!file || file === '-') {
+      stdout = true;
+      rs.push({ r: reporter(name, (x) => process.stdout.write(x)) });
+      continue;
+    }
+    let buf = '';
+    rs.push({ r: reporter(name, (x) => (buf += x)), flush: () => writeFileSync(file, buf) });
+  }
+  return {
+    stdout,
+    onCase: (c) => rs.forEach((x) => x.r.onCase(c)),
+    end: (summary) => rs.forEach((x) => (x.r.end(summary), x.flush?.())),
+  };
+}
+
+const formatOf = (f: string): Format => {
+  if (!FORMATS.includes(f as Format)) throw new Error(`format must be one of ${FORMATS.join(', ')}`);
+  return f as Format;
+};
 
 type Search = 'descent' | 'full';
 const SEARCHES: Search[] = ['descent', 'full'];
@@ -107,7 +154,7 @@ async function setup(opts: { ownBrowser: boolean; cores?: number }): Promise<Set
       opts.ownBrowser && s.adapter === 'playwright' ? { ...s, services: (s.services ?? []).filter((n) => n !== 'browser') } : s,
     ),
   };
-  const adapters = new Map(config.suites.map((s) => [s.name, adapterFor(s.adapter, root)]));
+  const adapters = new Map(config.suites.map((s) => [s.name, adapterFor(s, root)]));
   const history = new History(join(stateDir, 'history.json'));
   const variant = (suite: string) => {
     const s = config.suites.find((x) => x.name === suite)!;
@@ -155,7 +202,7 @@ const parseShapes = (v?: string): Record<string, Shape> | undefined =>
 async function runOnce(
   st: Setup,
   strategy: Strategy,
-  opts: { learn: boolean; learnAlone?: boolean; learnAloneShare?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel; config?: Config; search?: Search },
+  opts: { learn: boolean; learnAlone?: boolean; learnAloneShare?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel; config?: Config; search?: Search; reporters?: ReturnType<typeof openReporters> },
 ) {
   // config: plan for these suites (and their defaultWorkers) instead of the whole config
   const plan = planWith(st.ctx(opts.config, opts.model), strategy, opts.admit ?? parseAdmit(flags.admit!), opts.search ?? (flags.search as Search));
@@ -179,9 +226,13 @@ async function runOnce(
     learnAloneShare: opts.learnAloneShare,
     env: st.chromium ? { PTS_CHROMIUM: st.chromium } : {},
     log: (l) => opts.quiet || console.error(`  [${((Date.now() - epoch) / 1000).toFixed(1).padStart(5)}s] ${l}`),
+    ...(opts.reporters ? { onCase: (c: TestCase) => opts.reporters!.onCase(c) } : {}),
   });
+  opts.reporters?.end({ wallMs: result.wallMs });
   if (opts.learn || opts.learnAlone) st.history.save();
-  writeFileSync(join(runDir, 'result.json'), JSON.stringify(result, null, 2));
+  // the cases apart: result.json keeps the shape the probes read
+  writeFileSync(join(runDir, 'cases.json'), JSON.stringify(result.batches.flatMap((b) => (b.cases ?? []).map((c) => ({ batch: b.batch.id, ...c })))));
+  writeFileSync(join(runDir, 'result.json'), JSON.stringify({ ...result, batches: result.batches.map(({ cases: _, ...b }) => b) }, null, 2));
   const decisions = decisionsOf(result, (suite) => st.config.suites.find((s) => s.name === suite)?.services ?? []);
   writeFileSync(join(runDir, 'trace.json'), JSON.stringify(chromeTrace(result, epoch, { decisions, chain: criticalChain(result, decisions), slack: slackOf(result, decisions) })));
   const shapes = (plan as { search?: { shapes: Record<string, Shape> } }).search?.shapes;
@@ -240,9 +291,47 @@ async function main() {
   const cores = flags.cores ? Number(flags.cores) : undefined;
   const strategy = flags.strategy as Strategy;
 
+  if (cmd === 'report') {
+    // any runners' results, read and written as one
+    const out = openReporters(flags.reporter?.length ? flags.reporter : ['list']);
+    for (const arg of positionals.slice(1)) {
+      const m = /^(?:([^=:]+)=)?([\w-]+):(.+)$/.exec(arg);
+      if (!m) throw new Error(`report: ${arg}: expected [suite=]FORMAT:FILE`);
+      const format = formatOf(m[2]);
+      const p = parser(format, m[1] ?? format);
+      const text = m[3] === '-' ? readFileSync(0, 'utf8') : readFileSync(m[3], 'utf8');
+      [...p.push(text), ...p.end()].forEach((c) => out.onCase(c));
+    }
+    out.end();
+    return;
+  }
+
+  if (cmd === 'exec') {
+    // any test command: its stdout (or --results FILE afterwards) read in --format, reported as it comes
+    const argv = positionals.slice(1);
+    if (!argv.length) throw new Error('exec: give the command after --');
+    const format = formatOf(flags.format!);
+    const out = openReporters(flags.reporter?.length ? flags.reporter : ['dot']);
+    const p = parser(format, flags.suite ?? basename(argv[0]));
+    let failed = false;
+    const take = (cs: TestCase[]) => cs.forEach((c) => ((failed ||= c.status === 'failed'), out.onCase(c)));
+    const t0 = Date.now();
+    const code = await new Promise<number>((res) => {
+      const child = spawn(argv[0], argv.slice(1), { stdio: ['inherit', 'pipe', 'inherit'] });
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (d: string) => flags.results || take(p.push(d)));
+      child.on('close', (c) => res(c ?? 1));
+      child.on('error', (e) => (console.error(e.message), res(127)));
+    });
+    take(flags.results ? [...p.push(readFileSync(flags.results, 'utf8')), ...p.end()] : p.end());
+    out.end({ wallMs: Date.now() - t0 });
+    process.exitCode = failed ? 1 : code;
+    return;
+  }
+
   if (cmd === 'discover') {
     const raw = JSON.parse(readFileSync(flags.config!, 'utf8')) as Config;
-    const adapters = new Map(raw.suites.map((s) => [s.name, adapterFor(s.adapter, root)]));
+    const adapters = new Map(raw.suites.map((s) => [s.name, adapterFor(s, root)]));
     const units = await discover(raw, adapters, true);
     for (const [s, us] of units) console.log(`${s.padEnd(12)} ${us.length} units`);
     return;
@@ -263,16 +352,19 @@ async function main() {
   }
 
   if (cmd === 'run') {
-    const { plan, result, runDir } = await runOnce(st, strategy, { learn: !flags['no-learn'] && strategy !== 'parallel', quiet: flags.quiet! });
-    console.log(summarizePlan(plan));
-    console.log(`actual ${(result.wallMs / 1000).toFixed(1)}s (estimated ${(plan.estMakespanMs / 1000).toFixed(1)}s), ok=${result.ok}`);
+    const reporters = flags.reporter?.length ? openReporters(flags.reporter) : undefined;
+    const { plan, result, runDir } = await runOnce(st, strategy, { learn: !flags['no-learn'] && strategy !== 'parallel', quiet: flags.quiet!, reporters });
+    // a reporter on stdout keeps it: the run's own summary goes to stderr
+    const say = reporters?.stdout ? console.error : console.log;
+    say(summarizePlan(plan));
+    say(`actual ${(result.wallMs / 1000).toFixed(1)}s (estimated ${(plan.estMakespanMs / 1000).toFixed(1)}s), ok=${result.ok}`);
     for (const b of result.batches)
       if (b.cpu?.weight !== undefined)
-        console.log(
+        say(
           `  ${b.batch.id.padEnd(16)} k=${b.batch.workers} wanted ${b.cpu.demandCores!.toFixed(2)} cores (plan ${coresOf(b.batch).toFixed(2)}), ${b.cpu.weight.toFixed(2)} per busy worker (plan ${(b.batch.weight ?? 1).toFixed(2)}), rate ${(b.rate ?? 1).toFixed(2)} of alone (model ${(b.modelRate ?? 1).toFixed(2)})`,
         );
-    console.log(runGantt(result));
-    console.log(`trace: ${join(runDir, 'trace.json')}`);
+    say(runGantt(result));
+    say(`trace: ${join(runDir, 'trace.json')}`);
     process.exitCode = result.ok ? 0 : 1;
     return;
   }

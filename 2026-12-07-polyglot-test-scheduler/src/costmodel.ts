@@ -261,7 +261,7 @@ export function learnFlags(dir: string, strategy: string) {
 
 /** A bench's history rebuilt from its recorded runs (see the top of the file). */
 export function relearn(h: History, runs: RecordedRun[], config: Config, root: string) {
-  const prior = (suite: string) => adapterFor(config.suites.find((s) => s.name === suite)!.adapter, root).perUnitOverheadPriorMs;
+  const prior = (suite: string) => adapterFor(config.suites.find((s) => s.name === suite)!, root).perUnitOverheadPriorMs;
   if (h instanceof ModelHistory) {
     const services = new Map(config.suites.map((s) => [s.name, new Set(s.services ?? [])]));
     h.partners = (suite) => config.suites.filter((s) => s.name !== suite && [...(services.get(s.name) ?? [])].some((x) => services.get(suite)!.has(x))).map((s) => s.name);

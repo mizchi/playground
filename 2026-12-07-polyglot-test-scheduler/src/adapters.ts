@@ -1,13 +1,17 @@
 // Adapters: the only runner-specific code. Each one knows how to
 //   discover units, build an invocation for (units, k workers), and
-//   read per-unit durations back from the runner's machine-readable report.
-// The orchestrator never looks inside the runner beyond this.
+//   read per-unit durations back from the runner's machine-readable report,
+//   and its test cases (src/results.ts) for the reporters.
+// The orchestrator never looks inside the runner beyond this. The 'command' adapter is all of it
+// as data: a command line, a discovery command or glob, and the format its results come in.
 
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, globSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { AdapterName, SuiteSpec } from './model.ts';
+import type { AdapterName, CommandSpec, SuiteSpec } from './model.ts';
+import type { StreamParser, TestCase } from './results.ts';
+import { parseAll, parseE2eJson, parseJunit, parsePlaywrightJson, parseVitestJson, parser, unitsOf } from './results.ts';
 
 const run = promisify(execFile);
 
@@ -27,7 +31,12 @@ export interface UnitResult {
 export interface Adapter {
   discover(cwd: string): Promise<string[]>;
   invocation(cwd: string, units: string[], workers: number, outDir: string): Invocation;
-  parse(cwd: string, outDir: string, stdout: string): UnitResult[];
+  /** cases: the batch's cases, when the executor already has them (read from the stream) */
+  parse(cwd: string, outDir: string, stdout: string, cases?: TestCase[], units?: string[]): UnitResult[];
+  /** The batch's test cases, from the same report. */
+  cases?(cwd: string, outDir: string, stdout: string, suite: string): TestCase[];
+  /** A parser for the runner's stdout as it comes, when its results are a stream there. */
+  live?(cwd: string, suite: string): StreamParser;
   /** Prior for the per-unit isolation cost (fork, import, test binary link), before history has data. */
   perUnitOverheadPriorMs: number;
   /** The runner refuses to write its report outside the project directory. */
@@ -35,9 +44,18 @@ export interface Adapter {
 }
 
 const bin = (root: string, name: string) => join(root, 'node_modules', '.bin', name);
+/** a path the runner reports, relative to the suite's cwd like the units */
+const relTo = (cwd: string) => (p: string) => (isAbsolute(p) ? relative(cwd, p) : p);
 
-export function adapterFor(name: AdapterName, root: string): Adapter {
+/** The adapter of a suite; a name is enough for every adapter but 'command'. */
+export function adapterFor(suite: AdapterName | SuiteSpec, root: string): Adapter {
+  const name = typeof suite === 'string' ? suite : suite.adapter;
   switch (name) {
+    case 'command': {
+      const spec = typeof suite === 'string' ? undefined : suite.command;
+      if (!spec) throw new Error(`suite ${typeof suite === 'string' ? '' : suite.name}: adapter 'command' needs a "command" spec`);
+      return commandAdapter(spec, root);
+    }
     case 'vitest':
       return {
         perUnitOverheadPriorMs: 80,
@@ -59,6 +77,7 @@ export function adapterFor(name: AdapterName, root: string): Adapter {
             startedAt: t.startTime,
           }));
         },
+        cases: (cwd, out, _stdout, suite) => parseVitestJson(readFileSync(join(out, 'vitest.json'), 'utf8'), suite, relTo(cwd)),
       };
 
     case 'playwright':
@@ -97,6 +116,7 @@ export function adapterFor(name: AdapterName, root: string): Adapter {
           for (const s of r.suites) walk(s);
           return [...acc.values()];
         },
+        cases: (cwd, out, _stdout, suite) => parsePlaywrightJson(readFileSync(join(out, 'playwright.json'), 'utf8'), suite, relTo(cwd)),
       };
 
     case 'e2e':
@@ -130,6 +150,7 @@ export function adapterFor(name: AdapterName, root: string): Adapter {
           }
           return [...acc.values()];
         },
+        cases: (cwd, out, _stdout, suite) => parseE2eJson(readFileSync(join(out, 'report.json'), 'utf8'), suite, relTo(cwd)),
       };
 
     case 'pytest':
@@ -158,6 +179,7 @@ export function adapterFor(name: AdapterName, root: string): Adapter {
           }
           return [...acc.values()];
         },
+        cases: (cwd, out, _stdout, suite) => parseJunit(readFileSync(join(out, 'junit.xml'), 'utf8'), suite, relTo(cwd)),
       };
 
     case 'go':
@@ -183,8 +205,74 @@ export function adapterFor(name: AdapterName, root: string): Adapter {
           }
           return out;
         },
+        live: (_cwd, suite) => parser('go-json', suite),
       };
   }
+}
+
+// ---- 'command': any runner -----------------------------------------------------------------------
+
+/** {name} in a template; unknown names stay as they are */
+const expand = (t: string, vars: Record<string, string>) => t.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
+const STREAMING = new Set(['tap', 'go-json']);
+
+/**
+ * Which unit a case belongs to: its file when that is a unit, after normalizing the spelling
+ * (./a, a/./b), or the one unit whose path ends the other's.
+ */
+export function unitOfCase(file: string | undefined, units: string[]): string | undefined {
+  if (file === undefined) return units.length === 1 ? units[0] : undefined;
+  if (units.includes(file)) return file;
+  const n = (p: string) => normalize(p).replace(/^\.\//, '').replace(/\/$/, '');
+  const f = n(file);
+  const same = units.filter((u) => n(u) === f);
+  if (same.length === 1) return same[0];
+  const tail = units.filter((u) => n(u).endsWith('/' + f) || f.endsWith('/' + n(u)));
+  if (tail.length === 1) return tail[0];
+  // a module named without its extension (pytest's xunit2 classname)
+  const bare = units.filter((u) => n(u).replace(/\.[^./]+$/, '') === f);
+  return bare.length === 1 ? bare[0] : undefined;
+}
+
+export function commandAdapter(spec: CommandSpec, root: string): Adapter {
+  const vars = (cwd: string, k = 1, out = '') => ({ root, cwd, workers: String(k), out });
+  const reportFile = (cwd: string, out: string) => (spec.report ? resolve(cwd, expand(spec.report, vars(cwd, 1, out))) : undefined);
+  const read = (cwd: string, out: string, stdout: string, suite: string) => {
+    const f = reportFile(cwd, out);
+    return parseAll(spec.format, f ? readFileSync(f, 'utf8') : stdout, suite, { relative: relTo(cwd) });
+  };
+  return {
+    perUnitOverheadPriorMs: spec.perUnitOverheadPriorMs ?? 50,
+    outDirInCwd: spec.outDirInCwd,
+    async discover(cwd) {
+      const d = spec.discover;
+      if (!d) return ['.'];
+      if (Array.isArray(d)) {
+        const argv = d.map((a) => expand(a, vars(cwd)));
+        const { stdout } = await run(argv[0], argv.slice(1), { cwd, maxBuffer: 64 << 20 });
+        return [...new Set(stdout.split('\n').map((l) => l.trim()).filter(Boolean))].sort();
+      }
+      const globs = Array.isArray(d.glob) ? d.glob : [d.glob];
+      return [...new Set(globs.flatMap((g) => globSync(g, { cwd })))].sort();
+    },
+    invocation(cwd, units, k, out) {
+      const v = vars(cwd, k, out);
+      // a suite without discovery is one unit, '.', which is not an argument
+      const us = units.length === 1 && units[0] === '.' && !spec.discover ? [] : units;
+      const argv = spec.run.includes('{units}') ? spec.run.flatMap((a) => (a === '{units}' ? us : [expand(a, v)])) : [...spec.run.map((a) => expand(a, v)), ...us];
+      return { argv, env: Object.fromEntries(Object.entries(spec.env ?? {}).map(([n, x]) => [n, expand(x, v)])) };
+    },
+    parse(cwd, out, stdout, cases, units = []) {
+      const cs = cases ?? read(cwd, out, stdout, '');
+      if (!spec.discover) return unitsOf(cs.map((c) => ({ ...c, file: '.' })));
+      return unitsOf(cs.flatMap((c) => {
+        const u = unitOfCase(c.file, units);
+        return u === undefined ? [] : [{ ...c, file: u }];
+      }));
+    },
+    cases: (cwd, out, stdout, suite) => read(cwd, out, stdout, suite),
+    ...(spec.report || !STREAMING.has(spec.format) ? {} : { live: (cwd: string, suite: string) => parser(spec.format, suite, { relative: relTo(cwd) }) }),
+  };
 }
 
 export const suiteCwd = (root: string, s: SuiteSpec) => resolve(root, s.cwd);
