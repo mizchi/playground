@@ -245,7 +245,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 
 ## 4. 案 A を試作した結果 (V8 main)
 
-パッチ: `patches/0001-share-non-extensible-dictionary-maps.patch` (V8 main `7591f7e` に当てる)
+パッチ: `patches/0001-share-non-extensible-dictionary-maps.patch` (V8 main `7591f7e` に当てる。`git format-patch` の形式で、コミットメッセージと author も入っている)
 
 ### ビルド
 
@@ -367,8 +367,9 @@ main では落とし穴 2 が直り、Map を共有するようになった。�
 - `AUTHORS` に名前とメールを足す。presubmit の `CheckAuthorizedAuthor` は、作者のメールが `AUTHORS` にないと警告を出す。
 - 認証は chromium.googlesource.com/new-password で `.netrc` を作り、`git cl upload` で送る。
 
-コミットメッセージの下書きは `patches/0001-commit-message.txt` に置いた。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。V8 の規約の目安 (本文はおよそ 10 行以内) に合わせて、本文は空行を含めて 10 行にした。72 桁の折り返しは V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で行った。フラグ (`--no-share-non-extensible-dictionary-maps` で元に戻せること)、対象を `JS_OBJECT_TYPE` に絞ったこと、メモリの数値 (132 → 92 B) は本文から外した。必要ならレビューで補う。
+コミットメッセージは、パッチの先頭 (`git format-patch` のヘッダ) に入れた。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。V8 の規約の目安 (本文はおよそ 10 行以内) に合わせて、本文は空行を含めて 10 行にした。72 桁の折り返しは V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で行った。フラグ (`--no-share-non-extensible-dictionary-maps` で元に戻せること)、対象を `JS_OBJECT_TYPE` に絞ったこと、メモリの数値 (132 → 92 B) は本文から外した。必要ならレビューで補う。
 
+- パッチは、`7591f7e` の上に 1 コミットとしてまとめたものを `git format-patch` で書き出した。`git am --keep-non-patch` で取り込む (`--keep-non-patch` を付けないと、件名の先頭の `[objects]` が `[PATCH]` と一緒に消える)。author はプレースホルダの `Contributor <contributor@example.com>` なので、送る前に `git commit --amend --reset-author` で自分の名前とメールにする。末尾の `Co-Authored-By:` と `Claude-Session:` の行は、この playground のコミットの規約で付けたもの。`Claude-Session:` のリンクは外の人には開けないので、上流に送るときは消す。
 - `Bug:` の行はまだない。バグを立てたら、本文の後に空行を挟んで `Bug: <番号>` を足す。`Bug: None` は、エージェント向けのチェック (下記) ではエラーになる。
 - V8 の `agents/rules/git-commit.md` には、エージェントが作った変更には `TAG=` と `CONV=` の段落を付ける、という規約がある。例にある `TAG=agy` は、V8 のチームが使っているエージェント向けの値と思われるので、そのままは使えない。このパッチはコーディングエージェントで作ったので、その旨は説明文かレビューで伝えるのがよい。
 
@@ -389,14 +390,16 @@ presubmit の結果 (`results/presubmit.txt`):
 ```bash
 cd v8-build/v8
 export PATH="$PWD/../depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
-# 上の「動かし方」でパッチを当てたツリーで、ローカルのブランチにコミットする
+# 上の「動かし方」で git apply した変更は捨て、コミットとして取り込み直す
+git checkout -- src && rm -f test/mjsunit/object-prevent-extensions-dictionary-map.js
 git update-ref refs/remotes/origin/main 7591f7e1344673e993bdabb1b15cc016b3898ae1
 git checkout -b share-non-extensible-dictionary-maps && git branch --set-upstream-to=origin/main
-git add src test && git commit -F ../../patches/0001-commit-message.txt
+git am --keep-non-patch ../../patches/0001-share-non-extensible-dictionary-maps.patch
 git cl format --dry-run
+git log -1 --format=%B > /tmp/description.txt
 PRESUBMIT_ALLOW_DUPLICATE_CL=1 PRESUBMIT_SKIP_NETWORK=1 python3 ../depot_tools/presubmit_support.py \
-  --upload --root "$PWD" --author "$(git config user.email)" \
-  --description_file ../../patches/0001-commit-message.txt --upstream origin/main
+  --upload --root "$PWD" --author "$(git log -1 --format=%ae)" \
+  --description_file /tmp/description.txt --upstream origin/main
 ```
 
 ## 5. 見直し: なぜ今まで直っていなかったか、何を見落としていたか
@@ -494,11 +497,11 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
 
 ### upstream に出すなら
 
-- slow DCHECK の修正と、キャッシュされた正規化 Map を通る回帰テストのケース (`NormalizedMapCacheHit`) は、パッチに入れた。slow DCHECK 版で mjsunit を流し直した結果は「見落とし 1」の表のとおり。コミットメッセージにも 1 文足した (`patches/0001-commit-message.txt`、本文は 10 行のまま)。presubmit も流し直し、結果は同じだった (エラー 0 件、`AUTHORS` の警告 1 件)。
+- slow DCHECK の修正と、キャッシュされた正規化 Map を通る回帰テストのケース (`NormalizedMapCacheHit`) は、パッチに入れた。slow DCHECK 版で mjsunit を流し直した結果は「見落とし 1」の表のとおり。コミットメッセージにも 1 文足した (本文は 10 行のまま)。presubmit も流し直し、結果は同じだった (エラー 0 件、`AUTHORS` の警告 1 件)。trailer (`Co-Authored-By:` など) を足した最終的なメッセージでも、説明文のチェックは通った (`results/presubmit.txt` の 4 節)。
 - 送る前に、slow DCHECK を緩める以外の方針がよいかを相談するのがよい。たとえば、今回のように slow DCHECK の比較から遷移を外すのか、「side-step transition を持つ Map は、キャッシュに当たっても使わずに作り直す」のか (こちらは DCHECK を変えずに済むが、freeze したオブジェクトの Map が元の Map ごとに分かれる) は、レビュアーの好みが分かれそうである。
 - CL の説明に `--fast-null-proto-literals` との関係を書く。リテラルはそちらに任せ、`Object.create(null)` と `delete` で辞書モードになったものを補う、という位置づけになる。
 - side-step transition は 2024 年に何度も無効化された仕組みで、辞書 Map に遷移を付けるのは前例がない。いきなり CL を送るより、先に crbug で数字を添えて issue を立て、方針 (side-step transition を使うか、別のキャッシュにするか) を相談するのが安全である。
-- issue の下書き (英語) は `patches/crbug-issue-draft.md` に置いた。
+- issue の下書き (英語) は `patches/crbug-issue-draft.md` に置いた。日本語訳は `patches/crbug-issue-draft.ja.md`。
   - 構成: 要約、再現コード、原因 (TODO の箇所と 2013 年のレビュー)、計測、試作の内容、相談したい 3 点 (side-step transition でよいか、slow DCHECK の扱い、`--fast-null-proto-literals` があってもやる価値があるか)。
   - 数字は、issue 用に作った再現スクリプト `bench/crbug-repro.js` (d8 でも node でも、フラグなしで動く) の結果 (`results/crbug-repro.txt`) である。本文に貼る短い再現コードの数字は、それとは別に測った。
   - 送る前に直すところ: `<link to patch>` (パッチの置き場所)、コンポーネント (Blink>JavaScript>Runtime があるかを確かめる)、末尾の「AI コーディングエージェントの助けを借りた」という一文の書き方。
@@ -524,7 +527,7 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
 - `bench/d8-freeze-gc.js`: 100 万個を作って freeze したときの GC を `--trace-gc` で見る (5 章)
 - `bench/crbug-repro.js`: crbug の issue 用の再現スクリプト。d8 でも node でも動き、`--allow-natives-syntax` と `maps` を付けると Map の数も出す (5 章)
 - `results/`: 上記の実行結果。`d8-*.txt`、`presubmit.txt`、`fast-null-proto-literals.txt`、`crbug-repro.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果、`fast-null-proto-literals.txt`、`d8-freeze-gc.txt`、`crbug-repro.txt` は 5 章の計測 (V8 main の d8。`crbug-repro.txt` には Node 22 も含む)
-- `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
-- `patches/0001-commit-message.txt`: 上流に送るときのコミットメッセージの下書き (4 章の最後)
+- `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。`git format-patch` の形式で、上流に送るときのコミットメッセージ (4 章の最後) も入っている。V8 main `7591f7e` に `git apply` で当てるか、`git am --keep-non-patch` でコミットとして取り込む
 - `patches/crbug-issue-draft.md`: CL を送る前に立てる crbug の issue の下書き (英語、5 章)
+- `patches/crbug-issue-draft.ja.md`: その日本語訳
 - `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの。`build/args-debug-slow.gn` は、さらに slow DCHECK を有効にしたもの (V8 の CI の debug bot と同じ)
