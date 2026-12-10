@@ -13,7 +13,11 @@
 //    --order makespan and with --order fail-first (optimized, nothing learned or recorded): when the
 //    first failure was known, and the end.
 //
-//   node probes/fail-first-mutants.ts [--reps N] [--no-runs]   writes results/fail-first-mutants-<date>.{json,md}
+//   node probes/fail-first-mutants.ts [--reps N] [--no-runs] [--truth FILE]   writes results/fail-first-mutants-<date>.{json,md}
+//
+// --truth: the failing tests of the mutants FILE (an earlier result) has, instead of running them again
+// --cores N: the real runs plan for N cores (results/fail-first-mutants-<date>-cores<N>.*)
+// --only-contested: real runs only for the mutants where a selected test passes beside a failing one
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -27,7 +31,7 @@ import type { TestCase } from '../src/results.ts';
 import type { RiskHistory, RiskLevel } from '../src/risk.ts';
 import { emptyHistory, observe, riskOf, testKey } from '../src/risk.ts';
 
-const { values: flags } = parseArgs({ options: { reps: { type: 'string', default: '2' }, 'no-runs': { type: 'boolean', default: false }, perms: { type: 'string', default: '200' } } });
+const { values: flags } = parseArgs({ options: { reps: { type: 'string', default: '2' }, 'no-runs': { type: 'boolean', default: false }, perms: { type: 'string', default: '200' }, truth: { type: 'string' }, cores: { type: 'string' }, 'only-contested': { type: 'boolean', default: false } } });
 const REPS = Number(flags.reps);
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const configPath = join(root, 'pts.generic.json');
@@ -58,6 +62,8 @@ const HALF = "HALF: { kind: 'percent', value: 50, min: 3000 }";
 const ADD = 'if (it) it.qty += qty;';
 const EMPTY = "li.textContent = 'Your cart is empty';";
 const ERROR = "$('error').textContent = t.error ?? '';";
+const COUNTL = "$('count').textContent = plural(cart.count(), 'item');";
+const TOTALL = '$(\'total\').textContent = yen(t.total);';
 const MUTANTS: Mutant[] = [
   // probes/affected-mutants.ts
   M('price: qty ignored', 'src/price.mjs', QTY, 'sum += it.price;'),
@@ -98,6 +104,15 @@ const MUTANTS: Mutant[] = [
   M('coupon: HALF fields swapped (same)', 'src/coupon.mjs', HALF, "HALF: { kind: 'percent', min: 3000, value: 50 }"),
   M('page: double quotes (same)', 'app.mjs', EMPTY, 'li.textContent = "Your cart is empty";'),
   M('page: || for ?? (same)', 'app.mjs', ERROR, "$('error').textContent = t.error || '';"),
+  // lines of the page that only the e2e tests run: another bug on each, and two more lines
+  M('page: empty cart message with a period', 'app.mjs', EMPTY, "li.textContent = 'Your cart is empty.';"),
+  M('page: coupon error in capitals', 'app.mjs', ERROR, "$('error').textContent = (t.error ?? '').toUpperCase();"),
+  M('page: count as pieces', 'app.mjs', COUNTL, "$('count').textContent = plural(cart.count(), 'piece');"),
+  M('page: count of lines', 'app.mjs', COUNTL, "$('count').textContent = plural(cart.items.length, 'item');"),
+  M('page: count, template literal (same)', 'app.mjs', COUNTL, "$('count').textContent = plural(cart.count(), `item`);"),
+  M('page: total shows the subtotal', 'app.mjs', TOTALL, "$('total').textContent = yen(t.sub);"),
+  M('page: total plus shipping again', 'app.mjs', TOTALL, "$('total').textContent = yen(t.total + t.ship);"),
+  M('page: total by index (same)', 'app.mjs', TOTALL, "$('total').textContent = yen(t['total']);"),
 ];
 
 function cli(args: string[]): { runDir: string; out: string } {
@@ -169,10 +184,10 @@ function withMutant<T>(m: Mutant, f: () => T): T {
   }
 }
 try {
+  const known = new Map((flags.truth ? (json<{ mutants: { mutant: string; failing: string[] }[] }>(flags.truth)?.mutants ?? []) : []).map((x) => [x.mutant, new Set(x.failing.map((l) => l.replaceAll(' > ', '\0')))]));
   for (const m of MUTANTS) {
     const sel = selectionOf(m);
-    const full = withMutant(m, () => cli(['--strategy', 'parallel', '--no-record']));
-    const failing = failures(full.runDir);
+    const failing = known.get(m.id) ?? failures(withMutant(m, () => cli(['--strategy', 'parallel', '--no-record'])).runDir);
     const selected = picksOf(sel).length;
     const missed = [...failing].filter((k) => !picksOf(sel).some((p) => p.key === k));
     if (missed.length) console.error(`${m.id}: the selection misses ${missed.map((k) => k.replaceAll('\0', ' > ')).join(', ')}`);
@@ -196,8 +211,8 @@ try {
     return h;
   };
   /** the time until the first failing test ends, as a share of all the selected tests' time */
-  function firstFailureShare(t: Truth, h: RiskHistory, policy: Policy): number {
-    const ps = picksOf(t.sel);
+  function firstFailureShare(t: Truth, h: RiskHistory, policy: Policy, suite?: string): number {
+    const ps = picksOf(t.sel).filter((p) => !suite || p.key.startsWith(`${suite}\0`));
     const total = ps.reduce((a, p) => a + p.ms, 0);
     const t1 = (p: (typeof ps)[number]) => Math.max(1, p.ms);
     const p = (x: (typeof ps)[number]) => (policy === 'oracle' ? (t.failing.has(x.key) ? 1 : 0) : riskOf(h, x.key, x.kind, x.touched, policy as RiskLevel));
@@ -219,18 +234,25 @@ try {
   const failingTruths = truths.filter((t) => t.failing.size);
   // ordering matters only where something passes beside the failure
   const contested = failingTruths.filter((t) => t.selected > t.failing.size);
+  // the e2e tests alone (a runner of their own beside the unit tests): where an e2e test fails and another passes
+  const E2E = 'shop-e2e';
+  const inE2e = (k: string) => k.startsWith(`${E2E}\0`);
+  const contestedE2e = failingTruths.filter((t) => [...t.failing].some(inE2e) && picksOf(t.sel).some((p) => inE2e(p.key) && !t.failing.has(p.key)));
   const mean = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / Math.max(1, xs.length);
   const loo = new Map(failingTruths.map((t) => [t.m.id, learn(truths.filter((o) => o !== t))]));
   const offline = POLICIES.map((policy) => ({
     policy,
     loo: mean(contested.map((t) => firstFailureShare(t, loo.get(t.m.id)!, policy))),
     perMutant: Object.fromEntries(contested.map((t) => [t.m.id, firstFailureShare(t, loo.get(t.m.id)!, policy)])),
+    looE2e: mean(contestedE2e.map((t) => firstFailureShare(t, loo.get(t.m.id)!, policy, E2E))),
+    perMutantE2e: Object.fromEntries(contestedE2e.map((t) => [t.m.id, firstFailureShare(t, loo.get(t.m.id)!, policy, E2E)])),
   }));
   // stream: each mutant once in a random order, learning from the ones before it
   let seed = 11;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed / 2 ** 31);
   const PERMS = Number(flags.perms);
   const stream = new Map<Policy, number[]>(POLICIES.map((p) => [p, []]));
+  const streamE2e = new Map<Policy, number[]>(POLICIES.map((p) => [p, []]));
   for (let n = 0; n < PERMS; n++) {
     const order = [...truths];
     for (let i = order.length - 1; i > 0; i--) {
@@ -239,22 +261,25 @@ try {
     }
     for (let i = 0; i < order.length; i++) {
       const t = order[i];
-      if (!contested.includes(t)) continue;
+      if (!contested.includes(t) && !contestedE2e.includes(t)) continue;
       const h = learn(order.slice(0, i));
-      for (const p of POLICIES) stream.get(p)!.push(firstFailureShare(t, h, p));
+      for (const p of POLICIES) {
+        if (contested.includes(t)) stream.get(p)!.push(firstFailureShare(t, h, p));
+        if (contestedE2e.includes(t)) streamE2e.get(p)!.push(firstFailureShare(t, h, p, E2E));
+      }
     }
   }
-  for (const o of offline) console.error(`${o.policy.padEnd(14)} leave-one-out ${o.loo.toFixed(3)}  stream ${mean(stream.get(o.policy)!).toFixed(3)}`);
+  for (const o of offline) console.error(`${o.policy.padEnd(14)} leave-one-out ${o.loo.toFixed(3)}  stream ${mean(stream.get(o.policy)!).toFixed(3)}  e2e alone: ${o.looE2e.toFixed(3)} ${mean(streamE2e.get(o.policy)!).toFixed(3)}`);
 
   // ---- real runs ----------------------------------------------------------------------------------
 
   const runs: Record<string, unknown>[] = [];
   if (!flags['no-runs'])
-    for (const t of failingTruths) {
+    for (const t of failingTruths.filter((x) => !flags['only-contested'] || contested.includes(x) || contestedE2e.includes(x))) {
       writeFileSync(mapFile, JSON.stringify({ ...loadMap(join(state, 'coverage-map.baseline.json')), history: loo.get(t.m.id) }));
       for (let r = 0; r < REPS; r++)
         for (const order of r % 2 ? ['fail-first', 'makespan'] : ['makespan', 'fail-first']) {
-          const run = withMutant(t.m, () => cli(['--strategy', 'optimized', '--affected', '--no-record', '--order', order]));
+          const run = withMutant(t.m, () => cli(['--strategy', 'optimized', '--affected', '--no-record', '--order', order, ...(flags.cores ? ['--cores', flags.cores] : [])]));
           const res = json<Result>(join(run.runDir, 'result.json'));
           const plan = json<{ estMakespanMs: number; estVerdictMs?: number; batches: { id: string; units: Unit[] }[] }>(join(run.runDir, 'plan.json'));
           const row = {
@@ -275,12 +300,13 @@ try {
 
   // ---- write --------------------------------------------------------------------------------------
 
-  const date = new Date().toISOString().slice(0, 10);
+  const date = `${new Date().toISOString().slice(0, 10)}${flags.cores ? `-cores${flags.cores}` : ''}`;
   const label = (k: string) => k.replaceAll('\0', ' > ');
   const out = {
     mutants: truths.map((t) => ({ mutant: t.m.id, selected: t.selected, failing: [...t.failing].map(label) })),
     contested: contested.map((t) => t.m.id),
-    offline: offline.map((o) => ({ ...o, stream: mean(stream.get(o.policy)!) })),
+    contestedE2e: contestedE2e.map((t) => t.m.id),
+    offline: offline.map((o) => ({ ...o, stream: mean(stream.get(o.policy)!), streamE2e: mean(streamE2e.get(o.policy)!) })),
     runs,
   };
   writeFileSync(join(root, `results/fail-first-mutants-${date}.json`), JSON.stringify(out, null, 2));
@@ -290,39 +316,50 @@ try {
   };
   type Run = { mutant: string; order: string; wallMs: number; firstFailureMs: number | null; estVerdictMs: number | null; batches: string[] };
   const rs = runs as Run[];
+  const ran = failingTruths.filter((t) => rs.some((r) => r.mutant === t.m.id));
   const per = (id: string, order: string, f: (r: Run) => number) => med(rs.filter((r) => r.mutant === id && r.order === order).map(f));
   const s = (ms: number) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(2)}s` : '-');
   const md = [
     `# Fail-first against mutants of fixtures/shop (${date})`,
     '',
-    `${MUTANTS.length} mutants (${MUTANTS.length - 21} of them more edits of lines other mutants change), ${failingTruths.length} fail a test, ${contested.length} of those select a test that passes beside the failing ones (where the order can matter).`,
+    `${MUTANTS.length} mutants (${MUTANTS.length - 21} of them more edits of the lines other mutants change, or of two more lines of the page), ${failingTruths.length} fail a test, ${contested.length} of those select a test that passes beside the failing ones (where the order can matter).`,
     '',
     '## Offline: the selected tests on one worker',
     '',
     'The time until the first failing test ends, as a share of all the selected tests\' recorded time, mean over the contested mutants. Leave-one-out: the history from every other mutant. Stream: each mutant once in a random order, the history from the ones before it (mean over ' + PERMS + ' orders).',
     '',
-    '| order | leave-one-out | stream |',
-    '|---|---:|---:|',
-    ...offline.map((o) => `| ${o.policy} | ${o.loo.toFixed(3)} | ${mean(stream.get(o.policy)!).toFixed(3)} |`),
+    `All the selected tests: ${contested.length} mutants. The e2e tests alone (their runner beside the unit tests'): ${contestedE2e.length} mutants where an e2e test fails and another selected e2e test passes.`,
+    '',
+    '| order | all, leave-one-out | all, stream | e2e alone, leave-one-out | e2e alone, stream |',
+    '|---|---:|---:|---:|---:|',
+    ...offline.map((o) => `| ${o.policy} | ${o.loo.toFixed(3)} | ${mean(stream.get(o.policy)!).toFixed(3)} | ${o.looE2e.toFixed(3)} | ${mean(streamE2e.get(o.policy)!).toFixed(3)} |`),
+    '',
+    'All the selected tests, leave-one-out:',
     '',
     '| mutant | selected | fails | ' + POLICIES.join(' | ') + ' |',
     '|---|---:|---:|' + POLICIES.map(() => '---:').join('|') + '|',
     ...contested.map((t) => `| ${t.m.id} | ${t.selected} | ${t.failing.size} | ${offline.map((o) => o.perMutant[t.m.id].toFixed(2)).join(' | ')} |`),
     '',
+    'The e2e tests alone, leave-one-out:',
+    '',
+    '| mutant | e2e selected | e2e fails | ' + POLICIES.join(' | ') + ' |',
+    '|---|---:|---:|' + POLICIES.map(() => '---:').join('|') + '|',
+    ...contestedE2e.map((t) => `| ${t.m.id} | ${picksOf(t.sel).filter((p) => inE2e(p.key)).length} | ${[...t.failing].filter(inE2e).length} | ${offline.map((o) => o.perMutantE2e[t.m.id].toFixed(2)).join(' | ')} |`),
+    '',
     ...(rs.length
       ? [
-          '## Real runs: --affected, optimized, makespan vs fail-first',
+          `## Real runs: --affected, optimized, makespan vs fail-first${flags.cores ? `, planned for ${flags.cores} core(s)` : ''}`,
           '',
           `Median of ${REPS} runs each. First failure: when the run first knew a test failed. Expected verdict: the fail-first plan's E[V].`,
           '',
           '| mutant | first failure (makespan) | first failure (fail-first) | end (makespan) | end (fail-first) | expected verdict | fail-first batches |',
           '|---|---:|---:|---:|---:|---:|---|',
-          ...failingTruths.map((t) => {
+          ...failingTruths.filter((t) => rs.some((r) => r.mutant === t.m.id)).map((t) => {
             const ff = rs.find((r) => r.mutant === t.m.id && r.order === 'fail-first');
             return `| ${t.m.id} | ${s(per(t.m.id, 'makespan', (r) => r.firstFailureMs ?? NaN))} | ${s(per(t.m.id, 'fail-first', (r) => r.firstFailureMs ?? NaN))} | ${s(per(t.m.id, 'makespan', (r) => r.wallMs))} | ${s(per(t.m.id, 'fail-first', (r) => r.wallMs))} | ${s(ff?.estVerdictMs ?? NaN)} | ${ff?.batches.join('<br>') ?? ''} |`;
           }),
           '',
-          `Sum over the mutants of the medians: first failure ${s(failingTruths.reduce((a, t) => a + per(t.m.id, 'makespan', (r) => r.firstFailureMs ?? NaN), 0))} (makespan) vs ${s(failingTruths.reduce((a, t) => a + per(t.m.id, 'fail-first', (r) => r.firstFailureMs ?? NaN), 0))} (fail-first); end ${s(failingTruths.reduce((a, t) => a + per(t.m.id, 'makespan', (r) => r.wallMs), 0))} vs ${s(failingTruths.reduce((a, t) => a + per(t.m.id, 'fail-first', (r) => r.wallMs), 0))}.`,
+          `Sum over the mutants of the medians: first failure ${s(ran.reduce((a, t) => a + per(t.m.id, 'makespan', (r) => r.firstFailureMs ?? NaN), 0))} (makespan) vs ${s(ran.reduce((a, t) => a + per(t.m.id, 'fail-first', (r) => r.firstFailureMs ?? NaN), 0))} (fail-first); end ${s(ran.reduce((a, t) => a + per(t.m.id, 'makespan', (r) => r.wallMs), 0))} vs ${s(ran.reduce((a, t) => a + per(t.m.id, 'fail-first', (r) => r.wallMs), 0))}.`,
         ]
       : []),
     '',
