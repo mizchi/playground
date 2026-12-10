@@ -101,6 +101,8 @@ export interface Unit {
   path: string;
   /** only these tests of it (names from the outermost group), when a selection says so (src/affected.ts) */
   tests?: string[][];
+  /** the chance that it fails, when known (src/risk.ts): fail-first plans run the risky ones first */
+  risk?: number;
 }
 
 export const unitId = (u: Unit) => `${u.suite}:${u.path}`;
@@ -169,6 +171,8 @@ export interface Plan {
   /** Simulated schedule from the estimates. */
   schedule: ScheduledBatch[];
   estMakespanMs: number;
+  /** fail-first: the expected time to the verdict (the first failure known, or the end) */
+  estVerdictMs?: number;
   lowerBound: LowerBound;
 }
 

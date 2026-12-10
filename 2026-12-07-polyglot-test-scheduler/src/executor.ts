@@ -58,6 +58,8 @@ export interface BatchRun {
   spanId?: string;
   /** its test cases, when the adapter reads them (src/results.ts) */
   cases?: TestCase[];
+  /** ms from the run's start until the orchestrator knew of a failure in it: when a streamed case said so, else when it ended */
+  firstFailureMs?: number;
 }
 
 /**
@@ -103,6 +105,8 @@ export interface RunResult {
   /** span id of the run's root span */
   rootSpanId?: string;
   decisions?: AdmissionDecision[];
+  /** ms from the start until the first failure was known (the run's verdict, if it fails) */
+  firstFailureMs?: number;
 }
 
 /** W3C trace context ids: 16 bytes for a trace, 8 for a span, as lowercase hex. */
@@ -289,9 +293,11 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     o.log(`start ${b.id} k=${b.workers} units=${b.units.length} est=${(b.estMs / 1000).toFixed(1)}s`);
     const live = adapter.live?.(cwd, s.name);
     const streamed: TestCase[] = [];
+    let firstFailureMs: number | undefined;
     const caseDone = (cs: TestCase[]) => {
       for (const c of cs) {
         streamed.push(c);
+        if (c.status === 'failed') firstFailureMs ??= now();
         o.onCase?.(c, b);
       }
     };
@@ -327,7 +333,10 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
         cases = streamed;
       } else if (adapter.cases) {
         cases = adapter.cases(cwd, outDir, stdout, s.name);
-        for (const c of cases) o.onCase?.(c, b);
+        for (const c of cases) {
+          if (c.status === 'failed') firstFailureMs ??= endMs;
+          o.onCase?.(c, b);
+        }
       }
     } catch {
       cases = live ? streamed : undefined;
@@ -340,6 +349,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       error = `could not read the report: ${(e as Error).message}\n${stderr.slice(-2000)}`;
     }
     if (code !== 0 && !error) error = stderr.slice(-2000);
+    if (code !== 0 || error) firstFailureMs ??= endMs;
     const residualMs = endMs - startMs - lptMakespan(units.map((u) => u.ms), b.workers);
     if (adapter.outDirInCwd) {
       // the runner insisted on writing inside the project: keep a copy, leave the project clean
@@ -351,7 +361,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       (isCold(cpu?.ioStallMs, endMs - startMs) ? `, cold: machine stalled on I/O ${((cpu!.ioStallMs! / (endMs - startMs)) * 100).toFixed(0)}% of the time` : '');
     o.log(`done  ${b.id} in ${((endMs - startMs) / 1000).toFixed(1)}s exit=${code} (overhead ${(residualMs / 1000).toFixed(1)}s${cpuNote})`);
     await release(b);
-    return { batch: b, startMs, endMs, code, units, residualMs, error, cpu, spanId, ...(cases ? { cases } : {}) };
+    return { batch: b, startMs, endMs, code, units, residualMs, error, cpu, spanId, ...(cases ? { cases } : {}), ...(firstFailureMs !== undefined ? { firstFailureMs } : {}) };
   };
 
   // ---- strategies
@@ -400,6 +410,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     traceId,
     rootSpanId,
     decisions,
+    ...(results.some((r) => r.firstFailureMs !== undefined) ? { firstFailureMs: Math.min(...results.flatMap((r) => (r.firstFailureMs !== undefined ? [r.firstFailureMs] : []))) } : {}),
   };
 }
 

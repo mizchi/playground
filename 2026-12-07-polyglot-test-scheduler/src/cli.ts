@@ -25,6 +25,9 @@
 // --affected: run only the tests whose recorded coverage a change touches (`affected` prints them);
 //          every run of a suite with "coverage" records what its tests ran (.pts/<config>/coverage-map.json)
 //          unless --no-record
+// --order makespan | fail-first: plan for the end, or for the first failure: the tests most likely to
+//          fail first (src/risk.ts learns how likely a test is to fail from the changed lines it ran),
+//          and a small probe batch of them in front (default fail-first with --affected, else makespan)
 // --shapes suite=MxK,...: optimized keeps these shapes (M batches of K workers) instead of searching them
 // --search descent | full: optimized searches the shapes by coordinate descent (default), or with
 //          src/search.ts (Perotin-Sun starts, upward rank, SGS with forward-backward improvement,
@@ -67,7 +70,8 @@ import type { Coverage, CoverageFormat } from './coverage.ts';
 import { COVERAGE_FORMATS, coverageText, overlap, readCoverage, sourceCode, toLcov, unitVsE2e } from './coverage.ts';
 import { unitOfCase } from './adapters.ts';
 import type { SuiteChoice } from './affected.ts';
-import { loadMap, recordRun as recordMap, selectAffected, selectionText } from './affected.ts';
+import { loadMap, observationsOf, recordRun as recordMap, selectAffected, selectionText } from './affected.ts';
+import { emptyHistory, observe, riskOf, testKey } from './risk.ts';
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const defaultConfig = join(root, 'pts.config.json');
@@ -106,8 +110,17 @@ const { values: flags, positionals } = parseArgs({
     affected: { type: 'boolean', default: false },
     /** run: leave the coverage map as it is */
     'no-record': { type: 'boolean', default: false },
+    /** plan for the end (makespan) or for the first failure (fail-first; the default with --affected) */
+    order: { type: 'string' },
   },
 });
+
+const ORDERS = ['makespan', 'fail-first'] as const;
+function planOrder(): (typeof ORDERS)[number] {
+  const o = flags.order ?? (flags.affected ? 'fail-first' : 'makespan');
+  if (!(ORDERS as readonly string[]).includes(o)) throw new Error(`--order must be one of ${ORDERS.join(', ')}`);
+  return o as (typeof ORDERS)[number];
+}
 
 // another config keeps its own units and history
 const stateDir = resolve(flags.config!) === defaultConfig ? join(root, '.pts') : join(root, '.pts', basename(flags.config!, '.json'));
@@ -201,8 +214,9 @@ async function setup(opts: { ownBrowser: boolean; cores?: number }): Promise<Set
     // a unit that runs some of its tests takes their share of its time (src/affected.ts)
     const est = only ? { ...est0, unitMs: (u: Unit, k: number) => est0.unitMs(u, k) * (only.share.get(unitId(u)) ?? 1) } : est0;
     const units = only?.units ?? units0;
-    if (model === 'workers') return { config: cfg, units, est, demand: 'workers' };
-    return { config: cfg, units, est: model === 'util' ? { ...est, cpuWeight: () => 1 } : est, demand: 'busy' };
+    const order = { order: planOrder(), live: (suite: string) => !!adapters.get(suite)?.live };
+    if (model === 'workers') return { config: cfg, units, est, demand: 'workers', ...order };
+    return { config: cfg, units, est: model === 'util' ? { ...est, cpuWeight: () => 1 } : est, demand: 'busy', ...order };
   };
   return { config, adapters, history, variant, ctx, chromium, units: units0 };
 }
@@ -290,22 +304,45 @@ function recordCoverage(st: Setup, runDir: string, result: RunResult) {
   const { covs } = readRunCoverage(st.config, runDir);
   if (!covs.length) return;
   const map = loadMap(mapPath());
+  // what the tests that ran did, against why they ran: the selection the map before the run makes
+  // (the files are as they were when the run started)
+  const before = selectAffected(map, { root, suites: st.config.suites, units: unitPaths(st) });
+  const ran = [
+    ...covs.flatMap((c) => (c.unit === undefined ? [] : [{ suite: c.suite, unit: c.unit, name: c.name, ok: c.ok ?? true }])),
+    // suites without coverage: their units, as a whole
+    ...result.batches.filter((b) => !st.config.suites.find((s) => s.name === b.batch.suite)?.coverage).flatMap((b) => b.units.map((u) => ({ suite: b.batch.suite, unit: u.path, name: [], ok: u.ok }))),
+  ];
+  map.history = observe(map.history ?? emptyHistory(), observationsOf(before, ran));
   const wholeUnits = new Set(result.batches.flatMap((b) => b.batch.units.filter((u) => !u.tests).map((u) => `${u.suite}:${u.path}`)));
   const wholeSuites = new Set(st.config.suites.filter((s) => (st.units.get(s.name) ?? []).length > 0 && st.units.get(s.name)!.every((u) => wholeUnits.has(`${s.name}:${u.path}`))).map((s) => s.name));
   recordMap(map, covs, { root, suites: st.config.suites, wholeUnits, wholeSuites });
   writeFileSync(mapPath(), JSON.stringify(map));
 }
 
-/** The tests a change touches, as units for the planner, with the share of each unit's time. */
+const unitPaths = (st: Setup) => new Map([...st.units].map(([s, us]) => [s, us.map((u) => u.path)]));
+
+/** The tests a change touches, as units for the planner, with the share of each unit's time and its risk. */
 function affectedChoice(st: Setup): { sel: SuiteChoice[]; chosen: Chosen } {
-  const sel = selectAffected(loadMap(mapPath()), { root, suites: st.config.suites, units: new Map([...st.units].map(([s, us]) => [s, us.map((u) => u.path)])) });
+  const sel = selectAffected(loadMap(mapPath()), { root, suites: st.config.suites, units: unitPaths(st) });
   const units = new Map<string, Unit[]>();
   const share = new Map<string, number>();
   for (const c of sel) {
-    units.set(c.suite, c.units.map((u) => ({ suite: c.suite, path: u.unit, ...(u.tests ? { tests: u.tests } : {}) })));
+    units.set(c.suite, c.units.map((u) => ({ suite: c.suite, path: u.unit, ...(u.tests ? { tests: u.tests } : {}), risk: u.risk })));
     for (const u of c.units) if (u.tests && u.ms !== undefined && u.wholeMs) share.set(`${c.suite}:${u.unit}`, Math.min(1, Math.max(0.05, u.ms / u.wholeMs)));
   }
   return { sel, chosen: { units, share } };
+}
+
+/** Every unit, with its risk: what the change touches in it, else its own rate when nothing does (fail-first without --affected). */
+function riskChoice(st: Setup): Chosen {
+  const map = loadMap(mapPath());
+  const sel = selectAffected(map, { root, suites: st.config.suites, units: unitPaths(st) });
+  const chosen = new Map<string, number>(sel.flatMap((c) => c.units.map((u) => [`${c.suite}:${u.unit}`, u.risk] as [string, number])));
+  const idle = (u: Unit) => {
+    const ps = map.entries.filter((e) => e.suite === u.suite && e.unit === u.path).map((e) => riskOf(map.history, testKey(e.suite, e.unit, e.name), 'idle'));
+    return ps.length ? 1 - ps.reduce((a, p) => a * (1 - p), 1) : riskOf(map.history, testKey(u.suite, u.path, []), 'idle');
+  };
+  return { units: new Map([...st.units].map(([s, us]) => [s, us.map((u) => ({ ...u, risk: chosen.get(unitId(u)) ?? idle(u) }))])), share: new Map() };
 }
 
 function selectionSummary(sel: SuiteChoice[], st: Setup): string {
@@ -453,7 +490,7 @@ async function main() {
         reporters?.end({ wallMs: 0 });
         return;
       }
-    }
+    } else if (planOrder() === 'fail-first') chosen = riskChoice(st);
     // a unit that runs some of its tests would teach a unit time that is not its own
     const partial = [...(chosen?.units.values() ?? [])].some((us) => us.some((u) => u.tests));
     const { plan, result, runDir } = await runOnce(st, strategy, { learn: !flags['no-learn'] && strategy !== 'parallel' && !partial, quiet: flags.quiet!, reporters, config, chosen });
@@ -461,6 +498,8 @@ async function main() {
     const say = reporters?.stdout ? console.error : console.log;
     say(summarizePlan(plan));
     say(`actual ${(result.wallMs / 1000).toFixed(1)}s (estimated ${(plan.estMakespanMs / 1000).toFixed(1)}s), ok=${result.ok}`);
+    if (plan.estVerdictMs !== undefined || result.firstFailureMs !== undefined)
+      say(`verdict: first failure ${result.firstFailureMs === undefined ? 'none' : `at ${(result.firstFailureMs / 1000).toFixed(1)}s`} (expected verdict ${plan.estVerdictMs === undefined ? '-' : `${(plan.estVerdictMs / 1000).toFixed(1)}s`})`);
     for (const b of result.batches)
       if (b.cpu?.weight !== undefined)
         say(

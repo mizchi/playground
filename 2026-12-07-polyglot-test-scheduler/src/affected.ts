@@ -28,6 +28,8 @@ import { join, relative } from 'node:path';
 import type { Coverage, Span } from './coverage.ts';
 import { codeLines } from './coverage.ts';
 import type { SuiteSpec } from './model.ts';
+import type { RiskHistory, RiskKind, Touch } from './risk.ts';
+import { carryLines, riskOf, testKey } from './risk.ts';
 
 export interface MapFile {
   hash: string;
@@ -57,6 +59,8 @@ export interface CoverageMap {
   entries: MapEntry[];
   /** per suite: each input file's hash when the suite last ran whole */
   inventory: Record<string, Record<string, string>>;
+  /** what the tests did after the changes that touched them (src/risk.ts) */
+  history?: RiskHistory;
 }
 
 export const emptyMap = (): CoverageMap => ({ version: 1, snapshots: {}, entries: [], inventory: {} });
@@ -112,6 +116,18 @@ export function recordRun(map: CoverageMap, covs: Coverage[], o: { root: string;
     const unitHash = snap(relative(o.root, join(o.root, s.cwd, c.unit)));
     fresh.set(key(c), { suite: c.suite, unit: c.unit, name: c.name, ...(c.ms !== undefined ? { ms: c.ms } : {}), ok: c.ok ?? true, ...(unitHash ? { unitHash } : {}), files, at });
   }
+  // the history of a changed line follows it to its text now (src/risk.ts)
+  if (map.history) {
+    const done = new Set<string>();
+    for (const e of fresh.values())
+      for (const [f, mf] of Object.entries(e.files))
+        for (const old of map.entries) {
+          const was = old.files[f]?.hash;
+          if (!was || was === mf.hash || done.has(`${f}\0${was}`) || map.snapshots[was] === undefined) continue;
+          done.add(`${f}\0${was}`);
+          carryLines(map.history, f, linePairs(map.snapshots[was], map.snapshots[mf.hash] ?? ''));
+        }
+  }
   const unitKey = (e: { suite: string; unit: string }) => `${e.suite}:${e.unit}`;
   map.entries = [
     // an entry the run did not record stays, unless its unit ran whole (the test is gone)
@@ -126,6 +142,53 @@ export function recordRun(map: CoverageMap, covs: Coverage[], o: { root: string;
 }
 
 // ---- diff ------------------------------------------------------------------------------------
+
+const bigrams = (s: string) => {
+  const t = s.trim();
+  return Array.from({ length: Math.max(0, t.length - 1) }, (_, i) => t.slice(i, i + 2));
+};
+/** Dice's coefficient on character bigrams: 1 the same, 0 nothing in common */
+export function similarity(x: string, y: string): number {
+  const [a, b] = [bigrams(x), bigrams(y)];
+  if (!a.length || !b.length) return x.trim() === y.trim() ? 1 : 0;
+  const count = new Map<string, number>();
+  for (const g of a) count.set(g, (count.get(g) ?? 0) + 1);
+  let common = 0;
+  for (const g of b)
+    if (count.get(g)) {
+      common++;
+      count.set(g, count.get(g)! - 1);
+    }
+  return (2 * common) / (a.length + b.length);
+}
+const SAME_LINE = 0.5;
+
+/**
+ * The lines a diff replaces, each old line paired with the new line of its hunk most like it (at
+ * least SAME_LINE alike; a comment or blank line is no line's new text): (old text, new text).
+ */
+export function linePairs(oldText: string, newText: string): [string, string][] {
+  const [a, b] = [oldText.split('\n'), newText.split('\n')];
+  const out: [string, string][] = [];
+  for (const h of diffLines(oldText, newText)) {
+    const free = new Set(Array.from({ length: h.d - h.c }, (_, i) => h.c + i).filter((j) => codeLike(b[j])));
+    for (let i = h.a; i < h.b; i++) {
+      if (!codeLike(a[i])) continue;
+      let best = -1;
+      let score = SAME_LINE;
+      for (const j of free) {
+        const sc = similarity(a[i], b[j]);
+        if (sc >= score) [best, score] = [j, sc];
+      }
+      if (best < 0) continue;
+      free.delete(best);
+      out.push([a[i], b[best]]);
+    }
+  }
+  return out;
+}
+const COMMENT = /^(#|\/\/|--|\*|\/\*)/;
+const codeLike = (l: string) => !!l.trim() && !COMMENT.test(l.trim());
 
 /** [oldStart, oldEnd) replaced by [newStart, newEnd), 0-based line indices */
 export interface Hunk {
@@ -215,7 +278,7 @@ function codeSet(file: string, text: string): Set<number> {
   const out = new Set<number>();
   text.split('\n').forEach((l, i) => {
     const t = l.trim();
-    if (t && !/^(#|\/\/|--|\*|\/\*)/.test(t) && !/^[})\]\s;,]*$/.test(t)) out.add(i + 1);
+    if (t && !COMMENT.test(t) && !/^[})\]\s;,]*$/.test(t)) out.add(i + 1);
   });
   return out;
 }
@@ -246,7 +309,7 @@ const lineStarts = (text: string) => {
   return out;
 };
 
-/** Where in a recorded file a change lands, and whether a test that ran `f` there runs it. */
+/** The old lines of a recorded file where a change lands on what a test that ran `f` ran there, if any. */
 export function touches(file: string, f: MapFile, oldText: string, newText: string): number[] | undefined {
   const hunks = diffLines(oldText, newText);
   const run = new Set(f.lines);
@@ -265,11 +328,12 @@ export function touches(file: string, f: MapFile, oldText: string, newText: stri
     const news = Array.from({ length: h.d - h.c }, (_, i) => h.c + i + 1);
     const addsCode = news.some((l) => newCode.has(l));
     // an import or re-export: what the module loads, for every test that loaded it
-    let touched: number | undefined = olds.find((l) => oldMod.has(l)) ?? (news.some((l) => newMod.has(l)) ? Math.max(1, h.a) : undefined);
-    if (touched === undefined && codeBefore.length) {
+    const mods = olds.filter((l) => oldMod.has(l));
+    let touched: number[] = mods.length ? mods : news.some((l) => newMod.has(l)) ? [Math.max(1, h.a)] : [];
+    if (!touched.length && codeBefore.length) {
       if (f.spans && h.b - h.a === h.d - h.c) {
         // line for line: the changed characters of each old line
-        for (let i = 0; i < h.b - h.a && touched === undefined; i++) {
+        for (let i = 0; i < h.b - h.a; i++) {
           const o = oldLines[h.a + i];
           const nw = newLines[h.c + i];
           let p = 0;
@@ -279,30 +343,45 @@ export function touches(file: string, f: MapFile, oldText: string, newText: stri
           const base = starts[h.a + i];
           // an insertion within the line: the characters on either side
           const [cs, ce] = o.length - s > p ? [base + p, base + o.length - s] : [base + Math.max(0, p - 1), base + p + 1];
-          if (oldCode.has(h.a + i + 1) && ranChar(cs, ce)) touched = h.a + i + 1;
+          if (oldCode.has(h.a + i + 1) && ranChar(cs, ce)) touched.push(h.a + i + 1);
         }
-      } else touched = codeBefore.find((l) => run.has(l));
+      } else touched = codeBefore.filter((l) => run.has(l));
     }
-    if (touched === undefined && !codeBefore.length && addsCode) {
+    if (!touched.length && !codeBefore.length && addsCode) {
       // code where there was none: the code lines around it
       let up = h.a;
       while (up > 0 && !oldCode.has(up)) up--;
       let down = h.b + 1;
       while (down <= oldLines.length && !oldCode.has(down)) down++;
-      touched = [up, down].find((l) => run.has(l));
+      touched = [up, down].filter((l) => run.has(l));
     }
-    if (touched !== undefined) hit.push(touched);
+    hit.push(...touched);
   }
-  return hit.length ? hit : undefined;
+  return hit.length ? [...new Set(hit)].sort((a, b) => a - b) : undefined;
 }
 
 // ---- selection ---------------------------------------------------------------------------------
+
+/** one test a change touches: why, where, and how likely it is to fail (src/risk.ts) */
+export interface Pick {
+  name: string[];
+  kind: RiskKind;
+  why: string;
+  touched: Touch[];
+  risk: number;
+}
 
 export interface UnitChoice {
   unit: string;
   /** the tests to run in it; undefined: all of it */
   tests?: string[][];
   reasons: string[];
+  /** the recorded tests it runs, with why */
+  picks: Pick[];
+  /** run whole for a reason of the unit's own (its test file, an input): that reason */
+  kind?: RiskKind;
+  /** the chance that it fails: of any of its picks, or, run whole for a reason no record covers, its kind's */
+  risk: number;
   /** what the chosen part cost when it last ran, and the whole unit, ms (from the map) */
   ms?: number;
   wholeMs?: number;
@@ -317,84 +396,125 @@ export interface SuiteChoice {
   skipped: { unit: string; name: string[]; ms?: number }[];
 }
 
+const MAX_SHOWN = 4;
+const lineList = (file: string, ls: number[]) => `${file}:${ls.slice(0, MAX_SHOWN).join(',')}${ls.length > MAX_SHOWN ? `,… (${ls.length})` : ''}`;
+
 /**
  * The tests of each suite that a change since they last ran touches. units: the suites' units as
- * they are now (discovery).
+ * they are now (discovery). read: a file's text now (default: from disk).
  */
-export function selectAffected(map: CoverageMap, o: { root: string; suites: SuiteSpec[]; units: Map<string, string[]> }): SuiteChoice[] {
+export function selectAffected(map: CoverageMap, o: { root: string; suites: SuiteSpec[]; units: Map<string, string[]>; read?: (file: string) => string | undefined }): SuiteChoice[] {
   const current = new Map<string, string | undefined>();
   const now = (file: string) => {
-    if (!current.has(file)) current.set(file, read(o.root, file));
+    if (!current.has(file)) current.set(file, o.read ? o.read(file) : read(o.root, file));
     return current.get(file);
   };
   const nowHash = (file: string) => {
     const t = now(file);
     return t === undefined ? undefined : hashOf(t);
   };
+  const h = map.history;
   const diffs = new Map<string, number[] | undefined>();
   return o.suites.map((s): SuiteChoice => {
     const units = o.units.get(s.name) ?? [];
-    const all = (whole: string): SuiteChoice => ({ suite: s.name, whole, units: units.map((u) => ({ unit: u, reasons: [whole] })), skipped: [] });
-    if (!s.coverage) return all('no coverage');
     const entries = map.entries.filter((e) => e.suite === s.name);
+    const wholeUnit = (u: string, kind: RiskKind, why: string): UnitChoice => {
+      const es = entries.filter((e) => e.unit === u);
+      const picks = es.map((e): Pick => ({ name: e.name, kind, why, touched: [], risk: riskOf(h, testKey(s.name, u, e.name), kind) }));
+      // a unit no record covers: its own rate when nothing touched it, at least its kind's
+      const risk = picks.length ? Math.max(...picks.map((p) => p.risk)) : Math.max(riskOf(h, testKey(s.name, u, []), 'idle'), kind === 'idle' ? 0 : riskOf(h, '', kind));
+      const wholeMs = es.reduce((a, e) => a + (e.ms ?? 0), 0);
+      return { unit: u, reasons: [why], picks, kind, risk, ...(es.length ? { ms: wholeMs, wholeMs } : {}) };
+    };
+    const all = (whole: string, kind: RiskKind): SuiteChoice => ({ suite: s.name, whole, units: units.map((u) => wholeUnit(u, kind, whole)), skipped: [] });
+    if (!s.coverage) return all('no coverage', 'idle');
     const inv = map.inventory[s.name];
-    if (!entries.length || !inv) return all('not recorded yet');
+    if (!entries.length || !inv) return all('not recorded yet', 'unit');
     // inputs no coverage names, changed, added or removed
     const unitFiles = new Set(units.map((u) => relative(o.root, join(o.root, s.cwd, u))));
     const covered = new Set(entries.flatMap((e) => Object.keys(e.files)));
     const files = new Set([...Object.keys(inv), ...inputFiles(o.root, s)]);
     const other = [...files].filter((f) => !unitFiles.has(f) && !covered.has(f) && !entries.some((e) => relative(o.root, join(o.root, s.cwd, e.unit)) === f) && inv[f] !== nowHash(f));
-    if (other.length) return all(`changed: ${other.join(', ')} (no test's coverage names it)`);
+    if (other.length) return all(`changed: ${other.join(', ')} (no test's coverage names it)`, 'input');
 
     const choices: UnitChoice[] = [];
     const skipped: SuiteChoice['skipped'] = [];
     for (const u of units) {
       const es = entries.filter((e) => e.unit === u);
-      const wholeMs = es.reduce((a, e) => a + (e.ms ?? 0), 0);
       const unitFile = relative(o.root, join(o.root, s.cwd, u));
       if (!es.length) {
-        choices.push({ unit: u, reasons: ['new test file'] });
+        choices.push(wholeUnit(u, 'unit', 'new test file'));
         continue;
       }
       if (es.some((e) => e.unitHash !== nowHash(unitFile))) {
-        choices.push({ unit: u, reasons: ['test file changed'], wholeMs, ms: wholeMs });
+        choices.push(wholeUnit(u, 'unit', 'test file changed'));
         continue;
       }
-      const picked: { e: MapEntry; why: string }[] = [];
+      const picked: { e: MapEntry; p: Pick }[] = [];
       for (const e of es) {
+        const key = testKey(e.suite, e.unit, e.name);
         if (!e.ok) {
-          picked.push({ e, why: 'failed last time' });
+          picked.push({ e, p: { name: e.name, kind: 'again', why: 'failed last time', touched: [], risk: riskOf(h, key, 'again') } });
           continue;
         }
+        const touched: Touch[] = [];
+        const why: string[] = [];
         for (const [f, mf] of Object.entries(e.files)) {
           if (nowHash(f) === mf.hash) continue;
           const text = now(f);
           if (text === undefined) {
-            picked.push({ e, why: `${f} removed` });
-            break;
+            why.push(`${f} removed`);
+            continue;
           }
           const k = `${f}\0${mf.hash}\0${e.suite}\0${e.unit}\0${e.name.join('\0')}`;
-          if (!diffs.has(k)) diffs.set(k, touches(f, mf, map.snapshots[mf.hash] ?? '', text));
+          const old = map.snapshots[mf.hash] ?? '';
+          if (!diffs.has(k)) diffs.set(k, touches(f, mf, old, text));
           const hit = diffs.get(k);
-          if (hit) {
-            picked.push({ e, why: `${f}:${hit.join(',')}` });
-            break;
-          }
+          if (!hit) continue;
+          why.push(lineList(f, hit));
+          const oldLines = old.split('\n');
+          for (const l of hit) touched.push({ file: f, text: oldLines[l - 1] ?? '' });
         }
+        if (why.length) picked.push({ e, p: { name: e.name, kind: 'line', why: why.join(' '), touched, risk: riskOf(h, key, 'line', touched) } });
       }
       const chosen = new Set(picked.map((p) => p.e));
       for (const e of es) if (!chosen.has(e)) skipped.push({ unit: u, name: e.name, ...(e.ms !== undefined ? { ms: e.ms } : {}) });
       if (!picked.length) continue;
-      const wholeUnit = picked.length === es.length || picked.some((p) => p.e.name.length === 0);
+      const whole = picked.length === es.length || picked.some((p) => p.e.name.length === 0);
+      const risks = picked.map((p) => p.p.risk);
       choices.push({
         unit: u,
-        ...(wholeUnit ? {} : { tests: picked.map((p) => p.e.name) }),
-        reasons: picked.map((p) => (p.e.name.length ? `${p.e.name.join(' > ')}: ${p.why}` : p.why)),
+        ...(whole ? {} : { tests: picked.map((p) => p.e.name) }),
+        reasons: picked.map((p) => (p.e.name.length ? `${p.e.name.join(' > ')}: ${p.p.why}` : p.p.why)),
+        picks: picked.map((p) => p.p),
+        risk: 1 - risks.reduce((a, p) => a * (1 - p), 1),
         ms: picked.reduce((a, p) => a + (p.e.ms ?? 0), 0),
-        wholeMs,
+        wholeMs: es.reduce((a, e) => a + (e.ms ?? 0), 0),
       });
     }
     return { suite: s.name, units: choices, skipped };
+  });
+}
+
+/**
+ * What a run's tests did, for the history (src/risk.ts): each test that ran (its unit, name, and
+ * whether it passed), with why the selection made before the run (sel, against the map before it
+ * was recorded) would have run it, or idle when nothing touched it.
+ */
+export function observationsOf(sel: SuiteChoice[], ran: { suite: string; unit: string; name: string[]; ok: boolean }[]) {
+  const picks = new Map<string, Pick>();
+  const units = new Map<string, UnitChoice>();
+  for (const c of sel)
+    for (const u of c.units) {
+      units.set(`${c.suite}\0${u.unit}`, u);
+      for (const p of u.picks) picks.set(testKey(c.suite, u.unit, p.name), p);
+    }
+  return ran.map((r) => {
+    const test = testKey(r.suite, r.unit, r.name);
+    const p = picks.get(test);
+    // a test with no record yet: the reason its unit ran whole (a new test file), else nothing
+    const kind: RiskKind = p?.kind ?? units.get(`${r.suite}\0${r.unit}`)?.kind ?? 'idle';
+    return { test, kind, touched: p?.touched ?? [], failed: !r.ok };
   });
 }
 
@@ -407,7 +527,7 @@ export function selectionText(cs: SuiteChoice[]): string {
     const ran = c.units.length;
     out.push(`${c.suite}: ${c.whole ? `all ${ran} units (${c.whole})` : `${ran} units, ${c.skipped.length} tests left out`}`);
     if (c.whole) continue;
-    for (const u of c.units) out.push(`  ${u.unit}${u.tests ? ` [${u.tests.map((t) => t.join(' > ')).join('; ')}]` : ''}: ${u.reasons.join('; ')}`);
+    for (const u of c.units) out.push(`  ${u.unit}${u.tests ? ` [${u.tests.map((t) => t.join(' > ')).join('; ')}]` : ''} p=${u.risk.toFixed(2)}: ${u.reasons.join('; ')}`);
   }
   return out.join('\n');
 }

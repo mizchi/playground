@@ -25,11 +25,10 @@
       "services": ["browser", "shop-web"],
       "defaultWorkers": 2,
       "command": {
-        "run": ["{root}/node_modules/.bin/playwright", "test", "--reporter=junit", "--workers={workers}", "--grep={grep}", "{units}"],
+        "run": ["{root}/node_modules/.bin/playwright", "test", "--reporter={root}/src/playwright-tap-reporter.mjs", "--workers={workers}", "--grep={grep}", "{units}"],
         "discover": { "glob": "e2e/*.spec.ts" },
-        "format": "junit",
-        "report": "{out}/junit.xml",
-        "env": { "PLAYWRIGHT_JUNIT_OUTPUT_NAME": "{out}/junit.xml", "PTS_COVERAGE_DIR": "{out}/coverage" },
+        "format": "tap",
+        "env": { "PTS_COVERAGE_DIR": "{out}/coverage" },
         "perUnitOverheadPriorMs": 20
       },
       "coverage": { "format": "v8", "path": "coverage", "webRoot": ".", "include": ["src/**", "app.mjs"], "role": "e2e", "inputs": ["src/**", "e2e/**", "app.mjs", "index.html", "playwright.config.ts"] }
