@@ -8,7 +8,7 @@ issues.chromium.org で新しい issue を作るときに設定する欄:
 - 種類: Bug
 - タイトル: `Object.freeze/seal/preventExtensions が、辞書モードのオブジェクトごとに別の Map を作る`
 
-提出前に `<link to patch>` を差し替えること。線より下が issue の本文。
+パッチへのリンクは、mizchi/v8 の fork (`share-non-extensible-dictionary-maps` ブランチ) のコミット。author を直すなどでブランチを書き換えたら、リンクも差し替える。線より下が issue の本文。
 
 ---
 
@@ -90,7 +90,7 @@ V8 main 7591f7e、release、x64 の d8、4 コアの VM。7 回の中央値で�
 
 `--fast-null-proto-literals` (crrev.com/c/8476491) を使うと、`{__proto__: null}` リテラルのケースはすでに解決しており、しかもこちらのほうがよい結果になります (fast mode なので、生成 30 ns、読み出し 0.44 ns)。`Object.create(null)` のケースと `delete` のケースは、このフラグでは変わりません。
 
-**試作した修正** (<link to patch>)
+**試作した修正** (https://github.com/mizchi/v8/commit/6cfbbf7d2c7b726dfd3318706cd50e999b579ff1)
 
 - non-extensible なコピーを、元の辞書 Map の弱参照の side-step transition としてキャッシュします (新しい種類 `kNonExtensibleDictionaryMap`)。同じ Map を持っていたオブジェクトは、そのコピーを共有するようになります。
 - キャッシュした Map は、元の Map とまだ一致する間だけ使い回します。確かめるのは、プロトタイプ、constructor、instance type とサイズ、bit_field、elements kind です。

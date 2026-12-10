@@ -6,7 +6,7 @@ Fields to set on issues.chromium.org (new issue):
 - Type: Bug
 - Title: `Object.freeze/seal/preventExtensions give every dictionary-mode object its own map`
 
-Replace `<link to patch>` before submitting. Everything below the line is the issue body.
+The patch link is the commit on the mizchi/v8 fork (branch `share-non-extensible-dictionary-maps`). If the branch is rewritten (for example to reset the author), update the link. Everything below the line is the issue body.
 
 ---
 
@@ -82,7 +82,7 @@ Memory: 132 → 92 bytes per frozen `Object.create(null)` object (the extra 40 b
 
 With `--fast-null-proto-literals` (crrev.com/c/8476491), the `{__proto__: null}` literal case is already solved, and better (fast mode: 30 ns create, 0.44 ns load). The `Object.create(null)` case and the `delete` case do not change with that flag.
 
-**Prototype fix** (<link to patch>)
+**Prototype fix** (https://github.com/mizchi/v8/commit/6cfbbf7d2c7b726dfd3318706cd50e999b579ff1)
 
 - Cache the non-extensible copy as a weak side-step transition on the original dictionary map (new kind `kNonExtensibleDictionaryMap`). Objects that had the same map then share the copy.
 - The cached map is reused only while it still matches the original: prototype, constructor, instance type and size, bit_field, and elements kind.

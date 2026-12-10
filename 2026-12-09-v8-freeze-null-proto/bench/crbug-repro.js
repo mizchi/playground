@@ -1,4 +1,4 @@
-// Repro for the crbug issue draft (patches/crbug-issue-draft.md).
+// Repro for the crbug issue draft (upstream/crbug-issue-draft.md).
 //   d8 crbug-repro.js
 //   node crbug-repro.js
 // Optional map count (d8 or node with --allow-natives-syntax):

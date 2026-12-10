@@ -1,5 +1,6 @@
-# V8 presubmit for patches/0001 (the commit message is now in the header of the patch;
-# it used to be in a separate file, patches/0001-commit-message.txt)
+# V8 presubmit for the patch, now commit 6cfbbf7 on the share-non-extensible-dictionary-maps branch
+# of mizchi/v8 (sections 1-3 ran with the message in a separate file, patches/0001-commit-message.txt,
+# which has since been removed)
 # Run three times: with a 14-line body, with a 10-line body, and (after the review in README
 # chapter 5) with the patch that also relaxes the slow DCHECK in Map::Normalize (src/objects/map.cc)
 # and the current 10-line message. All runs gave the same result (format: no changes;
@@ -45,7 +46,7 @@ title without [component] and longer than 72 chars, non-blank second line, "Bug:
   Line 3: Invalid bug ID(s) in "Bug: none" (use "<number>" for public bugs or "b:<number>" for Buganizer).
 -> the description checks were active, so the 0 errors in 2. includes them.
 
-## 4. 2026-12-10: the final commit (git am of patches/0001), message with the trailers
+## 4. 2026-12-10: the final commit (6cfbbf7), message with the trailers
 The same command as section 2, with the message of the commit (git log -1 --format=%B), which
 adds the Co-Authored-By: and Claude-Session: trailers. The C/C++ checks skipped the files because
 tools/v8_presubmit.py caches file contents and the files have not changed since section 2.

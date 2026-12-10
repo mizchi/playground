@@ -1,4 +1,4 @@
-# bench/crbug-repro.js (repro for patches/crbug-issue-draft.md), 2026-12-10, 4-core VM, no other load
+# bench/crbug-repro.js (repro for upstream/crbug-issue-draft.md), 2026-12-10, 4-core VM, no other load
 # d8: V8 main 7591f7e (16.1.0 candidate), release x64 (build/args.gn). Run with --allow-natives-syntax ... -- maps
 
 ## d8 baseline
