@@ -498,6 +498,10 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
 - 送る前に、slow DCHECK を緩める以外の方針がよいかを相談するのがよい。たとえば、今回のように slow DCHECK の比較から遷移を外すのか、「side-step transition を持つ Map は、キャッシュに当たっても使わずに作り直す」のか (こちらは DCHECK を変えずに済むが、freeze したオブジェクトの Map が元の Map ごとに分かれる) は、レビュアーの好みが分かれそうである。
 - CL の説明に `--fast-null-proto-literals` との関係を書く。リテラルはそちらに任せ、`Object.create(null)` と `delete` で辞書モードになったものを補う、という位置づけになる。
 - side-step transition は 2024 年に何度も無効化された仕組みで、辞書 Map に遷移を付けるのは前例がない。いきなり CL を送るより、先に crbug で数字を添えて issue を立て、方針 (side-step transition を使うか、別のキャッシュにするか) を相談するのが安全である。
+- issue の下書き (英語) は `patches/crbug-issue-draft.md` に置いた。
+  - 構成: 要約、再現コード、原因 (TODO の箇所と 2013 年のレビュー)、計測、試作の内容、相談したい 3 点 (side-step transition でよいか、slow DCHECK の扱い、`--fast-null-proto-literals` があってもやる価値があるか)。
+  - 数字は、issue 用に作った再現スクリプト `bench/crbug-repro.js` (d8 でも node でも、フラグなしで動く) の結果 (`results/crbug-repro.txt`) である。本文に貼る短い再現コードの数字は、それとは別に測った。
+  - 送る前に直すところ: `<link to patch>` (パッチの置き場所)、コンポーネント (Blink>JavaScript>Runtime があるかを確かめる)、末尾の「AI コーディングエージェントの助けを借りた」という一文の書き方。
 
 ## 6. 回避策 (ユーザー側)
 
@@ -518,7 +522,9 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
 - `bench/ic-state.js`, `bench/ic-summary.py`: `--log-ic` の出力から読み出し箇所の IC の状態遷移を集計する
 - `bench/d8-bench.js`, `bench/d8-memory.js`: `bench.js` と `memory.js` の d8 版 (4 章)
 - `bench/d8-freeze-gc.js`: 100 万個を作って freeze したときの GC を `--trace-gc` で見る (5 章)
-- `results/`: 上記の実行結果。`d8-*.txt`、`presubmit.txt`、`fast-null-proto-literals.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果、`fast-null-proto-literals.txt` と `d8-freeze-gc.txt` は 5 章の計測 (V8 main の d8)
+- `bench/crbug-repro.js`: crbug の issue 用の再現スクリプト。d8 でも node でも動き、`--allow-natives-syntax` と `maps` を付けると Map の数も出す (5 章)
+- `results/`: 上記の実行結果。`d8-*.txt`、`presubmit.txt`、`fast-null-proto-literals.txt`、`crbug-repro.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果、`fast-null-proto-literals.txt`、`d8-freeze-gc.txt`、`crbug-repro.txt` は 5 章の計測 (V8 main の d8。`crbug-repro.txt` には Node 22 も含む)
 - `patches/0001-share-non-extensible-dictionary-maps.patch`: 案 A のパッチ (回帰テストを含む)。V8 main `7591f7e` に `git apply` で当てる
 - `patches/0001-commit-message.txt`: 上流に送るときのコミットメッセージの下書き (4 章の最後)
+- `patches/crbug-issue-draft.md`: CL を送る前に立てる crbug の issue の下書き (英語、5 章)
 - `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの。`build/args-debug-slow.gn` は、さらに slow DCHECK を有効にしたもの (V8 の CI の debug bot と同じ)
