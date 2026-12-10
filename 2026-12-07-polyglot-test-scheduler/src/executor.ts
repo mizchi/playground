@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Adapter, UnitResult } from './adapters.ts';
+import { grepOf } from './affected.ts';
 import type { BatchCpu, CpuSample, Share } from './cpu.ts';
 import { addShare, CpuSampler, ioStallMs, killTree, procAvailable, readWrappedCpuMs, shareOf, windowShare, wrapForCpu, ZERO_SHARE } from './cpu.ts';
 import type { History } from './history.ts';
@@ -276,7 +277,9 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const cwd = join(o.root, s.cwd);
     const outDir = adapter.outDirInCwd ? join(cwd, '.pts-out', o.runId, b.id) : join(o.runDir, 'batches', b.id);
     mkdirSync(outDir, { recursive: true });
-    const inv = adapter.invocation(cwd, b.units.map((u) => u.path), b.workers, outDir);
+    // only some tests: when every unit of the batch says which (a unit that runs whole runs the rest too)
+    const grep = b.units.every((u) => u.tests?.length) ? grepOf(b.units.flatMap((u) => u.tests!)) : undefined;
+    const inv = adapter.invocation(cwd, b.units.map((u) => u.path), b.workers, outDir, grep);
     const spanId = newSpanId();
     const env = { ...process.env, ...o.env, ...(s.env ?? {}), ...Object.assign({}, ...svc.map((x) => x.env)), ...(inv.env ?? {}), TRACEPARENT: traceparent(traceId, spanId) };
     mkdirSync(join(o.runDir, 'batches'), { recursive: true });

@@ -30,7 +30,8 @@ export interface UnitResult {
 
 export interface Adapter {
   discover(cwd: string): Promise<string[]>;
-  invocation(cwd: string, units: string[], workers: number, outDir: string): Invocation;
+  /** grep: a regex of the test names to run, when the batch runs only some (adapters that cannot filter run all) */
+  invocation(cwd: string, units: string[], workers: number, outDir: string, grep?: string): Invocation;
   /** cases: the batch's cases, when the executor already has them (read from the stream) */
   parse(cwd: string, outDir: string, stdout: string, cases?: TestCase[], units?: string[]): UnitResult[];
   /** The batch's test cases, from the same report. */
@@ -255,11 +256,12 @@ export function commandAdapter(spec: CommandSpec, root: string): Adapter {
       const globs = Array.isArray(d.glob) ? d.glob : [d.glob];
       return [...new Set(globs.flatMap((g) => globSync(g, { cwd })))].sort();
     },
-    invocation(cwd, units, k, out) {
-      const v = vars(cwd, k, out);
+    invocation(cwd, units, k, out, grep) {
+      const v = { ...vars(cwd, k, out), ...(grep !== undefined ? { grep } : {}) };
       // a suite without discovery is one unit, '.', which is not an argument
       const us = units.length === 1 && units[0] === '.' && !spec.discover ? [] : units;
-      const argv = spec.run.includes('{units}') ? spec.run.flatMap((a) => (a === '{units}' ? us : [expand(a, v)])) : [...spec.run.map((a) => expand(a, v)), ...us];
+      const run = spec.run.filter((a) => grep !== undefined || !a.includes('{grep}'));
+      const argv = run.includes('{units}') ? run.flatMap((a) => (a === '{units}' ? us : [expand(a, v)])) : [...run.map((a) => expand(a, v)), ...us];
       return { argv, env: Object.fromEntries(Object.entries(spec.env ?? {}).map(([n, x]) => [n, expand(x, v)])) };
     },
     parse(cwd, out, stdout, cases, units = []) {

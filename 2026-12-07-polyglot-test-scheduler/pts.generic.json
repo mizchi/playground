@@ -16,7 +16,7 @@
         "format": "tap",
         "env": { "NODE_V8_COVERAGE": "{out}/coverage" }
       },
-      "coverage": { "format": "v8", "path": "coverage", "include": ["src/**", "app.mjs"], "role": "unit" }
+      "coverage": { "format": "v8", "path": "coverage", "include": ["src/**", "app.mjs"], "role": "unit", "inputs": ["src/**", "unit/**"] }
     },
     {
       "name": "shop-e2e",
@@ -25,14 +25,14 @@
       "services": ["browser", "shop-web"],
       "defaultWorkers": 2,
       "command": {
-        "run": ["{root}/node_modules/.bin/playwright", "test", "--reporter=junit", "--workers={workers}", "{units}"],
+        "run": ["{root}/node_modules/.bin/playwright", "test", "--reporter=junit", "--workers={workers}", "--grep={grep}", "{units}"],
         "discover": { "glob": "e2e/*.spec.ts" },
         "format": "junit",
         "report": "{out}/junit.xml",
         "env": { "PLAYWRIGHT_JUNIT_OUTPUT_NAME": "{out}/junit.xml", "PTS_COVERAGE_DIR": "{out}/coverage" },
         "perUnitOverheadPriorMs": 20
       },
-      "coverage": { "format": "v8", "path": "coverage", "webRoot": ".", "include": ["src/**", "app.mjs"], "role": "e2e" }
+      "coverage": { "format": "v8", "path": "coverage", "webRoot": ".", "include": ["src/**", "app.mjs"], "role": "e2e", "inputs": ["src/**", "e2e/**", "app.mjs", "index.html", "playwright.config.ts"] }
     },
     {
       "name": "vitest",

@@ -41,6 +41,8 @@ export interface Coverage {
   executable: Map<string, Set<number>>;
   /** what it costs to run, ms, when known */
   ms?: number;
+  /** whether its cases passed, when known */
+  ok?: boolean;
   /**
    * V8 only: the characters of code run, as [start, end) offsets by file: finer than lines, so that
    * `if (!c) return x` runs its return only when the test takes it

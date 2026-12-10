@@ -15,6 +15,11 @@ export interface CoverageSpec {
   include?: string[];
   /** unit: tests that call the code; e2e: tests that drive it from outside. Compared pairwise. */
   role?: 'unit' | 'e2e';
+  /**
+   * Files the suite may depend on beyond its coverage, globs relative to cwd (default all): a change
+   * to one no test's coverage names runs the suite whole (src/affected.ts)
+   */
+  inputs?: string[];
 }
 
 export type AdapterName = 'vitest' | 'playwright' | 'e2e' | 'pytest' | 'go' | 'command';
@@ -26,6 +31,7 @@ export type AdapterName = 'vitest' | 'playwright' | 'e2e' | 'pytest' | 'go' | 'c
  * {cwd} and {root} (this project) expand inside any argument, report path or env value.
  */
 export interface CommandSpec {
+  /** an argument with {grep} is there only when the batch runs some of its units' tests: a regex of their names */
   run: string[];
   /** argv that prints the units one per line, or globs relative to cwd. Without it the suite is one unit, '.' */
   discover?: string[] | { glob: string | string[] };
@@ -93,6 +99,8 @@ export interface Config {
 export interface Unit {
   suite: string;
   path: string;
+  /** only these tests of it (names from the outermost group), when a selection says so (src/affected.ts) */
+  tests?: string[][];
 }
 
 export const unitId = (u: Unit) => `${u.suite}:${u.path}`;
