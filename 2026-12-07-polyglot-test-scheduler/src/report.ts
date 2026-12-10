@@ -1,7 +1,9 @@
 // Output: an ASCII Gantt for the terminal / README, and a Chrome trace
 // (open in https://ui.perfetto.dev) with batches, services, units and a
-// "cores requested" counter.
+// "cores requested" counter. Given the run's diagnostics (src/diagnose.ts), the trace also gets a
+// "critical chain" track, flow arrows from what let a batch start to the batch, and its slack.
 
+import type { ChainLink, Cleared } from './diagnose.ts';
 import type { RunResult } from './executor.ts';
 import type { Plan, ScheduledBatch } from './model.ts';
 import { coresOf } from './model.ts';
@@ -46,8 +48,14 @@ export function runGantt(r: RunResult): string {
   return gantt(rows, r.wallMs);
 }
 
+export interface TraceDiagnostics {
+  decisions: Map<string, Cleared>;
+  chain: ChainLink[];
+  slack?: Map<string, number>;
+}
+
 /** Chrome trace event format. ts/dur in microseconds. */
-export function chromeTrace(r: RunResult, epochMs: number): object {
+export function chromeTrace(r: RunResult, epochMs: number, diag?: TraceDiagnostics): object {
   const ev: object[] = [];
   const us = (ms: number) => Math.round(ms * 1000);
   ev.push({ ph: 'M', pid: 1, name: 'process_name', args: { name: `batches (${r.strategy}, ${r.cores} cores)` } });
@@ -67,6 +75,7 @@ export function chromeTrace(r: RunResult, epochMs: number): object {
         share: b.cpu?.share && +b.cpu.share.toFixed(2), modelRate: b.modelRate && +b.modelRate.toFixed(2),
         rate: b.rate && +b.rate.toFixed(2), aloneShare: b.aloneShare && +b.aloneShare.toFixed(2),
         ioStallMs: b.cpu?.ioStallMs && Math.round(b.cpu.ioStallMs), cold: b.cold,
+        waitedFor: diag?.decisions.get(b.batch.id)?.waitedFor, slackMs: diag?.slack?.has(b.batch.id) ? Math.round(diag.slack.get(b.batch.id)!) : undefined,
       },
     });
     // units, packed into rows so that overlapping ones don't collide
@@ -81,6 +90,28 @@ export function chromeTrace(r: RunResult, epochMs: number): object {
       ev.push({ ph: 'X', pid, tid: row, name: u.path, ts: us(start), dur: us(u.ms), args: { ok: u.ok } });
     }
   });
+  if (diag) {
+    // the critical chain on a track of its own, and arrows from what let each batch start
+    ev.push({ ph: 'M', pid: 3, name: 'process_name', args: { name: 'critical chain' } });
+    for (const c of diag.chain)
+      ev.push({ ph: 'X', pid: 3, tid: 0, name: c.kind === 'service' ? `${c.id} setup` : c.id, ts: us(c.startMs), dur: us(c.endMs - c.startMs), args: { via: c.via } });
+    const row = new Map(sorted.map((b, i) => [b.batch.id, i]));
+    const svcRow = new Map(r.services.map((s, i) => [s.name, i]));
+    let flow = 1;
+    for (const b of sorted) {
+      const d = diag.decisions.get(b.batch.id);
+      for (const from of d?.clearedBy ?? []) {
+        const src = r.batches.find((x) => x.batch.id === from);
+        const svc = r.services.find((x) => x.name === from);
+        if (!src && !svc) continue;
+        const at = src ? src.endMs : svc!.readyMs;
+        // the start of a flow sits inside its source slice, the end inside the target's
+        ev.push({ ph: 's', id: flow, pid: src ? 1 : 2, tid: src ? row.get(from)! : svcRow.get(from)!, ts: Math.max(0, us(at) - 1), name: `let start (${d!.waitedFor})`, cat: 'sched' });
+        ev.push({ ph: 'f', bp: 'e', id: flow, pid: 1, tid: row.get(b.batch.id)!, ts: us(b.startMs) + 1, name: `let start (${d!.waitedFor})`, cat: 'sched' });
+        flow++;
+      }
+    }
+  }
   // cores requested over time, as the plan saw them
   const points = sorted.flatMap((b) => [[b.startMs, coresOf(b.batch)], [b.endMs, -coresOf(b.batch)]] as const).sort((a, b) => a[0] - b[0]);
   let level = 0;

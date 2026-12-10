@@ -29,6 +29,8 @@ import type { Config, Plan, Strategy, SuiteSpec, Unit } from './model.ts';
 import { coresOf } from './model.ts';
 import { lowerBound, makeBatches, makespan, maxWorkers, plan as makePlan, simulate } from './planner.ts';
 import type { PlanContext, Priority, Shape } from './planner.ts';
+import { criticalChain, decisionsOf, slackOf } from './diagnose.ts';
+import { toOtlp } from './otlp.ts';
 import { chromeTrace, planGantt, runGantt, summarizePlan } from './report.ts';
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -166,9 +168,21 @@ async function runOnce(
   });
   if (opts.learn || opts.learnAlone) st.history.save();
   writeFileSync(join(runDir, 'result.json'), JSON.stringify(result, null, 2));
-  writeFileSync(join(runDir, 'trace.json'), JSON.stringify(chromeTrace(result, epoch)));
+  const decisions = decisionsOf(result, (suite) => st.config.suites.find((s) => s.name === suite)?.services ?? []);
+  writeFileSync(join(runDir, 'trace.json'), JSON.stringify(chromeTrace(result, epoch, { decisions, chain: criticalChain(result, decisions), slack: slackOf(result, decisions) })));
+  const shapes = (plan as { search?: { shapes: Record<string, Shape> } }).search?.shapes;
+  writeFileSync(
+    join(runDir, 'otlp.json'),
+    JSON.stringify(toOtlp(result, plan, { runId, decisions, provenance: (u) => provenanceOf(st.history, u), mode: (suite) => (shapes?.[suite] ? `${shapes[suite].m}x${shapes[suite].k}` : undefined) })),
+  );
   for (const b of result.batches) if (b.error) console.error(`!! ${b.batch.id} exit=${b.code}\n${b.error}`);
   return { plan, result, runDir };
+}
+
+/** Where a unit's estimate comes from: runs alone, only crowded runs, only cold runs, or none (a prior). */
+function provenanceOf(h: History, unit: string): string {
+  const s = h.data.units[unit];
+  return !s ? 'prior' : s.cold ? 'cold' : s.solo !== undefined ? 'solo' : 'crowded';
 }
 
 function analyze(st: Setup): string {

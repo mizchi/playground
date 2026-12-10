@@ -15,6 +15,7 @@
 //   machine's I/O pressure, which says whether the batch ran cold.
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Adapter, UnitResult } from './adapters.ts';
@@ -51,6 +52,25 @@ export interface BatchRun {
   solo?: boolean;
   /** learning only: the interference its units were divided by (beyond the contention correction; 1 alone) */
   interference?: number;
+  /** the span id of the batch in the run's trace (TRACEPARENT of its runner) */
+  spanId?: string;
+}
+
+/**
+ * Why a batch started when it did (the executor's admission, recorded so that a run can be
+ * replayed and its critical path found: src/replay.ts, src/diagnose.ts).
+ */
+export interface AdmissionDecision {
+  t: number;
+  batch: string;
+  /** what held it back last: its services, the admission cap, or a resource */
+  waitedFor?: 'services' | 'cores' | `resource:${string}` | 'previous';
+  /** the batches whose end, or the services whose ready event, let it start */
+  clearedBy: string[];
+  /** cores counted as admitted after it, and the cap */
+  admitted: number;
+  cap: number;
+  running: string[];
 }
 
 export interface ServiceRun {
@@ -74,7 +94,18 @@ export interface RunResult {
   epochMs?: number;
   /** ms per sampler tick spent reading /proc */
   samplerTickMs?: number;
+  /** W3C trace id of the run; each batch's runner got TRACEPARENT with it and the batch's span id */
+  traceId?: string;
+  /** span id of the run's root span */
+  rootSpanId?: string;
+  decisions?: AdmissionDecision[];
 }
+
+/** W3C trace context ids: 16 bytes for a trace, 8 for a span, as lowercase hex. */
+export const newTraceId = () => randomBytes(16).toString('hex');
+export const newSpanId = () => randomBytes(8).toString('hex');
+/** The TRACEPARENT a child process gets: version 00, sampled. */
+export const traceparent = (traceId: string, spanId: string) => `00-${traceId}-${spanId}-01`;
 
 export interface ExecOptions {
   root: string;
@@ -170,6 +201,17 @@ export function besideShares(batches: { batch: { suite: string }; startMs: numbe
   );
 }
 
+/** For each of the suites, its workers running beside b, averaged over b's life (each batch weighted by how long it overlapped). */
+export function besideWorkers(batches: { batch: { suite: string; workers: number }; startMs: number; endMs: number }[], b: { startMs: number; endMs: number }, suites: string[]): Record<string, number> {
+  const life = b.endMs - b.startMs;
+  return Object.fromEntries(
+    suites.map((t) => [
+      t,
+      life > 0 ? batches.filter((x) => x.batch.suite === t && x !== b).reduce((a, x) => a + x.batch.workers * Math.max(0, Math.min(b.endMs, x.endMs) - Math.max(b.startMs, x.startMs)), 0) / life : 0,
+    ]),
+  );
+}
+
 export function ranAlone(batches: { startMs: number; endMs: number }[]): boolean[] {
   return batches.map((a, i) => batches.every((b, j) => j === i || b.endMs <= a.startMs || b.startMs >= a.endMs));
 }
@@ -178,6 +220,9 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   const t0 = performance.now();
   const epochMs = Date.now();
   const now = () => performance.now() - t0;
+  const traceId = newTraceId();
+  const rootSpanId = newSpanId();
+  const decisions: AdmissionDecision[] = [];
   const suites = new Map(o.config.suites.map((s) => [s.name, s]));
   const suiteOf = (b: Batch) => suites.get(b.suite)!;
   const sampler = o.measureCpu !== false && procAvailable ? new CpuSampler(now) : undefined;
@@ -227,7 +272,8 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     const outDir = adapter.outDirInCwd ? join(cwd, '.pts-out', o.runId, b.id) : join(o.runDir, 'batches', b.id);
     mkdirSync(outDir, { recursive: true });
     const inv = adapter.invocation(cwd, b.units.map((u) => u.path), b.workers, outDir);
-    const env = { ...process.env, ...o.env, ...(s.env ?? {}), ...Object.assign({}, ...svc.map((x) => x.env)), ...(inv.env ?? {}) };
+    const spanId = newSpanId();
+    const env = { ...process.env, ...o.env, ...(s.env ?? {}), ...Object.assign({}, ...svc.map((x) => x.env)), ...(inv.env ?? {}), TRACEPARENT: traceparent(traceId, spanId) };
     mkdirSync(join(o.runDir, 'batches'), { recursive: true });
     const statFile = join(o.runDir, 'batches', `${b.id}.cpu-stat`);
     const argv = sampler ? wrapForCpu(inv.argv, statFile) : inv.argv;
@@ -267,21 +313,155 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       (isCold(cpu?.ioStallMs, endMs - startMs) ? `, cold: machine stalled on I/O ${((cpu!.ioStallMs! / (endMs - startMs)) * 100).toFixed(0)}% of the time` : '');
     o.log(`done  ${b.id} in ${((endMs - startMs) / 1000).toFixed(1)}s exit=${code} (overhead ${(residualMs / 1000).toFixed(1)}s${cpuNote})`);
     await release(b);
-    return { batch: b, startMs, endMs, code, units, residualMs, error, cpu };
+    return { batch: b, startMs, endMs, code, units, residualMs, error, cpu, spanId };
   };
 
   // ---- strategies
   const results: BatchRun[] = [];
+  const decide = (b: Batch, d: Omit<AdmissionDecision, 't' | 'batch'>) => decisions.push({ t: now(), batch: b.id, ...d });
   if (o.plan.strategy === 'sequential') {
-    for (const b of o.plan.batches) results.push(await runBatch(b));
+    let prev: string | undefined;
+    for (const b of o.plan.batches) {
+      decide(b, { ...(prev ? { waitedFor: 'previous' as const } : {}), clearedBy: prev ? [prev] : [], admitted: coresOf(b), cap: Infinity, running: [] });
+      results.push(await runBatch(b));
+      prev = b.id;
+    }
   } else if (o.plan.strategy === 'parallel') {
+    o.plan.batches.forEach((b, i) => decide(b, { clearedBy: [], admitted: o.plan.batches.slice(0, i + 1).reduce((a, x) => a + coresOf(x), 0), cap: Infinity, running: o.plan.batches.slice(0, i).map((x) => x.id) }));
     results.push(...(await Promise.all(o.plan.batches.map(runBatch))));
   } else {
-    results.push(...(await listExecute(o, runBatch, suiteOf, running)));
+    results.push(...(await listExecute(o, runBatch, suiteOf, running, decide)));
   }
 
   sampler?.stop();
 
+  learnFromRun(
+    { config: o.config, history: o.history, variant: o.variant, perUnitPrior: (suite) => o.adapters.get(suite)!.perUnitOverheadPriorMs, learn: o.learn, learnAlone: o.learnAlone, learnAloneShare: o.learnAloneShare },
+    results,
+    sampler?.samples ?? [],
+    epochMs,
+  );
+
+  for (const [n, p] of running) {
+    const sr = serviceRuns.get(n)!;
+    if (Number.isNaN(sr.stopMs)) {
+      await (await p).stop();
+      sr.stopMs = now();
+    }
+  }
+  return {
+    strategy: o.plan.strategy,
+    cores: o.config.cores,
+    wallMs: now(),
+    ok: results.every((r) => r.code === 0 && !r.error),
+    batches: results,
+    services: [...serviceRuns.values()],
+    cpuSamples: sampler?.samples,
+    epochMs,
+    samplerTickMs: sampler && sampler.ticks ? sampler.overheadMs / sampler.ticks : undefined,
+    traceId,
+    rootSpanId,
+    decisions,
+  };
+}
+
+async function listExecute(
+  o: ExecOptions,
+  runBatch: (b: Batch) => Promise<BatchRun>,
+  suiteOf: (b: Batch) => SuiteSpec,
+  running: Map<string, Promise<RunningService>>,
+  decide: (b: Batch, d: Omit<AdmissionDecision, 't' | 'batch'>) => void = () => {},
+): Promise<BatchRun[]> {
+  const caps = new Map((o.config.resources ?? []).map((r) => [r.name, r.capacity]));
+  const used = new Map<string, number>();
+  const ready = new Set<string>();
+  for (const [n, p] of running) p.then(() => ready.add(n));
+  const usage = (b: Batch) =>
+    Object.entries(suiteOf(b).resources ?? {}).map(([r, m]) => [r, m === 'per-worker' ? b.workers : 1] as const);
+  const queue = [...o.plan.batches];
+  const out: BatchRun[] = [];
+  // admission cap: = cores for rigid list scheduling, more to let the OS share the cores
+  let free = o.plan.admitCores;
+  let inflight = 0;
+  const live = new Set<string>();
+  const lastWait = new Map<string, AdmissionDecision['waitedFor']>();
+
+  return new Promise((resolve, reject) => {
+    // cleared: the batch that just ended, or the service that just got ready
+    const pump = (cleared?: { batch?: string; service?: string }) => {
+      for (let i = 0; i < queue.length; ) {
+        const b = queue[i];
+        const servicesUp = (suiteOf(b).services ?? []).every((n) => ready.has(n));
+        const fits = coresOf(b) <= free + 1e-9 || inflight === 0;
+        const badRes = usage(b).find(([r, n]) => !((used.get(r) ?? 0) + n <= (caps.get(r) ?? Infinity) || (used.get(r) ?? 0) === 0));
+        if (servicesUp && fits && !badRes) {
+          queue.splice(i, 1);
+          free -= coresOf(b);
+          inflight++;
+          for (const [r, n] of usage(b)) used.set(r, (used.get(r) ?? 0) + n);
+          const waited = lastWait.get(b.id);
+          const by = waited === 'services' ? (cleared?.service ? [cleared.service] : []) : waited ? (cleared?.batch ? [cleared.batch] : []) : [];
+          decide(b, { ...(waited ? { waitedFor: waited } : {}), clearedBy: by, admitted: o.plan.admitCores - free, cap: o.plan.admitCores, running: [...live] });
+          live.add(b.id);
+          runBatch(b)
+            .then((r) => {
+              out.push(r);
+              free += coresOf(b);
+              inflight--;
+              live.delete(b.id);
+              for (const [res, n] of usage(b)) used.set(res, (used.get(res) ?? 0) - n);
+              if (queue.length === 0 && inflight === 0) resolve(out);
+              else pump({ batch: b.id });
+            })
+            .catch(reject);
+        } else {
+          lastWait.set(b.id, !servicesUp ? 'services' : !fits ? 'cores' : `resource:${badRes![0]}`);
+          i++;
+        }
+      }
+    };
+    for (const [n, p] of running) p.then(() => pump({ service: n }), reject);
+    pump();
+  });
+}
+
+/**
+ * Average progress rate of each batch over its lifetime under processor sharing:
+ * mean of min(1, C / demand(t)), demand = sum of the cores the live batches ask for.
+ */
+export function contentionRates(runs: BatchRun[], cores: number, coresFor: (r: BatchRun) => number = (r) => coresOf(r.batch)): Map<BatchRun, number> {
+  const ts = [...new Set(runs.flatMap((r) => [r.startMs, r.endMs]))].sort((a, b) => a - b);
+  const acc = new Map<BatchRun, number>(runs.map((r) => [r, 0]));
+  for (let i = 0; i + 1 < ts.length; i++) {
+    const [a, b] = [ts[i], ts[i + 1]];
+    const live = runs.filter((r) => r.startMs <= a && r.endMs >= b);
+    const demand = live.reduce((n, r) => n + coresFor(r), 0);
+    const rate = demand <= cores ? 1 : cores / demand;
+    for (const r of live) acc.set(r, acc.get(r)! + rate * (b - a));
+  }
+  return new Map(runs.map((r) => [r, r.endMs > r.startMs ? acc.get(r)! / (r.endMs - r.startMs) : 1]));
+}
+
+/** What learning from a run needs: the executor's options, or the same for a recorded run (src/costmodel.ts). */
+export interface LearnOptions {
+  config: Config;
+  history: History;
+  variant: (suite: string) => string;
+  /** the adapter's prior for the per-unit overhead b */
+  perUnitPrior: (suite: string) => number;
+  learn: boolean;
+  learnAlone?: boolean;
+  learnAloneShare?: boolean;
+}
+
+/**
+ * Learning from a run's batches (and its CPU samples), after it ran. It also fills in the batches'
+ * rate, unit rates, share alone, weight, cold, solo and interference. Recorded runs can be learned
+ * again with it, in order, to rebuild a bench's history (src/costmodel.ts).
+ */
+export function learnFromRun(o: LearnOptions, results: BatchRun[], samples: CpuSample[], epochMs: number): void {
+  const suites = new Map(o.config.suites.map((s) => [s.name, s]));
+  const suiteOf = (b: Batch) => suites.get(b.suite)!;
   // Learn after the run, with durations normalised by contention: a batch that
   // shared the cores with others looks longer than it would alone, and
   // learning that as is makes every later estimate drift up.
@@ -347,7 +527,6 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
   const defined = (m: Map<string, Share>) => new Map([...m].flatMap(([v, p]) => { const x = shareOf(p, MIN_ALONE_SAMPLE_MS); return x === undefined ? [] : [[v, x] as const]; }));
   const runSolo = defined(pooledSolo);
   const runAlone = defined(pooled);
-  const samples = sampler?.samples ?? [];
   for (const r of results) {
     r.modelRate = modelRates.get(r)!;
     const v = o.variant(r.batch.suite);
@@ -363,7 +542,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       return su !== undefined ? Math.min(1, su / alone) : rate;
     });
     const s = suiteOf(r.batch);
-    const b = o.history.data.overhead[v]?.b ?? o.adapters.get(s.name)!.perUnitOverheadPriorMs;
+    const b = o.history.data.overhead[v]?.b ?? o.perUnitPrior(s.name);
     const k = r.batch.workers;
     const busyMs = Math.max(0, r.residualMs) + b * r.units.length * (1 - 1 / k) + r.units.reduce((a, u) => a + u.ms, 0);
     if (r.cpu?.cpuMs !== undefined && busyMs > 0) r.cpu.weight = (r.cpu.cpuMs + r.cpu.serviceCpuMs) / (rate * busyMs);
@@ -381,10 +560,12 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     // The delay of crowded batches beyond the correction, against the units' solo durations, by
     // the suites they share a service with (src/history.ts). Warm batches that shared the machine.
     const beside = results.map((r) => besideShares(results, r, partnersOf(o.config, r.batch.suite)));
+    // and the workers of every other suite beside it, for cost models that use them (src/costmodel.ts)
+    const besideW = results.map((r) => besideWorkers(results, r, o.config.suites.map((s) => s.name).filter((t) => t !== r.batch.suite)));
     results.forEach((r, i) => {
       if (r.solo || r.cold || r.rate! < MIN_RATE_FOR_WEIGHT) return;
       const rho = o.history.soloRatio(r.batch.suite, ns[i], r.units.map((u, j) => ({ path: u.path, ms: u.ms * r.unitRates![j], failed: !u.ok })));
-      if (rho !== undefined) o.history.observeInterference(r.batch.suite, beside[i], rho);
+      if (rho !== undefined) o.history.observeInterference(r.batch.suite, beside[i], rho, besideW[i]);
     });
     // Units by suite and n, the suite's workers running at once, pooled over the run's batches: the
     // stretch f(n) is learned per run (src/history.ts). A cold batch (stalled on the disk) fills
@@ -397,7 +578,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       const grp = byN.get(key) ?? { suite: r.batch.suite, n, cold: !!r.cold, solo: !!r.solo, units: [] };
       byN.set(key, grp);
       const stretch = r.rate! >= MIN_RATE_FOR_STRETCH;
-      const c = r.solo ? 1 : o.history.interferenceAt(r.batch.suite, beside[i]);
+      const c = r.solo ? 1 : o.history.interferenceAt(r.batch.suite, beside[i], besideW[i]);
       r.interference = c;
       r.units.forEach((u, j) => grp.units.push({ path: u.path, ms: (u.ms * r.unitRates![j]) / c, failed: !u.ok, stretch }));
     });
@@ -406,7 +587,7 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
       if (r.units.length === 0) continue;
       const s = suiteOf(r.batch);
       const rate = r.rate!;
-      o.history.observeOverhead(o.variant(s.name), r.residualMs * rate, r.batch.units.length, r.batch.workers, o.adapters.get(s.name)!.perUnitOverheadPriorMs, r.cold);
+      o.history.observeOverhead(o.variant(s.name), r.residualMs * rate, r.batch.units.length, r.batch.workers, o.perUnitPrior(s.name), r.cold);
       // A batch of under a second is mostly start-up; its weight says little about the suite.
       // A cold batch waited for the disk, which looks like a worker that waits (w < 1): after a
       // reboot one cold run taught go 0.61 and vitest 0.76, the planner then put 6 go workers on
@@ -417,87 +598,4 @@ export async function execute(o: ExecOptions): Promise<RunResult> {
     }
   }
 
-  for (const [n, p] of running) {
-    const sr = serviceRuns.get(n)!;
-    if (Number.isNaN(sr.stopMs)) {
-      await (await p).stop();
-      sr.stopMs = now();
-    }
-  }
-  return {
-    strategy: o.plan.strategy,
-    cores: o.config.cores,
-    wallMs: now(),
-    ok: results.every((r) => r.code === 0 && !r.error),
-    batches: results,
-    services: [...serviceRuns.values()],
-    cpuSamples: sampler?.samples,
-    epochMs,
-    samplerTickMs: sampler && sampler.ticks ? sampler.overheadMs / sampler.ticks : undefined,
-  };
-}
-
-async function listExecute(
-  o: ExecOptions,
-  runBatch: (b: Batch) => Promise<BatchRun>,
-  suiteOf: (b: Batch) => SuiteSpec,
-  running: Map<string, Promise<RunningService>>,
-): Promise<BatchRun[]> {
-  const caps = new Map((o.config.resources ?? []).map((r) => [r.name, r.capacity]));
-  const used = new Map<string, number>();
-  const ready = new Set<string>();
-  for (const [n, p] of running) p.then(() => ready.add(n));
-  const usage = (b: Batch) =>
-    Object.entries(suiteOf(b).resources ?? {}).map(([r, m]) => [r, m === 'per-worker' ? b.workers : 1] as const);
-  const queue = [...o.plan.batches];
-  const out: BatchRun[] = [];
-  // admission cap: = cores for rigid list scheduling, more to let the OS share the cores
-  let free = o.plan.admitCores;
-  let inflight = 0;
-
-  return new Promise((resolve, reject) => {
-    const pump = () => {
-      for (let i = 0; i < queue.length; ) {
-        const b = queue[i];
-        const servicesUp = (suiteOf(b).services ?? []).every((n) => ready.has(n));
-        const fits = coresOf(b) <= free + 1e-9 || inflight === 0;
-        const resOk = usage(b).every(([r, n]) => (used.get(r) ?? 0) + n <= (caps.get(r) ?? Infinity) || (used.get(r) ?? 0) === 0);
-        if (servicesUp && fits && resOk) {
-          queue.splice(i, 1);
-          free -= coresOf(b);
-          inflight++;
-          for (const [r, n] of usage(b)) used.set(r, (used.get(r) ?? 0) + n);
-          runBatch(b)
-            .then((r) => {
-              out.push(r);
-              free += coresOf(b);
-              inflight--;
-              for (const [res, n] of usage(b)) used.set(res, (used.get(res) ?? 0) - n);
-              if (queue.length === 0 && inflight === 0) resolve(out);
-              else pump();
-            })
-            .catch(reject);
-        } else i++;
-      }
-    };
-    for (const p of running.values()) p.then(pump, reject);
-    pump();
-  });
-}
-
-/**
- * Average progress rate of each batch over its lifetime under processor sharing:
- * mean of min(1, C / demand(t)), demand = sum of the cores the live batches ask for.
- */
-export function contentionRates(runs: BatchRun[], cores: number, coresFor: (r: BatchRun) => number = (r) => coresOf(r.batch)): Map<BatchRun, number> {
-  const ts = [...new Set(runs.flatMap((r) => [r.startMs, r.endMs]))].sort((a, b) => a - b);
-  const acc = new Map<BatchRun, number>(runs.map((r) => [r, 0]));
-  for (let i = 0; i + 1 < ts.length; i++) {
-    const [a, b] = [ts[i], ts[i + 1]];
-    const live = runs.filter((r) => r.startMs <= a && r.endMs >= b);
-    const demand = live.reduce((n, r) => n + coresFor(r), 0);
-    const rate = demand <= cores ? 1 : cores / demand;
-    for (const r of live) acc.set(r, acc.get(r)! + rate * (b - a));
-  }
-  return new Map(runs.map((r) => [r, r.endMs > r.startMs ? acc.get(r)! / (r.endMs - r.startMs) : 1]));
 }

@@ -332,7 +332,7 @@ export class History {
    * correction (soloRatio), with x the share of its life during which each suite it shares a
    * service with ran beside it.
    */
-  observeInterference(suite: string, x: Record<string, number>, rho: number) {
+  observeInterference(suite: string, x: Record<string, number>, rho: number, _workers?: Record<string, number>) {
     if (!(rho > 0) || !Object.values(x).some((v) => v > 0)) return;
     const s = ((this.data.interference ??= {})[suite] ??= { obs: [], c: {} });
     s.obs.push({ x, rho });
@@ -340,7 +340,7 @@ export class History {
     s.c = fitInterference(s.obs);
   }
   /** How much longer the suite's units take with these suites beside it, for the shares of the time given (1 = all of it). */
-  interferenceAt(suite: string, beside: Record<string, number>): number {
+  interferenceAt(suite: string, beside: Record<string, number>, _workers?: Record<string, number>): number {
     const c = this.data.interference?.[suite]?.c ?? {};
     return Object.entries(beside).reduce((a, [t, x]) => a * (c[t] ?? 1) ** x, 1);
   }

@@ -79,6 +79,11 @@ export interface Estimates {
    * batch (a shared browser: src/history.ts). 1 if unknown.
    */
   interference?(suite: string, beside: string[]): number;
+  /**
+   * The same from the workers of each other suite running beside the batch (a cost model that
+   * counts them: src/costmodel.ts). Used instead of interference when present.
+   */
+  interferenceWorkers?(suite: string, beside: Record<string, number>): number;
   /** Fixed cost of one runner invocation: process start, config, transform, worker spawn. */
   overheadMs(suite: string): number;
   serviceStartMs(service: string): number;
