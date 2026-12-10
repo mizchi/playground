@@ -1,6 +1,7 @@
 // Stage 3 check of the solver survey: what the wider search (src/search.ts) finds, against the old
 // one (planOptimized), on the histories and units of the benches, by simulated makespan. Each row
 // adds one generator to the ones above it; "descent" alone must give the old search's plan.
+// The search runs with margin 0 (it takes the best plan, however small its gain): the raw search.
 //
 //   node probes/search-compare.ts <dir with the run dirs of one bench> <history.json>
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -30,7 +31,7 @@ for (const admit of [[1], [1, 1.5, 2, Infinity]]) {
   console.log('| generators | simulated | shapes; admission | found by | evaluations | ms |\n|---|---:|---|---|---:|---:|');
   for (const g of steps) {
     const t0 = performance.now();
-    const p = planSearch(ctx, { admitFactors: admit, generators: g });
+    const p = planSearch(ctx, { admitFactors: admit, generators: g, margin: 0 });
     console.log(`| ${g.join(' + ')} | ${(p.estMakespanMs / 1000).toFixed(2)}s | ${shapes(p.search.shapes)}; ${p.search.admitFactor}C | ${p.search.generator} | ${p.search.evaluations} | ${(performance.now() - t0).toFixed(0)} |`);
   }
 }

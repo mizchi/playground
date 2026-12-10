@@ -49,6 +49,14 @@ export interface SearchOptions {
   score?: Scorer;
   /** generators to use (default all): for measuring what each adds */
   generators?: Generator[];
+  /**
+   * keep the descent's plan unless another is better by more than this share of its makespan
+   * (default 0.05, the mean error of the model on the planned runs it replays, README 12). Inside
+   * the model's error, the plan the other generators find is the one the model's errors favour
+   * (the optimizer's curse): on this machine, an order 0.4% better on the model ran 6% slower,
+   * and a plan 3.6% better ran 7% slower. 0 takes the best plan whatever its margin.
+   */
+  margin?: number;
 }
 
 export type Generator = 'descent' | 'perotin-sun' | 'rank' | 'sgs-fbi' | 'random-keys' | 'insertion';
@@ -62,6 +70,8 @@ export interface SearchResult {
   /** which generator found the plan, and the best score each one reached */
   generator: string;
   best: Record<string, number>;
+  /** the descent's plan was kept: the best other plan, within the margin */
+  kept?: { otherMs: number; otherGenerator: string; margin: number };
 }
 
 const better = (a: Score, b: Score) => a.ms < b.ms - 0.5 || (Math.abs(a.ms - b.ms) <= 0.5 && a.area < b.area - 0.5);
@@ -240,6 +250,7 @@ export function planSearch(ctx: PlanContext, opts: SearchOptions = {}): Plan & {
     seen.add(key);
     finals.push(descend(st, g));
   }
+  const incumbent = gens.has('descent') ? finals[0] : undefined;
   // 2. orders, for the few best shape assignments
   const distinct = [...new Map(finals.sort((a, b) => a.ms - b.ms).map((c) => [JSON.stringify(c.shapes), c])).values()].slice(0, 3);
   for (const top of distinct) {
@@ -271,7 +282,13 @@ export function planSearch(ctx: PlanContext, opts: SearchOptions = {}): Plan & {
       if (best === start) break;
     }
   }
-  const b = best!;
+  const margin = opts.margin ?? 0.05;
+  let b = best!;
+  let kept: SearchResult['kept'];
+  if (incumbent && b !== incumbent && b.ms > incumbent.ms * (1 - margin)) {
+    kept = { otherMs: b.ms, otherGenerator: b.generator, margin };
+    b = incumbent;
+  }
   const schedule = scheduleOf(b.order, simulateGraph(planGraph(ctx, b.order, { order: 'given' }), { rates: planRates(ctx), admitCap: () => ctx.config.cores * b.admitFactor }));
   return {
     strategy: 'optimized',
@@ -281,6 +298,6 @@ export function planSearch(ctx: PlanContext, opts: SearchOptions = {}): Plan & {
     schedule,
     estMakespanMs: b.ms,
     lowerBound: lowerBound(ctx),
-    search: { shapes: b.shapes, priority: 'given', admitFactor: b.admitFactor, evaluations, generator: b.generator, best: bestBy },
+    search: { shapes: b.shapes, priority: 'given', admitFactor: b.admitFactor, evaluations, generator: b.generator, best: bestBy, ...(kept ? { kept } : {}) },
   };
 }

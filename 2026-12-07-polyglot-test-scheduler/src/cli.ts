@@ -6,8 +6,14 @@
 //   node src/cli.ts analyze                        bottleneck report from history
 //   node src/cli.ts calibrate [--ks K,K,...]       every suite alone at its default k, then at each k (learns)
 //   node src/cli.ts bench [--reps N]               experiments for the README
+//   node src/cli.ts bench-search [--reps N]        the planner's searches compared on this machine (README, 12)
 //
 // --shapes suite=MxK,...: optimized keeps these shapes (M batches of K workers) instead of searching them
+// --search descent | full: optimized searches the shapes by coordinate descent (default), or with
+//          src/search.ts (Perotin-Sun starts, upward rank, SGS with forward-backward improvement,
+//          random keys, insertion; the plan's order is the queue's order)
+// --search-margin F: full keeps the descent's plan unless another is better by more than F (default
+//          0.05, the model's mean error; 0 takes the best plan the model sees)
 // S = sequential | parallel | optimized (default optimized)
 // --admit: admission caps the optimizer may pick from, as multiples of the core count
 //          (default 1,1.5,2,inf). --admit 1 = rigid list scheduling, never oversubscribe.
@@ -32,6 +38,9 @@ import type { PlanContext, Priority, Shape } from './planner.ts';
 import { criticalChain, decisionsOf, slackOf } from './diagnose.ts';
 import { toOtlp } from './otlp.ts';
 import { chromeTrace, planGantt, runGantt, summarizePlan } from './report.ts';
+import type { RecordedPlan } from './replay.ts';
+import { planLabel, replay } from './replay.ts';
+import { planSearch } from './search.ts';
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const stateDir = join(root, '.pts');
@@ -52,8 +61,13 @@ const { values: flags, positionals } = parseArgs({
     shapes: { type: 'string' },
     /** calibrate: the k to run every suite alone at, besides its default (default 1..cores) */
     ks: { type: 'string' },
+    search: { type: 'string', default: 'descent' },
+    'search-margin': { type: 'string', default: '0.05' },
   },
 });
+
+type Search = 'descent' | 'full';
+const SEARCHES: Search[] = ['descent', 'full'];
 
 function findChromium(): string | undefined {
   if (process.env.PTS_CHROMIUM) return process.env.PTS_CHROMIUM;
@@ -141,10 +155,10 @@ const parseShapes = (v?: string): Record<string, Shape> | undefined =>
 async function runOnce(
   st: Setup,
   strategy: Strategy,
-  opts: { learn: boolean; learnAlone?: boolean; learnAloneShare?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel; config?: Config },
+  opts: { learn: boolean; learnAlone?: boolean; learnAloneShare?: boolean; quiet: boolean; label?: string; admit?: number[]; model?: CpuModel; config?: Config; search?: Search },
 ) {
   // config: plan for these suites (and their defaultWorkers) instead of the whole config
-  const plan = makePlan(st.ctx(opts.config, opts.model), strategy, { admitFactors: opts.admit ?? parseAdmit(flags.admit!), fixed: parseShapes(flags.shapes) });
+  const plan = planWith(st.ctx(opts.config, opts.model), strategy, opts.admit ?? parseAdmit(flags.admit!), opts.search ?? (flags.search as Search));
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${strategy}${opts.label ? '-' + opts.label : ''}`;
   const runDir = join(stateDir, 'runs', runId);
   mkdirSync(runDir, { recursive: true });
@@ -177,6 +191,12 @@ async function runOnce(
   );
   for (const b of result.batches) if (b.error) console.error(`!! ${b.batch.id} exit=${b.code}\n${b.error}`);
   return { plan, result, runDir };
+}
+
+function planWith(ctx: PlanContext, strategy: Strategy, admitFactors: number[], search: Search): Plan {
+  if (!SEARCHES.includes(search)) throw new Error(`--search must be one of ${SEARCHES.join(', ')}`);
+  const fixed = parseShapes(flags.shapes);
+  return strategy === 'optimized' && search === 'full' ? planSearch(ctx, { admitFactors, fixed, margin: Number(flags['search-margin']) }) : makePlan(ctx, strategy, { admitFactors, fixed });
 }
 
 /** Where a unit's estimate comes from: runs alone, only crowded runs, only cold runs, or none (a prior). */
@@ -231,7 +251,7 @@ async function main() {
   const st = await setup({ ownBrowser: flags['own-browser']!, cores });
 
   if (cmd === 'plan') {
-    const p = makePlan(st.ctx(), strategy, { admitFactors: parseAdmit(flags.admit!), fixed: parseShapes(flags.shapes) });
+    const p = planWith(st.ctx(), strategy, parseAdmit(flags.admit!), flags.search as Search);
     console.log(summarizePlan(p));
     console.log(planGantt(p));
     return;
@@ -264,6 +284,10 @@ async function main() {
     return;
   }
 
+  if (cmd === 'bench-search') {
+    await benchSearch(st, Number(flags.reps));
+    return;
+  }
   if (cmd === 'bench') {
     await bench(st, Number(flags.reps));
     return;
@@ -299,8 +323,10 @@ async function calibrate(st: Setup, ks?: number[], quiet = true) {
 /** The same plan (shapes, priority, admission) estimated with unit durations that do not depend on k. */
 function flatEstimate(st: Setup, plan: Plan, model: CpuModel, cfg?: Config): number {
   const ctx = st.ctx(cfg, model, true);
-  const search = (plan as { search?: { shapes: Record<string, Shape>; priority: Priority; admitFactor: number } }).search;
+  const search = (plan as { search?: { shapes: Record<string, Shape>; priority: Priority | 'given'; admitFactor: number } }).search;
   if (!search) return makePlan(ctx, plan.strategy).estMakespanMs;
+  // the plan's own order (src/search.ts): its batches with the flat estimates, in that order
+  if (search.priority === 'given') return replay(ctx, plan as RecordedPlan).makespanMs;
   const batches = st.config.suites.filter((s) => search.shapes[s.name]).flatMap((s) => makeBatches(ctx, s, search.shapes[s.name]));
   return makespan(simulate(ctx, batches, search.priority, st.config.cores * search.admitFactor));
 }
@@ -318,22 +344,27 @@ function flatEstimate(st: Setup, plan: Plan, model: CpuModel, cfg?: Config): num
  *     except that the sequential runs keep teaching the share alone.
  *  3. drivers: Playwright alone without CPU work, shared browser vs a browser per worker.
  */
+type Rows = Record<string, unknown>[];
+
+/** A bench row for a run, and one per batch and per service. */
+function recordRun(rows: Rows, exp: string, label: string, plan: Plan, r: RunResult, extra: Record<string, unknown> = {}) {
+  const search = (plan as { search?: unknown }).search;
+  rows.push({ exp, label, strategy: r.strategy, wallMs: Math.round(r.wallMs), estMs: Math.round(plan.estMakespanMs), lbMs: Math.round(plan.lowerBound.ms), ok: r.ok, search, samplerTickMs: r.samplerTickMs, ...extra });
+  for (const b of r.batches)
+    rows.push({
+      exp: 'batch', parent: `${exp}/${label}`, suite: b.batch.suite, id: b.batch.id, workers: b.batch.workers, wallMs: Math.round(b.endMs - b.startMs),
+      estMs: Math.round(b.batch.estMs), planCores: coresOf(b.batch), planWeight: b.batch.weight ?? 1, cores: b.cpu?.demandCores, weight: b.cpu?.weight,
+      share: b.cpu?.share, modelRate: b.modelRate, rate: b.rate, aloneShare: b.aloneShare, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs,
+      ioStallMs: b.cpu?.ioStallMs, cold: b.cold, solo: b.solo, residualMs: Math.round(b.residualMs),
+    });
+  for (const s of r.services) rows.push({ exp: 'service', parent: `${exp}/${label}`, name: s.name, startupMs: Math.round(s.readyMs - s.startMs), cold: s.cold });
+  const others = extra.est_workers ? ` (workers ${((extra.est_workers as number) / 1000).toFixed(1)}s, util ${((extra.est_util as number) / 1000).toFixed(1)}s)` : '';
+  console.error(`${exp.padEnd(10)} ${label.padEnd(38)} actual ${(r.wallMs / 1000).toFixed(1)}s  est ${(plan.estMakespanMs / 1000).toFixed(1)}s${others}  lb ${(plan.lowerBound.ms / 1000).toFixed(1)}s ok=${r.ok}`);
+}
+
 async function bench(st: Setup, reps: number) {
-  const rows: Record<string, unknown>[] = [];
-  const record = (exp: string, label: string, plan: Plan, r: RunResult, extra: Record<string, unknown> = {}) => {
-    const search = (plan as { search?: unknown }).search;
-    rows.push({ exp, label, strategy: r.strategy, wallMs: Math.round(r.wallMs), estMs: Math.round(plan.estMakespanMs), lbMs: Math.round(plan.lowerBound.ms), ok: r.ok, search, samplerTickMs: r.samplerTickMs, ...extra });
-    for (const b of r.batches)
-      rows.push({
-        exp: 'batch', parent: `${exp}/${label}`, suite: b.batch.suite, id: b.batch.id, workers: b.batch.workers, wallMs: Math.round(b.endMs - b.startMs),
-        estMs: Math.round(b.batch.estMs), planCores: coresOf(b.batch), planWeight: b.batch.weight ?? 1, cores: b.cpu?.demandCores, weight: b.cpu?.weight,
-        share: b.cpu?.share, modelRate: b.modelRate, rate: b.rate, aloneShare: b.aloneShare, cpuMs: b.cpu?.cpuMs, serviceCpuMs: b.cpu?.serviceCpuMs,
-        ioStallMs: b.cpu?.ioStallMs, cold: b.cold, solo: b.solo, residualMs: Math.round(b.residualMs),
-      });
-    for (const s of r.services) rows.push({ exp: 'service', parent: `${exp}/${label}`, name: s.name, startupMs: Math.round(s.readyMs - s.startMs), cold: s.cold });
-    const others = extra.est_workers ? ` (workers ${((extra.est_workers as number) / 1000).toFixed(1)}s, util ${((extra.est_util as number) / 1000).toFixed(1)}s)` : '';
-    console.error(`${exp.padEnd(10)} ${label.padEnd(38)} actual ${(r.wallMs / 1000).toFixed(1)}s  est ${(plan.estMakespanMs / 1000).toFixed(1)}s${others}  lb ${(plan.lowerBound.ms / 1000).toFixed(1)}s ok=${r.ok}`);
-  };
+  const rows: Rows = [];
+  const record = (exp: string, label: string, plan: Plan, r: RunResult, extra: Record<string, unknown> = {}) => recordRun(rows, exp, label, plan, r, extra);
   console.error('# 1. learning (history starts from priors)');
   for (const { k, plan, result } of await calibrate(st)) record('calibrate', `sequential, ${k}`, plan, result);
   for (let i = 0; i < 3; i++) {
@@ -397,6 +428,58 @@ async function bench(st: Setup, reps: number) {
   }
   const out = join(stateDir, `bench-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   writeFileSync(out, JSON.stringify({ rows, gantts, analysis: analyze(await setup({ ownBrowser: false, cores: st.config.cores })) }, null, 2));
+  for (const [s, g] of Object.entries(gantts)) console.log(`\n## ${s}\n${g}`);
+  console.log(`\nbench written to ${out}`);
+}
+
+/**
+ * The planner's searches on this machine (README, 12). After the same learning as bench (the
+ * calibration, then three optimized runs), interleaved runs of
+ *   descent      the coordinate descent the planner had (admission searched),
+ *   full search  src/search.ts (admission searched; the plan's order is the queue's),
+ *   first model  the descent with the first model (a batch asks for k cores),
+ *   parallel     everything at once, a reference for the machine's drift between reps.
+ * The runs do not learn, so every rep runs the same plans. Each run is also replayed with the
+ * history it was planned with (src/replay.ts), which gives the model's error on that plan.
+ */
+async function benchSearch(st: Setup, reps: number) {
+  const rows: Rows = [];
+  console.error('# 1. learning (history starts from priors)');
+  for (const { k, plan, result } of await calibrate(st)) recordRun(rows, 'calibrate', `sequential, ${k}`, plan, result);
+  for (let i = 0; i < 3; i++) {
+    const { plan, result } = await runOnce(st, 'optimized', { learn: true, quiet: true, label: `learn${i}` });
+    recordRun(rows, 'learn', `optimized #${i + 1}`, plan, result);
+  }
+  console.error(analyze(st));
+  console.error('# 2. searches');
+  const all = [1, 1.5, 2, Infinity];
+  const variants: { label: string; strategy: Strategy; admit?: number[]; model?: CpuModel; search?: Search }[] = [
+    { label: 'descent', strategy: 'optimized', admit: all, search: 'descent' },
+    { label: 'full search', strategy: 'optimized', admit: all, search: 'full' },
+    { label: 'first model', strategy: 'optimized', admit: all, model: 'workers', search: 'descent' },
+    { label: 'parallel', strategy: 'parallel' },
+  ];
+  const gantts: Record<string, string> = {};
+  for (let i = 0; i < reps; i++)
+    for (const v of variants) {
+      const { plan, result } = await runOnce(st, v.strategy, { learn: false, quiet: true, label: `${v.label.replace(/ /g, '-')}-rep${i}`, admit: v.admit, model: v.model ?? 'learned', search: v.search });
+      const replayedMs = Math.round(replay(st.ctx(), plan as RecordedPlan).makespanMs);
+      recordRun(rows, 'search', v.label, plan, result, { replayedMs, plan: planLabel(st.config, plan as RecordedPlan), model: v.model ?? 'learned' });
+      gantts[v.label] = `${summarizePlan(plan)}\nactual ${(result.wallMs / 1000).toFixed(1)}s\n${runGantt(result)}`;
+    }
+  const median = (xs: number[]) => {
+    const y = [...xs].sort((a, b) => a - b);
+    return y.length % 2 ? y[y.length >> 1] : (y[y.length / 2 - 1] + y[y.length / 2]) / 2;
+  };
+  const sec = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  console.log('| plan | runs | actual (median) | [min, max] | planned estimate | replayed |\n|---|---:|---:|---|---:|---:|');
+  for (const v of variants) {
+    const rs = rows.filter((r) => r.exp === 'search' && r.label === v.label) as { wallMs: number; estMs: number; replayedMs: number; plan: string }[];
+    const w = rs.map((r) => r.wallMs);
+    console.log(`| ${v.label}: ${[...new Set(rs.map((r) => r.plan))].join(' / ')} | ${rs.length} | ${sec(median(w))} | [${sec(Math.min(...w))}, ${sec(Math.max(...w))}] | ${sec(median(rs.map((r) => r.estMs)))} | ${sec(median(rs.map((r) => r.replayedMs)))} |`);
+  }
+  const out = join(stateDir, `bench-search-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+  writeFileSync(out, JSON.stringify({ rows, gantts, analysis: analyze(st) }, null, 2));
   for (const [s, g] of Object.entries(gantts)) console.log(`\n## ${s}\n${g}`);
   console.log(`\nbench written to ${out}`);
 }
