@@ -1,0 +1,478 @@
+[
+  {
+    "round": 0,
+    "variant": "base",
+    "compressMiBs": 120.21823438677217,
+    "decompressMiBs": 322.869347699333,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 109.39999999990687,
+      "xml": 25,
+      "ooffice": 76.4000000001397,
+      "nci": 30.699999999953434,
+      "mozilla": 73.69999999995343,
+      "samba": 56.5
+    },
+    "decompressMs": 138.39999999990687
+  },
+  {
+    "round": 0,
+    "variant": "base-simd128",
+    "compressMiBs": 117.561477825767,
+    "decompressMiBs": 310.31331751081683,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 107.60000000009313,
+      "xml": 23.5999999998603,
+      "ooffice": 90.80000000004657,
+      "nci": 28.0999999998603,
+      "mozilla": 73.69999999995343,
+      "samba": 56.300000000046566
+    },
+    "decompressMs": 144
+  },
+  {
+    "round": 0,
+    "variant": "simd",
+    "compressMiBs": 125.27366896990034,
+    "decompressMiBs": 360.9460235988757,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 101.19999999995343,
+      "xml": 22.100000000093132,
+      "ooffice": 83.5999999998603,
+      "nci": 26.800000000046566,
+      "mozilla": 71,
+      "samba": 52
+    },
+    "decompressMs": 123.80000000004657
+  },
+  {
+    "round": 0,
+    "variant": "simd-nosimd",
+    "compressMiBs": 126.22914610609497,
+    "decompressMiBs": 361.822815559171,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 102.5999999998603,
+      "xml": 23.300000000046566,
+      "ooffice": 72.19999999995343,
+      "nci": 28.9000000001397,
+      "mozilla": 73.30000000004657,
+      "samba": 53.699999999953434
+    },
+    "decompressMs": 123.5
+  },
+  {
+    "round": 1,
+    "variant": "base",
+    "compressMiBs": 121.75781395512062,
+    "decompressMiBs": 302.3350319454908,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 99.10000000009313,
+      "xml": 20.300000000046566,
+      "ooffice": 89,
+      "nci": 35.199999999953434,
+      "mozilla": 74,
+      "samba": 49.4000000001397
+    },
+    "decompressMs": 147.80000000004657
+  },
+  {
+    "round": 1,
+    "variant": "base-simd128",
+    "compressMiBs": 120.38016627568749,
+    "decompressMiBs": 298.09951782198783,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 98.10000000009313,
+      "xml": 20.700000000186265,
+      "ooffice": 94.19999999995343,
+      "nci": 32.199999999953434,
+      "mozilla": 76.19999999995343,
+      "samba": 49.800000000046566
+    },
+    "decompressMs": 149.9000000001397
+  },
+  {
+    "round": 1,
+    "variant": "simd",
+    "compressMiBs": 131.38817324779762,
+    "decompressMiBs": 349.64880846276475,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 92.9000000001397,
+      "xml": 19,
+      "ooffice": 84,
+      "nci": 30,
+      "mozilla": 68.5999999998603,
+      "samba": 45.5999999998603
+    },
+    "decompressMs": 127.80000000004657
+  },
+  {
+    "round": 1,
+    "variant": "simd-nosimd",
+    "compressMiBs": 132.9914217902579,
+    "decompressMiBs": 352.684433477301,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 95,
+      "xml": 19.199999999953434,
+      "ooffice": 77.10000000009313,
+      "nci": 28.9000000001397,
+      "mozilla": 69.30000000004657,
+      "samba": 46.5
+    },
+    "decompressMs": 126.69999999995343
+  },
+  {
+    "round": 2,
+    "variant": "base",
+    "compressMiBs": 119.19209848377892,
+    "decompressMiBs": 305.22621394477443,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 116.69999999995343,
+      "xml": 21.5,
+      "ooffice": 95.5999999998603,
+      "nci": 31.399999999906868,
+      "mozilla": 53.9000000001397,
+      "samba": 55.800000000046566
+    },
+    "decompressMs": 146.4000000001397
+  },
+  {
+    "round": 2,
+    "variant": "base-simd128",
+    "compressMiBs": 120.38016627568749,
+    "decompressMiBs": 306.69264050495474,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 115.60000000009313,
+      "xml": 21,
+      "ooffice": 92.39999999990687,
+      "nci": 31.300000000046566,
+      "mozilla": 53.4000000001397,
+      "samba": 57.5
+    },
+    "decompressMs": 145.69999999995343
+  },
+  {
+    "round": 2,
+    "variant": "simd",
+    "compressMiBs": 128.51630060837988,
+    "decompressMiBs": 342.67728314041216,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 106.5,
+      "xml": 19.699999999953434,
+      "ooffice": 90.20000000018626,
+      "nci": 29,
+      "mozilla": 49.699999999953434,
+      "samba": 52.60000000009313
+    },
+    "decompressMs": 130.4000000001397
+  },
+  {
+    "round": 2,
+    "variant": "simd-nosimd",
+    "compressMiBs": 127.0546423701823,
+    "decompressMiBs": 342.41469518434957,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 111.4000000001397,
+      "xml": 20.899999999906868,
+      "ooffice": 93.79999999981374,
+      "nci": 29.5,
+      "mozilla": 50.699999999953434,
+      "samba": 45.39999999990687
+    },
+    "decompressMs": 130.5
+  },
+  {
+    "round": 3,
+    "variant": "base",
+    "compressMiBs": 125.73190129873194,
+    "decompressMiBs": 300.7073870897013,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 128.0999999998603,
+      "xml": 24.300000000046566,
+      "ooffice": 65.80000000004657,
+      "nci": 24.899999999906868,
+      "mozilla": 62.199999999953434,
+      "samba": 50.10000000009313
+    },
+    "decompressMs": 148.60000000009313
+  },
+  {
+    "round": 3,
+    "variant": "base-simd128",
+    "compressMiBs": 125.66118594360493,
+    "decompressMiBs": 305.85296181793524,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 125.30000000004657,
+      "xml": 24.300000000046566,
+      "ooffice": 67.39999999990687,
+      "nci": 25.100000000093132,
+      "mozilla": 62.699999999953434,
+      "samba": 50.800000000046566
+    },
+    "decompressMs": 146.0999999998603
+  },
+  {
+    "round": 3,
+    "variant": "simd",
+    "compressMiBs": 136.60995940551786,
+    "decompressMiBs": 352.406291179347,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 120.10000000009313,
+      "xml": 21.5,
+      "ooffice": 59.300000000046566,
+      "nci": 22.5999999998603,
+      "mozilla": 57.9000000001397,
+      "samba": 45.699999999953434
+    },
+    "decompressMs": 126.80000000004657
+  },
+  {
+    "round": 3,
+    "variant": "simd-nosimd",
+    "compressMiBs": 131.69795968627022,
+    "decompressMiBs": 351.2980952953929,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 125.5,
+      "xml": 22.600000000093132,
+      "ooffice": 61.0999999998603,
+      "nci": 23.5,
+      "mozilla": 59.300000000046566,
+      "samba": 47.300000000046566
+    },
+    "decompressMs": 127.19999999995343
+  },
+  {
+    "round": 4,
+    "variant": "base",
+    "compressMiBs": 132.40034880461516,
+    "decompressMiBs": 330.0230260087766,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 109,
+      "xml": 21.399999999906868,
+      "ooffice": 78.5,
+      "nci": 32.199999999953434,
+      "mozilla": 53.4000000001397,
+      "samba": 43
+    },
+    "decompressMs": 135.39999999990687
+  },
+  {
+    "round": 4,
+    "variant": "base-simd128",
+    "compressMiBs": 132.28276412555672,
+    "decompressMiBs": 332.23135852459194,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 111.89999999990687,
+      "xml": 21,
+      "ooffice": 76.39999999990687,
+      "nci": 30.899999999906868,
+      "mozilla": 54.39999999990687,
+      "samba": 43.199999999953434
+    },
+    "decompressMs": 134.5
+  },
+  {
+    "round": 4,
+    "variant": "simd",
+    "compressMiBs": 144.09905747042163,
+    "decompressMiBs": 393.3549095212374,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 103.39999999990687,
+      "xml": 19.699999999953434,
+      "ooffice": 69,
+      "nci": 28.5999999998603,
+      "mozilla": 50.4000000001397,
+      "samba": 39
+    },
+    "decompressMs": 113.5999999998603
+  },
+  {
+    "round": 4,
+    "variant": "simd-nosimd",
+    "compressMiBs": 140.69621448849028,
+    "decompressMiBs": 388.90441881203907,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 103.69999999995343,
+      "xml": 19.799999999813735,
+      "ooffice": 72.30000000004657,
+      "nci": 29.800000000046566,
+      "mozilla": 51.9000000001397,
+      "samba": 40.10000000009313
+    },
+    "decompressMs": 114.9000000001397
+  },
+  {
+    "round": 5,
+    "variant": "base",
+    "compressMiBs": 130.2013919627748,
+    "decompressMiBs": 334.9708974625999,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 96.39999999990687,
+      "xml": 19.0999999998603,
+      "ooffice": 77.69999999995343,
+      "nci": 32.0999999998603,
+      "mozilla": 75,
+      "samba": 42.89999999990687
+    },
+    "decompressMs": 133.4000000001397
+  },
+  {
+    "round": 5,
+    "variant": "base-simd128",
+    "compressMiBs": 131.65915651593568,
+    "decompressMiBs": 323.57072933763567,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 93.89999999990687,
+      "xml": 18.9000000001397,
+      "ooffice": 78.10000000009313,
+      "nci": 31.5,
+      "mozilla": 74.4000000001397,
+      "samba": 42.60000000009313
+    },
+    "decompressMs": 138.10000000009313
+  },
+  {
+    "round": 5,
+    "variant": "simd",
+    "compressMiBs": 139.29276097760595,
+    "decompressMiBs": 391.9747168557686,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 91.39999999990687,
+      "xml": 17.5,
+      "ooffice": 70.89999999990687,
+      "nci": 29.199999999953434,
+      "mozilla": 71.69999999995343,
+      "samba": 40.0999999998603
+    },
+    "decompressMs": 114
+  },
+  {
+    "round": 5,
+    "variant": "simd-nosimd",
+    "compressMiBs": 136.98687223052082,
+    "decompressMiBs": 375.18990530319087,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 89.19999999995343,
+      "xml": 18,
+      "ooffice": 78.60000000009313,
+      "nci": 29.5999999998603,
+      "mozilla": 70.69999999995343,
+      "samba": 40.0999999998603
+    },
+    "decompressMs": 119.0999999998603
+  },
+  {
+    "round": 6,
+    "variant": "base",
+    "compressMiBs": 135.9036427055442,
+    "decompressMiBs": 308.8121473501866,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 95.69999999995343,
+      "xml": 20.5,
+      "ooffice": 85.30000000004657,
+      "nci": 31.399999999906868,
+      "mozilla": 54,
+      "samba": 41.89999999990687
+    },
+    "decompressMs": 144.69999999995343
+  },
+  {
+    "round": 6,
+    "variant": "base-simd128",
+    "compressMiBs": 139.55377177242855,
+    "decompressMiBs": 312.2649735960953,
+    "compressedBytes": 15764178,
+    "memoryMiB": 145,
+    "perFileMs": {
+      "dickens": 95.30000000004657,
+      "xml": 18.899999999906868,
+      "ooffice": 77.19999999995343,
+      "nci": 32.10000000009313,
+      "mozilla": 54.700000000186265,
+      "samba": 42
+    },
+    "decompressMs": 143.0999999998603
+  },
+  {
+    "round": 6,
+    "variant": "simd",
+    "compressMiBs": 150.70866010655212,
+    "decompressMiBs": 364.1818885213902,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 88.69999999995343,
+      "xml": 17.300000000046566,
+      "ooffice": 71.9000000001397,
+      "nci": 29.899999999906868,
+      "mozilla": 50.39999999990687,
+      "samba": 38.299999999813735
+    },
+    "decompressMs": 122.69999999995343
+  },
+  {
+    "round": 6,
+    "variant": "simd-nosimd",
+    "compressMiBs": 148.25851931521547,
+    "decompressMiBs": 359.78355653374075,
+    "compressedBytes": 15764178,
+    "memoryMiB": 141.875,
+    "perFileMs": {
+      "dickens": 89.39999999990687,
+      "xml": 17.800000000046566,
+      "ooffice": 73.69999999995343,
+      "nci": 29.5999999998603,
+      "mozilla": 51.5,
+      "samba": 39.39999999990687
+    },
+    "decompressMs": 124.20000000018626
+  }
+]

@@ -1,0 +1,18 @@
+simd/src/encoder.rs:683:5: replace common_prefix_len -> usize with 0
+simd/src/encoder.rs:683:5: replace common_prefix_len -> usize with 1
+simd/src/encoder.rs:699:27: replace <= with > in common_prefix_len
+simd/src/encoder.rs:699:22: replace + with - in common_prefix_len
+simd/src/encoder.rs:699:22: replace + with * in common_prefix_len
+simd/src/encoder.rs:700:40: replace + with - in common_prefix_len
+simd/src/encoder.rs:700:40: replace + with * in common_prefix_len
+simd/src/encoder.rs:701:40: replace + with - in common_prefix_len
+simd/src/encoder.rs:701:40: replace + with * in common_prefix_len
+simd/src/encoder.rs:703:22: replace == with != in common_prefix_len
+simd/src/encoder.rs:704:24: replace += with -= in common_prefix_len
+simd/src/encoder.rs:706:31: replace + with - in common_prefix_len
+simd/src/encoder.rs:706:31: replace + with * in common_prefix_len
+simd/src/encoder.rs:706:34: delete ! in common_prefix_len
+simd/src/wildcopy.rs:100:5: replace short_offset_pattern -> [u8; 16] with [0; 16]
+simd/src/wildcopy.rs:100:5: replace short_offset_pattern -> [u8; 16] with [1; 16]
+simd/src/wildcopy.rs:109:36: replace + with - in short_offset_pattern
+simd/src/wildcopy.rs:109:36: replace + with * in short_offset_pattern

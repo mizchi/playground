@@ -1,0 +1,26 @@
+# node wasm-bench/glue.mjs glue 5   (glue = simd + feature glue + --max-memory=4GiB、同じインスタンスで 4 方式を交互に実行)
+round 1: current 300.1 MiB/s, presized 304.0 MiB/s, view 457.8 MiB/s, len-only 410.0 MiB/s
+round 2: current 272.5 MiB/s, presized 346.1 MiB/s, view 490.5 MiB/s, len-only 488.4 MiB/s
+round 3: current 263.0 MiB/s, presized 345.6 MiB/s, view 483.6 MiB/s, len-only 495.4 MiB/s
+round 4: current 281.6 MiB/s, presized 337.0 MiB/s, view 486.8 MiB/s, len-only 472.9 MiB/s
+round 5: current 299.7 MiB/s, presized 300.5 MiB/s, view 475.9 MiB/s, len-only 405.9 MiB/s
+median:
+  current      281.6 MiB/s  vs current: 0.0% (wins 0/5)
+  presized     337.0 MiB/s  vs current: 19.7% (wins 5/5)
+  view         483.6 MiB/s  vs current: 72.9% (wins 5/5)
+  len-only     472.9 MiB/s  vs current: 67.9% (wins 5/5)
+linear memory (MiB): fresh instance before -> after 1st decode -> after 12 decodes
+  current    1.06 -> 138.88 -> 138.88
+  presized   1.06 -> 62.75 -> 62.75
+  view       1.06 -> 62.75 -> 555.69
+  len-only   1.06 -> 62.75 -> 62.75
+
+# node wasm-bench/glue.mjs glue 5 current into len-only   (glue = simd + feature presize、current は presize 版の decompress)
+median:
+  current      378.7 MiB/s  vs current: 0.0% (wins 0/5)
+  into         439.0 MiB/s  vs current: 15.5% (wins 5/5)
+  len-only     483.1 MiB/s  vs current: 26.3% (wins 5/5)
+linear memory (MiB): fresh instance before -> after 1st decode -> after 12 decodes
+  current    1.06 -> 62.75 -> 62.75
+  into       1.06 -> 62.75 -> 62.75
+  len-only   1.06 -> 62.75 -> 62.75

@@ -1,0 +1,11 @@
+work/
+corpus/
+target/
+pkg/
+node_modules/
+results/raw/
+bin/
+verify/fuzz/corpus/
+verify/fuzz/artifacts/
+verify/fuzz/coverage/
+results/kani-full.log

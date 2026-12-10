@@ -1,0 +1,27 @@
+[package]
+name = "verify"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# base (upstream) と simd (パッチ適用後) を並べて読み込み、結果が一致するかを調べる。
+# 依存はテスト専用で、ライブラリ本体の「依存 0」には影響しない。
+[dependencies]
+zstd_base = { path = "../work/verify/zstd_base" }
+zstd_simd = { path = "../work/verify/zstd_simd" }
+
+[dev-dependencies]
+# wasm32-wasip1 でも動かすため、プロセス分岐 (fork) 機能を外す
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+# 参照実装 (公式 C 実装)。圧縮済みフレームと辞書の生成に使う。
+# wasm 向けにはビルドできないため、ネイティブのテストだけで使う
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+zstd = { version = "0.14", default-features = false, features = ["vendored", "zdict_builder"] }
+
+[workspace]
+
+[profile.test]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true

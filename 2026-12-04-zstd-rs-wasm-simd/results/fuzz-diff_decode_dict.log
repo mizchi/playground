@@ -1,0 +1,19 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3874197420
+INFO: Loaded 1 modules   (5847 inline 8-bit counters): 5847 [0x563670741b90, 0x563670743267), 
+INFO: Loaded 1 PC tables (5847 PCs): 5847 [0x563670743268,0x563670759fd8), 
+INFO:       12 files found in ../../work/fuzz-corpus/diff_decode_dict
+INFO: seed corpus: files: 12 min: 4342b max: 13748b total: 88560b rss: 33Mb
+...
+"\001\000\000\003" # Uses: 152
+"\001\000\000\000\000\000\000\025" # Uses: 141
+"&\000\000\000" # Uses: 96
+"\367\002" # Uses: 78
+"\377\377\377\377\377\377\377\014" # Uses: 43
+###### End of recommended dictionary. ######
+Done 1349258 runs in 901 second(s)
+stat::number_of_executed_units: 1349258
+stat::average_exec_per_sec:     1497
+stat::new_units_added:          1362
+stat::slowest_unit_time_sec:    0
+stat::peak_rss_mb:              106

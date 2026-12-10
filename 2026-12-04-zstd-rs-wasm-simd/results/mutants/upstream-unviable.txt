@@ -1,0 +1,7 @@
+simd/src/encoder.rs:1242:5: replace build_huffman_plan -> Option<HuffmanPlan> with Some(Default::default())
+simd/src/wildcopy.rs:27:18: replace < with <= in build_pattern_index
+simd/src/wildcopy.rs:29:17: replace < with <= in build_pattern_index
+simd/src/wildcopy.rs:31:15: replace += with -= in build_pattern_index
+simd/src/wildcopy.rs:33:16: replace += with -= in build_pattern_index
+simd/src/wildcopy.rs:31:15: replace += with *= in build_pattern_index
+simd/src/wildcopy.rs:33:16: replace += with *= in build_pattern_index
