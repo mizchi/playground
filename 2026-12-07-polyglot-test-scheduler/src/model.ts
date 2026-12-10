@@ -1,7 +1,21 @@
 // Core data model. Everything the planner sees is plain data, so the scheduler
 // is independent of any particular language or runner.
 
+import type { CoverageFormat } from './coverage.ts';
 import type { Format } from './results.ts';
+
+/** Where a suite's batches leave their coverage (src/coverage.ts), for `pts coverage`. */
+export interface CoverageSpec {
+  format: CoverageFormat;
+  /** a directory (v8) or a file, relative to the batch's directory (the {out} of a command) */
+  path: string;
+  /** v8 from a browser: the directory the page's URLs are served from, relative to cwd */
+  webRoot?: string;
+  /** source files to count, globs relative to cwd */
+  include?: string[];
+  /** unit: tests that call the code; e2e: tests that drive it from outside. Compared pairwise. */
+  role?: 'unit' | 'e2e';
+}
 
 export type AdapterName = 'vitest' | 'playwright' | 'e2e' | 'pytest' | 'go' | 'command';
 
@@ -52,6 +66,7 @@ export interface SuiteSpec {
   adapter: AdapterName;
   /** adapter 'command': how to run it */
   command?: CommandSpec;
+  coverage?: CoverageSpec;
   /** Directory the runner is invoked in, relative to the config file. */
   cwd: string;
   /** Services the suite needs before it can start. */

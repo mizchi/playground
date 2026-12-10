@@ -16,7 +16,7 @@
         "format": "tap",
         "env": { "NODE_V8_COVERAGE": "{out}/coverage" }
       },
-      "coverage": { "format": "v8", "path": "coverage", "include": ["src/**", "app.mjs"] }
+      "coverage": { "format": "v8", "path": "coverage", "include": ["src/**", "app.mjs"], "role": "unit" }
     },
     {
       "name": "shop-e2e",
@@ -32,7 +32,7 @@
         "env": { "PLAYWRIGHT_JUNIT_OUTPUT_NAME": "{out}/junit.xml", "PTS_COVERAGE_DIR": "{out}/coverage" },
         "perUnitOverheadPriorMs": 20
       },
-      "coverage": { "format": "v8", "path": "coverage", "webRoot": ".", "include": ["src/**", "app.mjs"] }
+      "coverage": { "format": "v8", "path": "coverage", "webRoot": ".", "include": ["src/**", "app.mjs"], "role": "e2e" }
     },
     {
       "name": "vitest",

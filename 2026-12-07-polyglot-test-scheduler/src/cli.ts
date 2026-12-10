@@ -10,11 +10,17 @@
 //   node src/cli.ts report [suite=]FORMAT:FILE ...  any runners' results (FILE - = stdin) as one report
 //   node src/cli.ts exec --format F [--suite S] [--results FILE] -- CMD ...
 //                                                  any test command, its results read as they come
+//   node src/cli.ts coverage [--run DIR]           the coverage of a run's suites (their "coverage" in the
+//                                                  config; default the last run), merged and compared:
+//                                                  overlap, lines only one test runs, a minimal set of
+//                                                  tests, unit beside e2e (src/coverage.ts)
+//   node src/cli.ts coverage SUITE=FORMAT:PATH ... the same from any tool's files (v8 dir, lcov, go, istanbul)
 //
 // --reporter R[=FILE] (several, or R,R): run, report and exec write the cases in these formats
 //          (src/reporters.ts: tap, junit, dot, ctrf, list), to FILE or stdout. FORMAT: src/results.ts
 //          (tap, junit, go-json, ctrf, vitest-json, playwright-json, e2e-json).
 // --config FILE: another config keeps its units and history in .pts/<its name>/
+// --only S,S: run only these suites
 // --shapes suite=MxK,...: optimized keeps these shapes (M batches of K workers) instead of searching them
 // --search descent | full: optimized searches the shapes by coordinate descent (default), or with
 //          src/search.ts (Perotin-Sun starts, upward rank, SGS with forward-backward improvement,
@@ -53,6 +59,9 @@ import type { Reporter, ReporterName } from './reporters.ts';
 import { REPORTERS, reporter } from './reporters.ts';
 import type { Format, TestCase } from './results.ts';
 import { FORMATS, parser } from './results.ts';
+import type { Coverage, CoverageFormat } from './coverage.ts';
+import { COVERAGE_FORMATS, coverageText, overlap, readCoverage, sourceCode, toLcov, unitVsE2e } from './coverage.ts';
+import { unitOfCase } from './adapters.ts';
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const defaultConfig = join(root, 'pts.config.json');
@@ -80,6 +89,13 @@ const { values: flags, positionals } = parseArgs({
     format: { type: 'string', default: 'tap' },
     suite: { type: 'string' },
     results: { type: 'string' },
+    /** coverage: the run to read (default the last), and for files given directly: globs of the source files to count */
+    run: { type: 'string' },
+    include: { type: 'string', multiple: true },
+    'web-root': { type: 'string' },
+    compare: { type: 'string', multiple: true },
+    /** run: only these suites */
+    only: { type: 'string' },
   },
 });
 
@@ -329,6 +345,11 @@ async function main() {
     return;
   }
 
+  if (cmd === 'coverage') {
+    coverage(positionals.slice(1));
+    return;
+  }
+
   if (cmd === 'discover') {
     const raw = JSON.parse(readFileSync(flags.config!, 'utf8')) as Config;
     const adapters = new Map(raw.suites.map((s) => [s.name, adapterFor(s, root)]));
@@ -353,7 +374,10 @@ async function main() {
 
   if (cmd === 'run') {
     const reporters = flags.reporter?.length ? openReporters(flags.reporter) : undefined;
-    const { plan, result, runDir } = await runOnce(st, strategy, { learn: !flags['no-learn'] && strategy !== 'parallel', quiet: flags.quiet!, reporters });
+    const only = flags.only?.split(',');
+    if (only) for (const n of only) if (!st.config.suites.some((s) => s.name === n)) throw new Error(`--only: no suite ${n}`);
+    const config = only ? { ...st.config, suites: st.config.suites.filter((s) => only.includes(s.name)) } : undefined;
+    const { plan, result, runDir } = await runOnce(st, strategy, { learn: !flags['no-learn'] && strategy !== 'parallel', quiet: flags.quiet!, reporters, config });
     // a reporter on stdout keeps it: the run's own summary goes to stderr
     const say = reporters?.stdout ? console.error : console.log;
     say(summarizePlan(plan));
@@ -385,6 +409,67 @@ async function main() {
     return;
   }
   throw new Error(`unknown command ${cmd}`);
+}
+
+/**
+ * The coverage of a run's suites, or of files given as SUITE=FORMAT:PATH (paths relative to the
+ * current directory), merged and compared. Each test costs its time in the run's cases.
+ */
+function coverage(inputs: string[]) {
+  const covs: Coverage[] = [];
+  const code = new Map<string, Set<number>>();
+  const pairs: [string, string][] = (flags.compare ?? []).map((x) => x.split(':') as [string, string]);
+  let outDir: string | undefined;
+  if (inputs.length) {
+    const cwd = process.cwd();
+    for (const arg of inputs) {
+      const m = /^([^=]+)=([\w-]+):(.+)$/.exec(arg);
+      if (!m || !COVERAGE_FORMATS.includes(m[2] as CoverageFormat)) throw new Error(`coverage: ${arg}: expected SUITE=FORMAT:PATH, FORMAT one of ${COVERAGE_FORMATS.join(', ')}`);
+      covs.push(...readCoverage(m[2] as CoverageFormat, m[3], { suite: m[1], root: cwd, cwd, webRoot: flags['web-root'], include: flags.include }));
+    }
+    if (flags.include) for (const [f, ls] of sourceCode(cwd, cwd, flags.include)) code.set(f, ls);
+  } else {
+    const config = JSON.parse(readFileSync(flags.config!, 'utf8')) as Config;
+    const runs = join(stateDir, 'runs');
+    const runDir = flags.run ?? join(runs, readdirSync(runs).sort().pop()!);
+    outDir = runDir;
+    const result = JSON.parse(readFileSync(join(runDir, 'result.json'), 'utf8')) as RunResult;
+    const cases = existsSync(join(runDir, 'cases.json')) ? (JSON.parse(readFileSync(join(runDir, 'cases.json'), 'utf8')) as (TestCase & { batch: string })[]) : [];
+    for (const s of config.suites) {
+      const spec = s.coverage;
+      if (!spec) continue;
+      const cwd = join(root, s.cwd);
+      for (const b of result.batches.filter((x) => x.batch.suite === s.name)) {
+        const units = b.batch.units.map((u) => u.path);
+        const path = join(runDir, 'batches', b.batch.id, spec.path);
+        if (!existsSync(path)) continue;
+        const read = readCoverage(spec.format, path, { suite: s.name, root, cwd, webRoot: spec.webRoot, include: spec.include, units });
+        // a test's cost: its case's time; a unit's: the time of its cases
+        const mine = cases.filter((c) => c.batch === b.batch.id).map((c) => ({ ...c, unit: unitOfCase(c.file, units) }));
+        for (const c of read) {
+          const same = mine.filter((x) => x.unit === c.unit && (c.name.length === 0 || x.name.join('\0') === c.name.join('\0')));
+          if (same.length) c.ms = same.reduce((a, x) => a + (x.ms ?? 0), 0);
+        }
+        covs.push(...read);
+      }
+      if (spec.include) for (const [f, ls] of sourceCode(root, cwd, spec.include)) code.set(f, ls);
+    }
+    if (!pairs.length) {
+      const role = (r: string) => config.suites.filter((s) => s.coverage?.role === r).map((s) => s.name);
+      for (const u of role('unit')) for (const e of role('e2e')) pairs.push([u, e]);
+    }
+  }
+  if (!covs.length) throw new Error('coverage: no coverage found');
+  const report = overlap(covs, code);
+  const vs = pairs.map(([u, e]) => unitVsE2e(covs, u, e, inputs.length ? process.cwd() : root));
+  console.log(coverageText(report, vs));
+  if (outDir) {
+    writeFileSync(join(outDir, 'coverage.json'), JSON.stringify({ ...report, unitVsE2e: vs }, null, 2));
+    // merged, and per suite: LCOV for any other tool (genhtml, a coverage service)
+    writeFileSync(join(outDir, 'coverage.lcov'), toLcov(covs, '', code));
+    for (const s of new Set(covs.map((c) => c.suite))) writeFileSync(join(outDir, `coverage-${s}.lcov`), toLcov(covs.filter((c) => c.suite === s), s));
+    console.log(`\n${join(outDir, 'coverage.json')}, coverage.lcov, coverage-<suite>.lcov`);
+  }
 }
 
 /**

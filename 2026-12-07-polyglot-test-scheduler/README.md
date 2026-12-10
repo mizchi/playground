@@ -10,6 +10,7 @@
 Playwright 1.6x と npm `e2e` について確かめた機能は [notes/playwright-and-e2e.md](notes/playwright-and-e2e.md) にまとめた。
 症状ごとの打ち手と、既存ツールの対応する機能、実践例のシミュレーションは [notes/patterns.md](notes/patterns.md) にまとめた。
 この実験を言語に依存しない汎用の依存グラフ solver に広げるための先行実装と研究の調査（ビルドシステム、スケジューリング理論とソルバー、分散クラウドテスト、干渉と所要時間の予測、分散トレーシング）と、その上での設計の提案は [reports/多言語テスト 依存グラフ solver 調査.md](<reports/多言語テスト 依存グラフ solver 調査.md>) にまとめた。観点ごとの調査メモは `research_notes/多言語テスト 依存グラフ solver 調査/` にある。提案の 8 段のうち、既存の記録で確かめられる段 1〜4 を実装して試した（結果の 12）。
+テストの結果とカバレッジも言語から外した（結果の 13）。どのランナーの出力（TAP、JUnit / xUnit、go test2json、CTRF、各ランナーの JSON）も 1 つのモデルで読み、TAP、JUnit、dot などで書き出す。コマンドと形式を書くだけで、どのランナーでも動かせる。node:test と Playwright のカバレッジを行と文字の範囲で比べ、ユニットテストに寄せる候補、消す候補を出す。
 
 ## 構成
 
@@ -23,21 +24,26 @@ src/
   otlp.ts       実行を OTLP/JSON のトレースにする（span link、cicd.* / test.* / sched.* の属性）（12）
   search.ts     広い探索: Perotin–Sun の始点、upward rank、serial SGS と FBI、random keys、挿入。モデルの誤差の中では座標降下の計画を残す（12）
   costmodel.ts  見積もりのモデルの変種（log 空間、USL、ワーカー数による干渉、因子分解）、記録からの学び直し、Monte Carlo（12）
+  results.ts    テストケースのモデルと、TAP / go test2json（ストリーム）、JUnit / xUnit、CTRF、vitest・Playwright・e2e の JSON の読み込み（13）
+  reporters.ts  ケースを TAP 14、JUnit XML、CTRF、dot、list で書き出す（13）
+  coverage.ts   V8（node、Chromium）、LCOV、go、istanbul のカバレッジを行と文字の範囲にそろえ、重なり、集合被覆、ユニットと e2e の比較を出す（13）
+  node-test-reporter.mjs  node:test の reporter。全部のテストに場所を付けた TAP 14 を書く（13）
   history.ts    実行時間の履歴（EWMA）と、オーバーヘッドの最小二乗フィット
-  adapters.ts   ランナー固有のコードはここだけ（discover / invocation / parse）
+  adapters.ts   ランナー固有のコードはここだけ（discover / invocation / parse / cases）。`command` は、どのランナーもコマンドと形式で動かす（13）
   services.ts   ドライバ管理: browser（Playwright ws + CDP）, static, command
   executor.ts   計画をオンラインで実行する（コア予算、資源、サービスの寿命）。実行後に履歴と CPU 重みを学習する
   cpu.ts        /proc から CPU を測る: batch のプロセスツリーの CPU 時間、実行待ち（schedstat）、I/O の詰まり（PSI）
   report.ts     ASCII ガントチャート, Chrome trace（Perfetto で開ける）
-  cli.ts        discover / plan / run / analyze / calibrate / bench / bench-search
-fixtures/       各ランナーのサンプル（gen.mjs で生成。CPU を使う仕事量が決まっている）
+  cli.ts        discover / plan / run / analyze / calibrate / bench / bench-search / report / exec / coverage
+fixtures/       各ランナーのサンプル（gen.mjs で生成。CPU を使う仕事量が決まっている）。shop/ はカバレッジを比べる小さなページ（手書き、13）
 probes/         ブラウザ共有や CPU の測り方などを確かめた使い捨てのスクリプト、ベンチの集計、混雑の補正の比較
 examples/       実践例のシミュレーション（1 台、複数台、makespan 以外の目的）。ランナーは動かさない
 notes/          Playwright / e2e の機能メモと、パターン集
 reports/        汎用の依存グラフ solver に向けた先行実装・研究の調査報告
 research_notes/ その調査の観点ごとのメモ（出典つき）
-test/           プランナー、グラフ、探索、診断、見積もりのモデル、CPU の測定、履歴の単体テスト（node:test）
+test/           プランナー、グラフ、探索、診断、見積もりのモデル、CPU の測定、履歴、結果の形式、command アダプター、カバレッジの単体テスト（node:test）。data/ に実際のランナーの出力とカバレッジ
 pts.config.json サンプルの構成（4コア、5 suite、2 service）
+pts.generic.json 同じ fixtures と shop を、command アダプターだけで動かす構成（13）。状態は .pts/pts.generic/ に分ける
 ```
 
 ## モデル
@@ -181,6 +187,12 @@ node probes/diagnose-runs.ts /tmp/runs-2026-12-08-self-rate-n results/history-20
 node probes/search-compare.ts /tmp/runs-2026-12-08-self-rate-n results/history-2026-12-08-self-rate-n.json  # 探索の生成器を 1 つずつ足したときの、モデルの上でのメイクスパン
 node probes/costmodel-replay.ts /tmp/runs-2026-12-08-self-rate-n results/history-2026-12-08-self-rate-n.json # 見積もりのモデルの変種で学び直して再生する、Monte Carlo
 node probes/residuals.ts /tmp/runs-2026-12-08-self-rate-n                                                  # 再生の誤差を、batch、混み具合、suite に分ける
+node src/cli.ts run --reporter dot --reporter junit=out.xml  # ケースを来たそばから dot で、終わったら JUnit で書く（13）
+node src/cli.ts run --config pts.generic.json --only node-test,shop-e2e  # command アダプターの構成。--only で suite を選ぶ
+node src/cli.ts coverage --config pts.generic.json  # 最後の実行のカバレッジを比べる（--run <実行> で選ぶ）。coverage.json と LCOV を書く
+node src/cli.ts coverage unit=lcov:a.lcov e2e=v8:dir --web-root . --include 'src/**'  # ほかのツールのカバレッジから
+node src/cli.ts report unit=tap:a.tap py=junit:b.xml go=go-json:c.jsonl --reporter list  # 複数のランナーの結果を 1 つの報告に
+node src/cli.ts exec --format tap -- node --test --test-reporter=./src/node-test-reporter.mjs test/graph.test.ts  # 任意のコマンドの出力を読みながら報告
 npm test                                        # 単体テスト
 node examples/single-machine.ts                 # 実践例（notes/patterns.md の表）
 node examples/multi-machine.ts
@@ -196,7 +208,7 @@ fixtures を作り直すときは `node fixtures/gen.mjs` を実行する。各�
 
 4 コア（このクラウド環境の VM）。ワークロードは 5 suite、80 unit、CPU 仕事量の合計は約 45 秒（`fixtures/workload.json`）。
 各 unit は決まった量の CPU 仕事をするので、コアを取り合うと遅くなる。
-1〜4 は 2026-12-07 に、最初のモデル（batch は k コアを使う）で測った。12 は 2026-12-10 に、調査の提案を実装してから測った。生データは `results/bench-2026-12-07.json`、学習後の履歴は `results/history-2026-12-07.json` にある。
+1〜4 は 2026-12-07 に、最初のモデル（batch は k コアを使う）で測った。12 は 2026-12-10 に、調査の提案を実装してから測った。13 は同じ日に、結果とカバレッジの形式を足してから測った（ベンチではない）。生データは `results/bench-2026-12-07.json`、学習後の履歴は `results/history-2026-12-07.json` にある。
 5 は 2026-12-08 に、CPU 重みを学習するモデルで測った。6 は同じ日に、混雑の補正を実行待ちで測るようにしてから測った。7 は、その `s_alone` を単独で走った batch から学ぶようにしてから測った。8 は、unit の時間が同じ suite の同時ワーカー数で伸びる分（f(n)）を学ぶようにしてから測った。9 は、その f を単独の観測（k ごとの較正）から学ぶようにしてから測った。10 は、混んだ実行での遅れを基準の時間から分けて持つようにしてから測った。
 表は `node probes/summarize-bench.ts results/<ファイル>` で作れる。
 
@@ -906,6 +918,121 @@ optimized では、最後の batch が待っていた間に使われなかった
 - 実機で比べた計画の組は 1 つ（4 計画 × 5 回）だけだ。margin の 5% は 2 つの事例とモデルの誤差から決めた値で、ほかの機械や構成では確かめていない
 - 段 5〜8（LP の下界、較正の実験計画、複数台、CP-SAT）はしていない
 
+### 13. 結果を言語から外す: reporter、汎用のアダプター、カバレッジの重なり（2026-12-10）
+
+ここまで、ランナーの結果は unit ごとの時間と成否として読むだけだった。読むのは adapters.ts の各ランナー向けのコードだ。
+ここでは、テストケースの結果とカバレッジを 1 つのモデルにまとめた。どのランナーの出力でも、1 つのランナーで並べて読み、書き出し、比べられる。
+
+**テストケースのモデルと形式**（`src/results.ts`、`src/reporters.ts`）。
+ケースは suite、file（スケジューラが動かす unit）、名前の列（describe、サブテスト、`t.Run`）、4 つの状態（passed / failed / skipped / todo）、時間、失敗の内容で表す。
+
+| 方向 | 形式 |
+|---|---|
+| 読む（ストリームで） | TAP 13/14（サブテスト、YAML の診断、SKIP / TODO、Bail out!）、go test2json |
+| 読む（終わってから） | JUnit / xUnit XML、CTRF、vitest JSON、Playwright JSON、e2e JSON |
+| 書く | TAP 14、JUnit XML、CTRF、dot（`. F s *`）、list |
+
+ストリームの形式では、YAML のブロックが閉じた時点でケースを出す。
+そのため reporter は、ランナーがまだ動いている間に表示できる（`test/command.test.ts`: 最初の unit のケースは batch の終わりの 400ms 以上前に届く）。
+TAP の親テストは、子の後に名前と場所が来る。そのため、最上位のテストが閉じるまでケースを持っておく。
+
+実際の出力を読んで分かった形式の違いは次のとおり。`test/data/results/` に、実際の出力を、パスを `/repo` に置き換えて置いた。
+
+| ランナー | 違い | どう読むか |
+|---|---|---|
+| node:test の TAP | `location` は失敗と suite にしか付かない。通ったケースがどのファイルのものか分からない | 最上位のテストが閉じたら、いちばん近い場所を付ける。全部のケースに場所を付ける reporter（`src/node-test-reporter.mjs`）も書いた |
+| node:test の JUnit | file がなく、classname は `test` | file なしで読む |
+| Playwright の JUnit | パスが testDir からの相対 | unit の末尾と合わせる |
+| vitest / Playwright の JUnit | describe の列を name に ` > ` / ` › ` でつないで入れる | classname がパスのときだけ分ける |
+| pytest の xunit2 | file がなく、classname はモジュール（`tests.test_mod01`） | ドットをスラッシュにし、拡張子を除いた unit と合わせる |
+| go test2json | サブテストを持つ親も 1 件として出す | 子が失敗したなら親は group にし、親だけが失敗したときだけケースにする |
+
+**どのランナーでも使えるアダプター**（`adapter: "command"`）。
+ランナーの扱いを、すべてデータで書く。書くのは、コマンドのテンプレート、unit の見つけ方（glob、またはコマンドの出力）、結果の形式とその置き場所（stdout かファイル）だ。
+`{units}`、`{workers}`、`{out}`（batch のディレクトリ）、`{root}` を展開する。
+ケースは file で unit に結び付け、unit の時間はそのケースの時間の和にする。
+
+```json
+{
+  "name": "node-test", "adapter": "command", "cwd": "fixtures/shop", "defaultWorkers": 2,
+  "command": {
+    "run": ["node", "--test", "--test-reporter={root}/src/node-test-reporter.mjs", "--test-concurrency={workers}", "{units}"],
+    "discover": { "glob": "unit/*.test.mjs" },
+    "format": "tap",
+    "env": { "NODE_V8_COVERAGE": "{out}/coverage" }
+  },
+  "coverage": { "format": "v8", "path": "coverage", "include": ["src/**", "app.mjs"], "role": "unit" }
+}
+```
+
+`pts.generic.json` では、node:test、Playwright、vitest、pytest、go をすべてこのアダプターだけで動かす。
+5 つのランナー、120 件を、計画どおり並べて流れた。
+vitest、pytest、go を単独で走らせ、専用のアダプターと比べた（`results/adapters-2026-12-10.md`）。unit の時間の和の比は 1.01、1.03、0.99、unit ごとの中央値は 1.00〜1.01 だった。
+ケースの時間の和には、ファイルの読み込みなど、テストの外で使う時間が入らない。
+この fixture ではその分は小さく、入らない分もオーバーヘッドのフィット（`a + b·units`）が引き取る。
+
+CLI には次を足した。
+
+- `run --reporter dot --reporter junit=out.xml`: どの suite のケースも、来たそばから書く。reporter が stdout に書くときは、計画とガントチャートを stderr に出す
+- `report unit=tap:a.tap e2e=junit:b.xml`: 複数のランナーの結果を 1 つの報告にまとめる
+- `exec --format tap -- <コマンド>`: スケジューラを通さず、任意のテストコマンドの出力を読みながら報告する
+
+**カバレッジ**（`src/coverage.ts`、`node src/cli.ts coverage`）。
+各テストが実行したコードを、ソースファイルの行と（V8 では）文字の範囲にそろえ、テストどうし、suite どうしで比べる。
+
+- 読む形式:
+  - V8（`NODE_V8_COVERAGE` のディレクトリと、Chromium の `page.coverage`）
+  - LCOV（c8、nyc、coverage.py の `coverage lcov`、`node --test-reporter=lcov`）
+  - go の `-coverprofile`
+  - istanbul の `coverage-final.json`
+- テストの単位:
+  - node:test は、テストファイルごとに別のプロセスで動く。プロセスごとのカバレッジを、その中にあるテストファイル（unit）に結び付ける
+  - Playwright は、fixture（`fixtures/shop/e2e/cov.ts`）がテストごとに書く
+  - HTTP の URL は、配信しているディレクトリ（`webRoot`）でファイルに戻す
+- 行の判定:
+  - 行のコード全体を含む、いちばん内側の V8 の範囲が実行されたら、その行は実行されたとする。`if (x) {` は、開いたブロックが実行されなくても、if が評価されれば実行されたことになる
+  - 関数を宣言する行は、その関数が呼ばれたときに実行されたとする
+  - 空行、コメント、括弧だけの行、import は数えない
+  - node 自身の LCOV（`--experimental-test-coverage`）と比べた。コード行の実行・未実行は全部一致した。node は空行や括弧も数えるので、node では 105 行中 103 行、こちらでは 63 行中 62 行になる
+- 行より細かい比較: 行では `if (!c) return { error }` の return に入ったかどうかが分からない。そこで V8 では、実行された文字の範囲も持つ。集合被覆と冗長の判定は、全部のカバレッジに範囲があるファイルでは範囲の切れ目で分けた断片で、それ以外のファイルでは行で行う
+- 書き出し: `coverage.json`、全部を合わせた LCOV（`coverage.lcov`）、suite ごとの LCOV。genhtml やカバレッジのサービスに渡せる
+
+`fixtures/shop` は、小さな買い物かごのページだ。
+`src/` のモジュールを、ページ（`app.mjs`）と node:test のユニットテストの両方が読み込む。
+Playwright のテストは、共有ブラウザの Chromium でページを操作する。
+ユニットテストは 6 ファイルで 11ms、e2e は 5 件で 1.5s だった（`results/coverage-2026-12-10-shop.txt`）。
+
+| ファイル | コード行 | node:test | Playwright |
+|---|---:|---:|---:|
+| app.mjs（ページの配線） | 30 | 0 | 30 |
+| src/address.mjs（ページが使わない） | 9 | 9 | 0 |
+| src/cart.mjs | 24 | 24 | 18 |
+| src/coupon.mjs | 15 | 14 | 11 |
+| src/format.mjs | 5 | 5 | 5 |
+| src/price.mjs | 10 | 10 | 10 |
+
+node:test の行の 71% を Playwright も実行し、Playwright の行の 59% を node:test も実行した。どのテストも実行しない行は coupon.mjs:14（最低金額に届かないクーポン）だった。
+判断に使えるのは次の 4 つだ。
+
+| 問い | 答え（shop） | 読み方 |
+|---|---|---|
+| e2e が全行を実行するユニットテスト | format.test、price.test、smoke.test | 行では 3 つとも e2e に含まれる。ただし文字の範囲では、format.test だけが `? '-'`（負の金額）を、price.test だけが `throw new RangeError(...)` を実行していた。行の包含だけで消すと分岐を失う。消してよいのは smoke.test だけ（ほかのユニットテストとも重なる）。ユニットテストは 2ms なので、消しても時間はほぼ減らない |
+| ユニットテストが実行しないロジックに届く e2e | coupon.spec の「unknown coupon」が `return { total, error: 'unknown code' }` に届く | このロジックはユニットテストに寄せる。書けば、この e2e はページの配線の確認だけにできる |
+| 1 件ずつ見て、何も足さない e2e | cart.spec の「empty cart」、checkout.spec、coupon.spec の「lowers the total」 | 3 件とも、ほかの e2e とユニットテストが実行するコードしか実行しない |
+| コード全体を残す、時間の最も小さいテストの集合 | ユニットテストを全部残すと、e2e 5 件のうち 3 件（840ms、e2e の 56%）を外せる。e2e を全部残すと、外せるのは smoke.test（2ms）だけ | 集合被覆は貪欲法で解く（コスト ÷ 新しく覆う断片が最小のものから選ぶ。最適の H(n) 倍以内）。上の行は 1 件ずつ見たもので、この行は同時に外せる組だ |
+
+まとめると、この例で効くのは、ユニットテストを消すことではなく、e2e をユニットテストに寄せることだ。
+e2e が実行するロジックのほとんどは、すでにユニットテストが実行している。
+e2e が新しく通るのは、ページの配線（app.mjs）と、ユニットテストのない分岐（unknown code）だけだった。
+
+限界:
+
+- カバレッジは、どのコードが実行されたかを表すだけで、何を確かめたかは表さない。同じ行を実行するテストでも、その行を assert しているのは 1 つだけかもしれない。出すのは候補とその時間で、消すかどうかは人が決める
+- node:test のカバレッジはプロセスごと、つまりファイルごとだ。ファイルの中の 1 件ずつには分けられない。ケースの時間はテストの本体だけで、プロセスの起動は入らない（この例では、6 ファイルの batch は 0.5s かかったが、ケースの和は 11ms）。それでも e2e とは 2 桁違うので、この例の判断は変わらない
+- Playwright のカバレッジは Chromium だけで、ページ側のコードしか見ない。サーバー側のコードを見るには、サービスのプロセスに `NODE_V8_COVERAGE` を渡す必要がある（していない）
+- LCOV、go、istanbul の読み込みは、小さな見本でしか確かめていない（Python と Go の fixture でカバレッジは取っていない）。行より細かい比較は V8 だけだ
+- プランナーはまだカバレッジを使っていない。変わった行に触れるテストだけを流す（test impact analysis）、失敗を早く見つける順に流す、といった使い方は試していない
+
 ## 結論と次の一歩
 
 - **1 台の機械で CPU が律速なら、OS に任せるのが強いベースラインになる**。スケジューラの価値は、(1) 分割できないランナーを分ける、(2) クリティカルパス上の rigid なジョブを過剰投入から守る（`test/planner.test.ts` の例）、(3) 下界とのギャップで「スケジューリングの問題なのか、総作業量の問題なのか」を判定する、の 3 点だった
@@ -920,4 +1047,5 @@ optimized では、最後の batch が待っていた間に使われなかった
 - **混んだ実行での遅れは、基準の時間に入れると打ち消し合いで見積もりを合わせてしまう**（10）。単独の時間（solo）を別に持ち、遅れを分けて測ると、sequential の見積もりは +8% から +2% になった。遅れは CPU の進行率では説明できず、同じブラウザを使う e2e と並んだ playwright に集中していた（1.1〜1.5 倍、ほかの組はほぼ 1）。組ごとの係数を全部持つと、学習の数回では過学習するので、サービスを共有する組だけにした。ただし、膨らんだ基準の時間が隠していたシミュレータの穴（既定より大きい k で単独に走る batch の、自分のスレッドどうしの取り合い）が表に出て、計画した実行の見積もりは −5〜−9% と楽観的になり、探索した計画は 15.2s と遅くなった
 - **自分のスレッドどうしの取り合いは、需要がコア数を下回っても起きる**（11）。k=4 の e2e は単独でも進行率 0.82〜0.84 で、需要（忙しいワーカー × w）からは見えない。単独で走った batch の進行率を suite と k ごとに持ち、シミュレータが suite の同時ワーカー数 n で引くと、3 つのベンチの計画した実行 12 個で、見積もりの誤差の平均は −7% から −3% に、絶対値の平均は 7.0% から 4.6% になった。batch の k で引くと、k=2 の batch が 2 つ並んだときに外れる（−12%）。f(n) と同じで、取り合いは 1 回の起動ではなく suite の同時ワーカー数で決まる。残る楽観は、playwright と e2e が並ぶ計画の干渉で、学習の実行でのワーカー数によって c が 1.00〜1.28 と変わる
 - **調査の提案の段 1〜4 で、価値があったのは測る側だった**（12）。投入を記録して再生できるようにすると、11 の「探索した計画が最初のモデルの計画より遅い」は、モデルの順位の取り違えだと分かった。広い探索の得（モデルの上で 0〜4.6%）はモデルの誤差（絶対値の平均 4.5%）より小さく、実機では同点の順序が 6% 遅かった。見積もりのモデルの変種（log 空間、USL、ワーカー数による干渉、因子分解）は、どれも誤差を縮めなかった。残る誤差は、計画の形と順序で決まる
-- 次にやるなら: 起動の数と形（m×k）ごとの伸びを学ぶ（12 の e2e を分けた形）、干渉を並んで走る時間とワーカー数の関数にする（11、12）、投入の上限を測った使用率で数える（12 の rigid の待ち）、予測超過のオンライン補正、サービスを共有しない suite の混んだときの遅れ（k=4 の vitest）、playwright と e2e のワーカーがブラウザの中で何を取り合っているかを確かめる、計画した実行の見積もりが楽観的な残りの理由を調べる、プランナーのシミュレーションでも待ちの種類を区別する、タスクごとの I/O 遅延でコールドを判定する、学習が少ないうちの安全装置、プランナー本体での複数台（`examples/multi-machine.ts` は別の模型）、未知の suite に対する悲観的な見積もり、e2e のリプレイキャッシュに当たるかどうかを unit の属性にすること
+- **結果とカバレッジは、形式をそろえれば言語に依らず扱える**（13）。7 つの結果の形式と 4 つのカバレッジの形式を 1 つのモデルで読むと、5 つのランナーを command アダプターだけで動かせた。unit の時間は専用のアダプターと ±3% で合った。node:test と Playwright のカバレッジを比べると、e2e が全行を実行するユニットテストのうち 2 つは、行の中の分岐を自分だけが実行していた。行だけで比べると、消すべきでないテストを消すことになる。この例で時間が減るのは e2e の側だった。ユニットテストを全部残しても、コードを 1 つも失わずに e2e の 56% を外せた
+- 次にやるなら: カバレッジをプランナーに入れる（変わった行に触れるテストだけを流す、失敗しやすい行に触れるテストを先に流す）、サーバー側のカバレッジ（サービスのプロセスに `NODE_V8_COVERAGE`）、node:test でテスト 1 件ごとのカバレッジ、起動の数と形（m×k）ごとの伸びを学ぶ（12 の e2e を分けた形）、干渉を並んで走る時間とワーカー数の関数にする（11、12）、投入の上限を測った使用率で数える（12 の rigid の待ち）、予測超過のオンライン補正、サービスを共有しない suite の混んだときの遅れ（k=4 の vitest）、playwright と e2e のワーカーがブラウザの中で何を取り合っているかを確かめる、計画した実行の見積もりが楽観的な残りの理由を調べる、プランナーのシミュレーションでも待ちの種類を区別する、タスクごとの I/O 遅延でコールドを判定する、学習が少ないうちの安全装置、プランナー本体での複数台（`examples/multi-machine.ts` は別の模型）、未知の suite に対する悲観的な見積もり、e2e のリプレイキャッシュに当たるかどうかを unit の属性にすること

@@ -13,10 +13,11 @@ export const test = base.extend<{ coverage: void }>({
       if (!dir) return;
       const result = await page.coverage.stopJSCoverage();
       mkdirSync(dir, { recursive: true });
-      const file = relative(process.cwd(), info.file);
+      // titlePath: [project?, file relative to testDir, ...describes, title]
+      const name = info.titlePath.slice(info.titlePath.findIndex((t) => t && info.file.endsWith(t)) + 1);
       writeFileSync(
         join(dir, `${info.testId}.json`),
-        JSON.stringify({ test: { file, name: info.titlePath.slice(1), ms: info.duration }, result: result.map(({ source: _, ...s }) => s) }),
+        JSON.stringify({ test: { file: relative(process.cwd(), info.file), name }, result: result.map(({ source: _, ...s }) => s) }),
       );
     },
     { auto: true },
