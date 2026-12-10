@@ -1,0 +1,97 @@
+# Rebase of the patch onto V8 main 5797a670 (2026-12-09 16:12 PST, 59 commits after 7591f7e), 2026-12-10
+# mizchi/v8: share-non-extensible-dictionary-maps = c7710405 (parent 5797a670)
+#            share-non-extensible-dictionary-maps-7591f7e = 6cfbbf7 (parent 7591f7e, the version measured in README ch. 4-5)
+# 4-core VM, run-tests.py -j 4, ninja -j 4. Logs were kept in v8-build/rebase-tests/ (not committed).
+
+## 1. rebase
+git rebase --onto origin/main 7591f7e share-non-extensible-dictionary-maps: no conflicts.
+git range-diff 7591f7e..6cfbbf7 5797a670..c7710405: "1: 6cfbbf7d = 1: c7710405" (same patch).
+The diff (git diff 7591f7e 6cfbbf7 vs git diff 5797a670 c7710405) differs only in the index lines.
+Files the patch touches that changed in the 59 commits: src/objects/map.h only (visitor ID lists, f3b159cf).
+DEPS did not change, so the dependencies (gclient sync) and the test262 revision (b0f0d0972a) are the same.
+
+## 2. builds (5797a670 = baseline, c7710405 = patched)
+out/full (build/args-full.gn: release, verify_heap, Intl and Temporal on, WebAssembly off)
+  baseline: 1255 steps, 23 min 39 s (incremental from the earlier out/full build) -> copied to out/full-baseline
+  patched :  1009 steps, 23 min 15 s -> copied to out/full-patched
+out/debug-slow (build/args-debug-slow.gn: debug + slow DCHECKs, Intl and Temporal on, WebAssembly off)
+  patched : 1265 steps, 31 min 56 s -> copied to out/debug-slow-patched. No baseline build.
+
+## 3. tests
+3a. freeze/seal/preventExtensions/dictionary-related mjsunit files + the new test, --variants=default,stress --extra-flags=--verify-heap
+  full patched  : === All tests succeeded >>> 352 tests ran (0m8.950s)
+  full baseline : === 2 tests failed >>> 352 tests ran (0m7.628s)
+      failed: mjsunit/object-prevent-extensions-dictionary-map x2
+  debug-slow pat: === All tests succeeded >>> 350 tests ran (0m23.176s)
+3b. whole mjsunit, --variants=default,stress (--extra-flags=--verify-heap on the release builds)
+  full patched  : === 4 tests failed >>> 16672 tests ran (2m32.525s)
+      failed: mjsunit/maglev/regress-539121142 x2
+      failed: mjsunit/regress/regress-447206453 x2
+  full baseline : === 6 tests failed >>> 16672 tests ran (2m33.679s)
+      failed: mjsunit/maglev/regress-539121142 x2
+      failed: mjsunit/object-prevent-extensions-dictionary-map x2
+      failed: mjsunit/regress/regress-447206453 x2
+  debug-slow pat: === 4 tests failed >>> 16623 tests ran (8m38.839s)
+      failed: mjsunit/maglev/regress-539121142 x2
+      failed: mjsunit/regress/regress-447206453 x2
+3c. whole test262, --variants=default,stress
+  full patched  : === All tests succeeded >>> 206774 tests ran (11m52.394s)
+  debug-slow pat: === All tests succeeded >>> 206774 tests ran (79m47.226s)
+- The 4 mjsunit failures (maglev/regress-539121142, regress/regress-447206453, x 2 variants) are
+  "ReferenceError: WebAssembly is not defined" (WebAssembly is off), the same as before the rebase.
+- The baseline fails only the new test (it checks that the maps are shared). Patched vs baseline: no other difference.
+- "Debug check failed" / "Check failed" / "Fatal error" lines: 0 in every log.
+- test262 with slow DCHECKs had not been run before (results/d8-tests.txt, "Not run"); it passes.
+- 3c has no baseline run, since the patched builds had no failures ("succeeded" = as expected by test262.status).
+- 350 instead of 352 in 3a: regress/regress-create-exception is SKIP for `mode == debug` (as in results/d8-tests.txt 6a).
+- The first full-patched-test262 run was cut off by a container restart after about 8 min; it was rerun from the start.
+
+## 4. presubmit (the same command as results/presubmit.txt, with origin/main = 5797a670 and the
+##    linter caches (.cpplint-cache etc.) removed first, so every changed C++ file was checked again)
+git cl format --dry-run exit=0
+Running presubmit upload checks on branch share-non-extensible-dictionary-maps ...
+Done processing <v8>/src/objects/transitions.cc
+Done processing <v8>/src/objects/transitions.h
+Done processing <v8>/src/objects/map.cc
+<v8>/src/flags/flag-definitions.h:1786:  (cpplint) Lines should be <= 80 characters long  [whitespace/line_length] [2]
+Done processing <v8>/src/objects/js-objects.cc
+Total C/C++ files found that require formatting: 0
+No changes in Torque files detected. Skipping check
+No changes in JavaScript files detected. Skipping check
+Total violating files: 0
+** Presubmit Warnings: 1 **
+contributor@example.com is not in AUTHORS file. If you are a new contributor, please visit
+https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/contributing.md#Legal-stuff
+and read the "Legal stuff" section.
+If you are a chromite, verify that the contributor signed the CLA.
+** 0 Presubmit Messages, 1 Presubmit Warnings, 0 Presubmit ERRORS **
+Presubmit checks took 2.6s to calculate.
+There were presubmit warnings. 
+presubmit exit=0
+
+## 5. bench/crbug-repro.js on the new builds (build/args-full.gn, so not the same build config as
+##    results/crbug-repro.txt, which used build/args.gn without Intl). --allow-natives-syntax ... -- maps
+
+## d8 baseline 5797a670 (build/args-full.gn)
+case                            create ns   load ns   maps/1000
+Object.create(null)                  35.1      1.66        1
+freeze(Object.create(null))         108.6     13.93     1000
+freeze({__proto__: null})           109.0      8.28     1000
+freeze(after delete)                250.0     10.68     1000
+freeze({a, b, c})                    24.6      0.38        1
+
+## d8 patched c7710405 (build/args-full.gn)
+case                            create ns   load ns   maps/1000
+Object.create(null)                  32.4      1.66        1
+freeze(Object.create(null))          66.1      1.55        1
+freeze({__proto__: null})            64.5      1.54        1
+freeze(after delete)                198.1      1.58        1
+freeze({a, b, c})                    25.1      0.39        1
+
+## d8 patched c7710405 --no-share-non-extensible-dictionary-maps
+case                            create ns   load ns   maps/1000
+Object.create(null)                  33.5      1.60        1
+freeze(Object.create(null))         102.8      7.68     1000
+freeze({__proto__: null})           102.3      8.93     1000
+freeze(after delete)                254.1     11.05     1000
+freeze({a, b, c})                    26.1      0.38        1

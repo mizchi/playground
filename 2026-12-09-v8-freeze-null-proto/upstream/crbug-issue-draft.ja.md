@@ -90,7 +90,7 @@ V8 main 7591f7e、release、x64 の d8、4 コアの VM。7 回の中央値で�
 
 `--fast-null-proto-literals` (crrev.com/c/8476491) を使うと、`{__proto__: null}` リテラルのケースはすでに解決しており、しかもこちらのほうがよい結果になります (fast mode なので、生成 30 ns、読み出し 0.44 ns)。`Object.create(null)` のケースと `delete` のケースは、このフラグでは変わりません。
 
-**試作した修正** (https://github.com/mizchi/v8/commit/6cfbbf7d2c7b726dfd3318706cd50e999b579ff1)
+**試作した修正** (https://github.com/mizchi/v8/commit/c77104059c493fd6ce2393faa23cf8214c682b3c)
 
 - non-extensible なコピーを、元の辞書 Map の弱参照の side-step transition としてキャッシュします (新しい種類 `kNonExtensibleDictionaryMap`)。同じ Map を持っていたオブジェクトは、そのコピーを共有するようになります。
 - キャッシュした Map は、元の Map とまだ一致する間だけ使い回します。確かめるのは、プロトタイプ、constructor、instance type とサイズ、bit_field、elements kind です。
@@ -100,7 +100,8 @@ V8 main 7591f7e、release、x64 の d8、4 コアの VM。7 回の中央値で�
 - テスト:
   - 新しい mjsunit のテスト。
   - release と debug のビルドで mjsunit 全体と test262 全体を実行し、新たな失敗はありませんでした。
-  - slow DCHECK を有効にした debug ビルドで mjsunit 全体を実行し、新たな失敗はありませんでした。
+  - slow DCHECK を有効にした debug ビルドで mjsunit 全体と test262 全体を実行し、新たな失敗はありませんでした。
+  - main 5797a670 に衝突なしで rebase し、そこでもテストを流し直しました (release と slow DCHECK の debug ビルド)。結果は同じでした。上の数字は 7591f7e で測ったものです。
 
 **CL を送る前に聞きたいこと**
 

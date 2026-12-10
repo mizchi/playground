@@ -86,3 +86,4 @@ debug build with slow DCHECKs (2802 steps): 45 min 27 s with -j 4. Rebuild after
 test262 was not rerun on this build.
 
 ## Not run: cctest, unittests, builds with WebAssembly, test262 with slow DCHECKs.
+## (test262 with slow DCHECKs was run later, after the rebase onto 5797a670: results/rebase-5797a670.txt)

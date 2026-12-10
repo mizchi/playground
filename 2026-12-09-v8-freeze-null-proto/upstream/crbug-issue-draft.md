@@ -82,7 +82,7 @@ Memory: 132 → 92 bytes per frozen `Object.create(null)` object (the extra 40 b
 
 With `--fast-null-proto-literals` (crrev.com/c/8476491), the `{__proto__: null}` literal case is already solved, and better (fast mode: 30 ns create, 0.44 ns load). The `Object.create(null)` case and the `delete` case do not change with that flag.
 
-**Prototype fix** (https://github.com/mizchi/v8/commit/6cfbbf7d2c7b726dfd3318706cd50e999b579ff1)
+**Prototype fix** (https://github.com/mizchi/v8/commit/c77104059c493fd6ce2393faa23cf8214c682b3c)
 
 - Cache the non-extensible copy as a weak side-step transition on the original dictionary map (new kind `kNonExtensibleDictionaryMap`). Objects that had the same map then share the copy.
 - The cached map is reused only while it still matches the original: prototype, constructor, instance type and size, bit_field, and elements kind.
@@ -92,7 +92,8 @@ With `--fast-null-proto-literals` (crrev.com/c/8476491), the `{__proto__: null}`
 - Tests:
   - New mjsunit test.
   - Whole mjsunit and test262 on release and debug builds: no new failures.
-  - Whole mjsunit on a debug build with slow DCHECKs: no new failures.
+  - Whole mjsunit and test262 on a debug build with slow DCHECKs: no new failures.
+  - Rebased onto main 5797a670 without conflicts and reran the tests there (release and slow-DCHECK debug builds): the same results. The numbers above are from 7591f7e.
 
 **Questions before sending a CL**
 

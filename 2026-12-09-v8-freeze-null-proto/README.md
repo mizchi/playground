@@ -5,7 +5,7 @@
 `Object.freeze` や `Object.create(null)` で作ったオブジェクトが遅くなる理由を、V8 のソースを読んで突き止める。
 あわせて、V8 側にチューニングの余地がないかを調べる。
 さらに、いちばん効果の大きい案 (A: 辞書モードのオブジェクトを freeze したときの Map を共有する) のパッチを試作した。V8 main をビルドして、効果と安全性を確かめた (4 章)。
-パッチは v8/v8 の fork の [mizchi/v8 の `share-non-extensible-dictionary-maps` ブランチ](https://github.com/mizchi/v8/tree/share-non-extensible-dictionary-maps) に 1 コミットとして置いた。このディレクトリには、調査と計測の記録、ベンチマーク、ビルド設定、上流に出すための下書きを残す。
+パッチは v8/v8 の fork の [mizchi/v8 の `share-non-extensible-dictionary-maps` ブランチ](https://github.com/mizchi/v8/tree/share-non-extensible-dictionary-maps) に 1 コミットとして置いた。このブランチは最新の main (`5797a670`) に rebase してある (7 章)。4〜5 章で測った `7591f7e` の上の版は、[`share-non-extensible-dictionary-maps-7591f7e`](https://github.com/mizchi/v8/tree/share-non-extensible-dictionary-maps-7591f7e) に残した。このディレクトリには、調査と計測の記録、ベンチマーク、ビルド設定、上流に出すための下書きを残す。
 
 最初に答えを書くと、どちらも ECMAScript の仕様 (`OrdinaryObjectCreate(null)`, `SetIntegrityLevel`) が遅さを求めているわけではない。
 遅さの原因は V8 の実装上の判断と、その判断の副作用である。
@@ -41,7 +41,7 @@ cd v8
 mkdir -p out/release && cp ../../build/args.gn out/release/   # release + --verify-heap 可。Intl / Temporal / Wasm は切った
 buildtools/linux64/gn gen out/release
 third_party/ninja/ninja -C out/release d8 && mkdir -p out/baseline && cp out/release/{d8,v8_build_config.json,v8_features.json} out/baseline/
-git fetch https://github.com/mizchi/v8 share-non-extensible-dictionary-maps && git checkout FETCH_HEAD   # 7591f7e の上の 1 コミット (6cfbbf7)
+git fetch https://github.com/mizchi/v8 share-non-extensible-dictionary-maps-7591f7e && git checkout FETCH_HEAD   # 7591f7e の上の 1 コミット (6cfbbf7)。rebase 後の版は 7 章
 third_party/ninja/ninja -C out/release d8 && mkdir -p out/patched && cp out/release/{d8,v8_build_config.json,v8_features.json} out/patched/
 
 # テスト (run-tests.py は out/<dir>/v8_build_config.json を見て、ビルドしていない機能のテストを飛ばす)
@@ -246,7 +246,7 @@ main でも detached のまま残るのは、prototype Map (他のオブジェ�
 
 ## 4. 案 A を試作した結果 (V8 main)
 
-パッチ: [mizchi/v8 の `share-non-extensible-dictionary-maps` ブランチ](https://github.com/mizchi/v8/tree/share-non-extensible-dictionary-maps) の 1 コミット [`6cfbbf7`](https://github.com/mizchi/v8/commit/6cfbbf7d2c7b726dfd3318706cd50e999b579ff1) (親は V8 main の `7591f7e`)。mizchi/v8 は v8/v8 の fork で、main には手を入れていない
+パッチ: [mizchi/v8 の `share-non-extensible-dictionary-maps-7591f7e` ブランチ](https://github.com/mizchi/v8/tree/share-non-extensible-dictionary-maps-7591f7e) の 1 コミット [`6cfbbf7`](https://github.com/mizchi/v8/commit/6cfbbf7d2c7b726dfd3318706cd50e999b579ff1) (親は V8 main の `7591f7e`)。この章と 5 章の数字はこの版で取った。最新の main に rebase した版は `share-non-extensible-dictionary-maps` ブランチにある (7 章)。mizchi/v8 は v8/v8 の fork で、main には手を入れていない
 
 ### ビルド
 
@@ -368,9 +368,9 @@ main では落とし穴 2 が直り、Map を共有するようになった。�
 - `AUTHORS` に名前とメールを足す。presubmit の `CheckAuthorizedAuthor` は、作者のメールが `AUTHORS` にないと警告を出す。
 - 認証は chromium.googlesource.com/new-password で `.netrc` を作り、`git cl upload` で送る。
 
-コミットメッセージは、mizchi/v8 のコミット `6cfbbf7` のものである。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。V8 の規約の目安 (本文はおよそ 10 行以内) に合わせて、本文は空行を含めて 10 行にした。72 桁の折り返しは V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で行った。フラグ (`--no-share-non-extensible-dictionary-maps` で元に戻せること)、対象を `JS_OBJECT_TYPE` に絞ったこと、メモリの数値 (132 → 92 B) は本文から外した。必要ならレビューで補う。
+コミットメッセージは、mizchi/v8 のコミットのものである (rebase の前後で同じ)。件名は `[objects] Share maps of non-extensible dictionary-mode objects`。V8 の規約の目安 (本文はおよそ 10 行以内) に合わせて、本文は空行を含めて 10 行にした。72 桁の折り返しは V8 の `agents/shared/skills/cl-description/scripts/wrap_lines.py` で行った。フラグ (`--no-share-non-extensible-dictionary-maps` で元に戻せること)、対象を `JS_OBJECT_TYPE` に絞ったこと、メモリの数値 (132 → 92 B) は本文から外した。必要ならレビューで補う。
 
-- 変更は `7591f7e` の上の 1 コミットにまとめて mizchi/v8 に置いた (取り込み方は「動かし方」)。ファイルにしたいときは `git format-patch -1 6cfbbf7` で書き出し、`git am --keep-non-patch` で取り込む (`--keep-non-patch` を付けないと、件名の先頭の `[objects]` が `[PATCH]` と一緒に消える)。author はプレースホルダの `Contributor <contributor@example.com>` なので、送る前に `git commit --amend --reset-author` で自分の名前とメールにする。末尾の `Co-Authored-By:` と `Claude-Session:` の行は、この playground のコミットの規約で付けたもの。`Claude-Session:` のリンクは外の人には開けないので、上流に送るときは消す。
+- 変更は 1 コミットにまとめて mizchi/v8 に置いた。`share-non-extensible-dictionary-maps` は最新の main `5797a670` の上の `c771040` (7 章)、`share-non-extensible-dictionary-maps-7591f7e` は `7591f7e` の上の `6cfbbf7` である。ファイルにしたいときは `git format-patch -1 <コミット>` で書き出し、`git am --keep-non-patch` で取り込む (`--keep-non-patch` を付けないと、件名の先頭の `[objects]` が `[PATCH]` と一緒に消える)。author はプレースホルダの `Contributor <contributor@example.com>` なので、送る前に `git commit --amend --reset-author` で自分の名前とメールにする。末尾の `Co-Authored-By:` と `Claude-Session:` の行は、この playground のコミットの規約で付けたもの。`Claude-Session:` のリンクは外の人には開けないので、上流に送るときは消す。
 - `Bug:` の行はまだない。バグを立てたら、本文の後に空行を挟んで `Bug: <番号>` を足す。`Bug: None` は、エージェント向けのチェック (下記) ではエラーになる。
 - V8 の `agents/rules/git-commit.md` には、エージェントが作った変更には `TAG=` と `CONV=` の段落を付ける、という規約がある。例にある `TAG=agy` は、V8 のチームが使っているエージェント向けの値と思われるので、そのままは使えない。このパッチはコーディングエージェントで作ったので、その旨は説明文かレビューで伝えるのがよい。
 
@@ -392,6 +392,7 @@ presubmit の結果 (`results/presubmit.txt`):
 cd v8-build/v8
 export PATH="$PWD/../depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
 # 上の「動かし方」で mizchi/v8 のコミット (FETCH_HEAD) をチェックアウトしたツリーで、ローカルのブランチを作る
+# (rebase 後の版なら、upstream は 7591f7e ではなく 5797a6700021da9bad2afa754c2631c409a19f9d にする)
 git update-ref refs/remotes/origin/main 7591f7e1344673e993bdabb1b15cc016b3898ae1
 git checkout -b share-non-extensible-dictionary-maps && git branch --set-upstream-to=origin/main
 git cl format --dry-run
@@ -503,7 +504,7 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
 - issue の下書き (英語) は `upstream/crbug-issue-draft.md` に置いた。日本語訳は `upstream/crbug-issue-draft.ja.md`。
   - 構成: 要約、再現コード、原因 (TODO の箇所と 2013 年のレビュー)、計測、試作の内容、相談したい 3 点 (side-step transition でよいか、slow DCHECK の扱い、`--fast-null-proto-literals` があってもやる価値があるか)。
   - 数字は、issue 用に作った再現スクリプト `bench/crbug-repro.js` (d8 でも node でも、フラグなしで動く) の結果 (`results/crbug-repro.txt`) である。本文に貼る短い再現コードの数字は、それとは別に測った。
-  - パッチへのリンクは、mizchi/v8 のコミット `6cfbbf7` にした。author を直すなどでブランチを書き換えたら、リンクも差し替える。
+  - パッチへのリンクは、mizchi/v8 の rebase 後のコミット `c771040` にした (7 章)。計測の数字は rebase 前の `7591f7e` で取ったもので、下書きにもそう書いてある。author を直すなどでブランチを書き換えたら、リンクも差し替える。
   - 送る前に直すところ: コンポーネント (Blink>JavaScript>Runtime があるかを確かめる)、末尾の「AI コーディングエージェントの助けを借りた」という一文の書き方。
 
 ## 6. 回避策 (ユーザー側)
@@ -515,6 +516,54 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
   - V8 のバージョンに関係なく効く。
 - Node 22 以前 (V8 < 13.3) では、`Object.setPrototypeOf(obj, X)` や `{__proto__: P, ...}` は、プロパティを足す前の空のオブジェクトに対して使う。
 - hot path で大量に作るオブジェクトの `Object.freeze` は、1 回 30 ns の呼び出しコストがかかると見積もっておく。読み出しは遅くならない。
+
+## 7. 最新の main への rebase (2026-12-10)
+
+パッチを V8 main の `5797a670` (2026-12-09 16:12 PST、`7591f7e` の 59 コミット後) に rebase し、ビルドとテストを流し直した。記録は `results/rebase-5797a670.txt`。上流にはまだ何も送っていない (Gerrit の CL も GitHub の PR もない)。
+
+- rebase は衝突なしで通った。`git range-diff` でも同じパッチ (`=`) である。
+  - 59 コミットのうち、パッチが触るファイルを変えたのは `src/objects/map.h` の visitor ID の一覧だけだった (`f3b159cf`)。
+  - `Map::Normalize`、遷移、`PreventExtensions` に触れるコミットはなかった。
+  - `DEPS` は変わっていないので、依存と test262 のリビジョンも同じである。
+- mizchi/v8 のブランチ:
+  - `share-non-extensible-dictionary-maps`: rebase 後の [`c771040`](https://github.com/mizchi/v8/commit/c77104059c493fd6ce2393faa23cf8214c682b3c) (親は `5797a670`)。レビューして上流に送るのはこちら。
+  - `share-non-extensible-dictionary-maps-7591f7e`: rebase 前の `6cfbbf7`。4〜5 章の計測はこの版で取った。
+- ビルドは 3 つ。release (`build/args-full.gn`、Intl と Temporal あり) のベースラインとパッチ版 (それぞれ 23 分ほど)、slow DCHECK 付きの debug (`build/args-debug-slow.gn`) のパッチ版 (32 分)。
+
+```bash
+cd v8-build/v8   # 「動かし方」で作ったチェックアウト。DEPS が同じなので gclient sync は要らない
+git fetch https://github.com/mizchi/v8 share-non-extensible-dictionary-maps
+git checkout FETCH_HEAD~1   # ベースライン (5797a670)
+third_party/ninja/ninja -C out/full d8 && mkdir -p out/full-baseline && cp out/full/{d8,icudtl.dat,v8_build_config.json,v8_features.json} out/full-baseline/
+git checkout FETCH_HEAD     # パッチ版 (c771040)
+third_party/ninja/ninja -C out/full d8 && mkdir -p out/full-patched && cp out/full/{d8,icudtl.dat,v8_build_config.json,v8_features.json} out/full-patched/
+third_party/ninja/ninja -C out/debug-slow d8
+# テストは「動かし方」と同じコマンドで、--outdir を out/full-patched、out/full-baseline、out/debug-slow にした
+```
+
+| テスト (`--variants=default,stress`) | release パッチ版 | release ベースライン | slow DCHECK の debug パッチ版 |
+|---|---|---|---|
+| freeze 関連の一式 + 新しいテスト (`--verify-heap`) | 352 件、すべて通過 | 352 件中 2 件失敗 (新しいテスト) | 350 件、すべて通過 |
+| mjsunit 全体 (release は `--verify-heap`) | 16672 件中 4 件失敗 (WebAssembly) | 16672 件中 6 件失敗 (WebAssembly の 4 件 + 新しいテスト) | 16623 件中 4 件失敗 (WebAssembly) |
+| test262 全体 | 206774 件、すべて通過 | 流していない | 206774 件、すべて通過 (80 分) |
+
+- 「WebAssembly」の 4 件は、WebAssembly を切ったビルドで `WebAssembly is not defined` になる 2 つのテスト (`maglev/regress-539121142`、`regress/regress-447206453`) で、rebase 前と同じである。
+- ベースラインとの差は、新しいテスト (Map が共有されることを確かめる) だけだった。
+- どのログにも `Debug check failed`、`Check failed`、`Fatal error` はなかった。
+- slow DCHECK 付きで test262 を流したのは今回が初めてで、これも通った。
+- presubmit は、linter のキャッシュ (`.cpplint-cache` など) を消してから流した。整形の差分なし、エラー 0 件、警告は `AUTHORS` の 1 件で、rebase 前と同じである (cpplint の指摘も、main にもともとある `flag-definitions.h:1786` の 1 件だけ)。
+
+計測 (`bench/crbug-repro.js`、上の release の d8)。ビルド設定が `results/crbug-repro.txt` と違う (Intl あり) ので、数字は 5 章とは直接比べない。
+
+| ケース | 生成 ns (ベース → パッチ) | 読み出し ns (ベース → パッチ) | 1000 個あたりの Map の数 |
+|---|---|---|---|
+| `Object.freeze(Object.create(null) + a, b, c)` | 108.6 → 66.1 | 13.93 → 1.55 | 1000 → 1 |
+| `Object.freeze({__proto__: null, a, b, c})` | 109.0 → 64.5 | 8.28 → 1.54 | 1000 → 1 |
+| `delete o.d` の後の `Object.freeze(o)` | 250.0 → 198.1 | 10.68 → 1.58 | 1000 → 1 |
+| `Object.create(null) + a, b, c` (freeze しない) | 35.1 → 32.4 | 1.66 → 1.66 | 1 → 1 |
+| `Object.freeze({a, b, c})` (fast mode) | 24.6 → 25.1 | 0.38 → 0.39 | 1 → 1 |
+
+- パッチ版で `--no-share-non-extensible-dictionary-maps` を付けると、ベースラインと同じ傾向に戻る (読み出し 7.7〜11 ns、Map は 1000 個)。
 
 ## ファイル
 
@@ -529,5 +578,6 @@ slow DCHECK を有効にした debug ビルド (`build/args-debug-slow.gn`、280
 - `results/`: 上記の実行結果。`d8-*.txt`、`presubmit.txt`、`fast-null-proto-literals.txt`、`crbug-repro.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果、`fast-null-proto-literals.txt`、`d8-freeze-gc.txt`、`crbug-repro.txt` は 5 章の計測 (V8 main の d8。`crbug-repro.txt` には Node 22 も含む)
 - `upstream/crbug-issue-draft.md`: CL を送る前に立てる crbug の issue の下書き (英語、5 章)
 - `upstream/crbug-issue-draft.ja.md`: その日本語訳
-- 案 A のパッチ (回帰テストと、上流に送るときのコミットメッセージを含む) は、このディレクトリには置いていない。mizchi/v8 の `share-non-extensible-dictionary-maps` ブランチのコミット `6cfbbf7` にある (4 章)
+- `results/rebase-5797a670.txt`: 最新の main `5797a670` に rebase した後のビルド、テスト、presubmit、計測の結果 (7 章)
+- 案 A のパッチ (回帰テストと、上流に送るときのコミットメッセージを含む) は、このディレクトリには置いていない。mizchi/v8 の `share-non-extensible-dictionary-maps` ブランチ (最新の main に rebase した `c771040`、7 章) と `share-non-extensible-dictionary-maps-7591f7e` ブランチ (4〜5 章で測った `6cfbbf7`) にある
 - `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの。`build/args-debug-slow.gn` は、さらに slow DCHECK を有効にしたもの (V8 の CI の debug bot と同じ)
