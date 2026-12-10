@@ -1,0 +1,18 @@
+{
+  "name": "2026-12-08-gha-optimizer",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@mizchi/actrun": "^0.32.0",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  },
+  "type": "module",
+  "private": true
+}

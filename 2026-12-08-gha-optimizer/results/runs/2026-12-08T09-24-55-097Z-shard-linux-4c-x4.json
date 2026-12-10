@@ -1,0 +1,570 @@
+{
+  "plan": {
+    "name": "shard-linux-4c-x4",
+    "jobs": [
+      {
+        "id": "t1",
+        "runner": "linux-4c",
+        "files": [],
+        "shard": {
+          "index": 1,
+          "count": 4
+        }
+      },
+      {
+        "id": "t2",
+        "runner": "linux-4c",
+        "files": [],
+        "shard": {
+          "index": 2,
+          "count": 4
+        }
+      },
+      {
+        "id": "t3",
+        "runner": "linux-4c",
+        "files": [],
+        "shard": {
+          "index": 3,
+          "count": 4
+        }
+      },
+      {
+        "id": "t4",
+        "runner": "linux-4c",
+        "files": [],
+        "shard": {
+          "index": 4,
+          "count": 4
+        }
+      }
+    ]
+  },
+  "startedAt": "2026-12-08T09:24:55.149Z",
+  "jobs": [
+    {
+      "id": "t1",
+      "runner": "linux-4c",
+      "cores": 4,
+      "files": [],
+      "shard": {
+        "index": 1,
+        "count": 4
+      },
+      "wallMs": 10644.211137999897,
+      "steps": [
+        {
+          "id": "t1/step_1",
+          "status": "success",
+          "ms": 52
+        },
+        {
+          "id": "t1/step_2",
+          "status": "success",
+          "ms": 29
+        },
+        {
+          "id": "t1/step_3",
+          "status": "success",
+          "ms": 21
+        },
+        {
+          "id": "t1/step_4",
+          "status": "success",
+          "ms": 1067
+        },
+        {
+          "id": "t1/step_5",
+          "status": "success",
+          "ms": 9024
+        },
+        {
+          "id": "t1/step_3__post",
+          "status": "success",
+          "ms": 62
+        },
+        {
+          "id": "t1/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area5/t02.test.ts",
+          "ms": 2379.298828125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t06.test.ts",
+          "ms": 4034.84130859375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t03.test.ts",
+          "ms": 519.987548828125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t05.test.ts",
+          "ms": 1035.74365234375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t08.test.ts",
+          "ms": 342.61767578125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t03.test.ts",
+          "ms": 481.7705078125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t06.test.ts",
+          "ms": 3082.69189453125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t07.test.ts",
+          "ms": 2625.921142578125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t08.test.ts",
+          "ms": 1665.6220703125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t06.test.ts",
+          "ms": 260.79736328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t06.test.ts",
+          "ms": 827.81689453125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t08.test.ts",
+          "ms": 740.2880859375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t05.test.ts",
+          "ms": 3344.565673828125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t08.test.ts",
+          "ms": 269.24462890625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t05.test.ts",
+          "ms": 984.79541015625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t05.test.ts",
+          "ms": 567.016845703125,
+          "status": "passed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "t2",
+      "runner": "linux-4c",
+      "cores": 4,
+      "files": [],
+      "shard": {
+        "index": 2,
+        "count": 4
+      },
+      "wallMs": 13180.629095000098,
+      "steps": [
+        {
+          "id": "t2/step_1",
+          "status": "success",
+          "ms": 47
+        },
+        {
+          "id": "t2/step_2",
+          "status": "success",
+          "ms": 29
+        },
+        {
+          "id": "t2/step_3",
+          "status": "success",
+          "ms": 34
+        },
+        {
+          "id": "t2/step_4",
+          "status": "success",
+          "ms": 1027
+        },
+        {
+          "id": "t2/step_5",
+          "status": "success",
+          "ms": 11538
+        },
+        {
+          "id": "t2/step_3__post",
+          "status": "success",
+          "ms": 71
+        },
+        {
+          "id": "t2/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area4/t04.test.ts",
+          "ms": 465.393798828125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t02.test.ts",
+          "ms": 447.92236328125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t03.test.ts",
+          "ms": 2838.687255859375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t07.test.ts",
+          "ms": 1508.8232421875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t01.test.ts",
+          "ms": 2239.567138671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t06.test.ts",
+          "ms": 370.533203125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t01.test.ts",
+          "ms": 1270.987548828125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t07.test.ts",
+          "ms": 1773.345947265625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t04.test.ts",
+          "ms": 427.232421875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t01.test.ts",
+          "ms": 2842.214599609375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t05.test.ts",
+          "ms": 1178.125732421875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t06.test.ts",
+          "ms": 5353.39013671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t02.test.ts",
+          "ms": 272.517333984375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t01.test.ts",
+          "ms": 3487.19775390625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t04.test.ts",
+          "ms": 2744.44580078125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t02.test.ts",
+          "ms": 3220.626220703125,
+          "status": "passed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "t3",
+      "runner": "linux-4c",
+      "cores": 4,
+      "files": [],
+      "shard": {
+        "index": 3,
+        "count": 4
+      },
+      "wallMs": 18452.114787,
+      "steps": [
+        {
+          "id": "t3/step_1",
+          "status": "success",
+          "ms": 55
+        },
+        {
+          "id": "t3/step_2",
+          "status": "success",
+          "ms": 31
+        },
+        {
+          "id": "t3/step_3",
+          "status": "success",
+          "ms": 24
+        },
+        {
+          "id": "t3/step_4",
+          "status": "success",
+          "ms": 1111
+        },
+        {
+          "id": "t3/step_5",
+          "status": "success",
+          "ms": 16739
+        },
+        {
+          "id": "t3/step_3__post",
+          "status": "success",
+          "ms": 79
+        },
+        {
+          "id": "t3/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area2/t05.test.ts",
+          "ms": 3883.341064453125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t04.test.ts",
+          "ms": 757.0732421875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t02.test.ts",
+          "ms": 366.77685546875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t05.test.ts",
+          "ms": 4972.583740234375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t03.test.ts",
+          "ms": 486.80029296875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t08.test.ts",
+          "ms": 2515.054931640625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t07.test.ts",
+          "ms": 9154.59326171875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t03.test.ts",
+          "ms": 5981.890625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t04.test.ts",
+          "ms": 1715.58251953125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t07.test.ts",
+          "ms": 90.134765625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t01.test.ts",
+          "ms": 407.854248046875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t03.test.ts",
+          "ms": 6117.742431640625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t01.test.ts",
+          "ms": 148.752197265625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t02.test.ts",
+          "ms": 4589.367919921875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t06.test.ts",
+          "ms": 1353.73583984375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area5/t08.test.ts",
+          "ms": 3074.1572265625,
+          "status": "passed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "t4",
+      "runner": "linux-4c",
+      "cores": 4,
+      "files": [],
+      "shard": {
+        "index": 4,
+        "count": 4
+      },
+      "wallMs": 9186.032271000091,
+      "steps": [
+        {
+          "id": "t4/step_1",
+          "status": "success",
+          "ms": 55
+        },
+        {
+          "id": "t4/step_2",
+          "status": "success",
+          "ms": 30
+        },
+        {
+          "id": "t4/step_3",
+          "status": "success",
+          "ms": 21
+        },
+        {
+          "id": "t4/step_4",
+          "status": "success",
+          "ms": 1016
+        },
+        {
+          "id": "t4/step_5",
+          "status": "success",
+          "ms": 7605
+        },
+        {
+          "id": "t4/step_3__post",
+          "status": "success",
+          "ms": 71
+        },
+        {
+          "id": "t4/__finish",
+          "status": "success",
+          "ms": 0
+        }
+      ],
+      "units": [
+        {
+          "path": "tests/area4/t01.test.ts",
+          "ms": 187.353759765625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t07.test.ts",
+          "ms": 1045.243408203125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t02.test.ts",
+          "ms": 860.598388671875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t05.test.ts",
+          "ms": 134.664794921875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t06.test.ts",
+          "ms": 1206.41357421875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area4/t07.test.ts",
+          "ms": 1471.353759765625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t01.test.ts",
+          "ms": 2151.782958984375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area2/t04.test.ts",
+          "ms": 1566.5341796875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area3/t08.test.ts",
+          "ms": 618.876708984375,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t07.test.ts",
+          "ms": 734.973876953125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area7/t03.test.ts",
+          "ms": 317.363525390625,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t08.test.ts",
+          "ms": 3940.11279296875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area6/t04.test.ts",
+          "ms": 341.31689453125,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t02.test.ts",
+          "ms": 1143.3076171875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area1/t03.test.ts",
+          "ms": 2773.721435546875,
+          "status": "passed"
+        },
+        {
+          "path": "tests/area8/t04.test.ts",
+          "ms": 1239.67236328125,
+          "status": "passed"
+        }
+      ],
+      "ok": true
+    }
+  ]
+}
