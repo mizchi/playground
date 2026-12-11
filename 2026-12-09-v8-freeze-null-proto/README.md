@@ -577,6 +577,7 @@ third_party/ninja/ninja -C out/debug-slow d8
 - `results/`: 上記の実行結果。`d8-*.txt`、`presubmit.txt`、`fast-null-proto-literals.txt`、`crbug-repro.txt` 以外は Node 22 / V8 12.4。`d8-bench.txt` と `d8-memory.txt` は V8 main のベースライン、パッチ、パッチを無効にしたものの 3 つ、`d8-tests.txt` は V8 のテストの結果、`presubmit.txt` は presubmit の結果、`fast-null-proto-literals.txt`、`d8-freeze-gc.txt`、`crbug-repro.txt` は 5 章の計測 (V8 main の d8。`crbug-repro.txt` には Node 22 も含む)
 - `upstream/crbug-issue-draft.md`: CL を送る前に立てる crbug の issue の下書き (英語、5 章)
 - `upstream/crbug-issue-draft.ja.md`: その日本語訳
+- `upstream/background.md`: このパッチがなぜ今まで V8 に入っていないか、レビューで争点になりそうな点、経緯、今の状態をまとめたもの (5 章と 7 章の要約)
 - `results/rebase-5797a670.txt`: 最新の main `5797a670` に rebase した後のビルド、テスト、presubmit、計測の結果 (7 章)
 - 案 A のパッチ (回帰テストと、上流に送るときのコミットメッセージを含む) は、このディレクトリには置いていない。mizchi/v8 の `share-non-extensible-dictionary-maps` ブランチ (最新の main に rebase した `c771040`、7 章) にある
 - `build/.gclient`, `build/args.gn`: V8 main を取得してビルドするための設定。`build/args-full.gn` は、test262 を全部流すために Intl と Temporal を有効にしたもの。`build/args-debug.gn` は、それを debug ビルド (DCHECK 有効) にしたもの。`build/args-debug-slow.gn` は、さらに slow DCHECK を有効にしたもの (V8 の CI の debug bot と同じ)
