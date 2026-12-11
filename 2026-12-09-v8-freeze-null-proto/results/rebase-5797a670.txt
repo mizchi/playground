@@ -1,6 +1,6 @@
 # Rebase of the patch onto V8 main 5797a670 (2026-12-09 16:12 PST, 59 commits after 7591f7e), 2026-12-10
 # mizchi/v8: share-non-extensible-dictionary-maps = c7710405 (parent 5797a670)
-#            share-non-extensible-dictionary-maps-7591f7e = 6cfbbf7 (parent 7591f7e, the version measured in README ch. 4-5)
+#            6cfbbf7 = the same patch before the rebase (parent 7591f7e), the version measured in README ch. 4-5
 # 4-core VM, run-tests.py -j 4, ninja -j 4. Logs were kept in v8-build/rebase-tests/ (not committed).
 
 ## 1. rebase

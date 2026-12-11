@@ -1,6 +1,6 @@
-# V8 presubmit for the patch, now commit 6cfbbf7 on the share-non-extensible-dictionary-maps branch
-# of mizchi/v8 (sections 1-3 ran with the message in a separate file, patches/0001-commit-message.txt,
-# which has since been removed)
+# V8 presubmit for the patch: commit 6cfbbf7 on 7591f7e (later rebased onto 5797a670 as c7710405,
+# the share-non-extensible-dictionary-maps branch of mizchi/v8; see rebase-5797a670.txt).
+# Sections 1-3 ran with the message in a separate file, patches/0001-commit-message.txt, since removed.
 # Run three times: with a 14-line body, with a 10-line body, and (after the review in README
 # chapter 5) with the patch that also relaxes the slow DCHECK in Map::Normalize (src/objects/map.cc)
 # and the current 10-line message. All runs gave the same result (format: no changes;

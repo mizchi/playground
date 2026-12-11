@@ -1,6 +1,6 @@
 # V8 main 7591f7e (release, dcheck_always_on=false, v8_enable_verify_heap=true,
 # Intl / Temporal / WebAssembly off), 4 cores, run-tests.py -j 4.
-# out/baseline = no patch, out/patched = with the patch (now commit 6cfbbf7 on the share-non-extensible-dictionary-maps branch of mizchi/v8).
+# out/baseline = no patch, out/patched = with the patch (commit 6cfbbf7 on 7591f7e; later rebased as c7710405, see rebase-5797a670.txt).
 
 ## 1. new regression test + 175 existing freeze/seal/preventExtensions/dictionary-related mjsunit files
 ##    --variants=default,stress --extra-flags=--verify-heap
