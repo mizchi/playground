@@ -4,7 +4,7 @@
 「契約を弱めて証明を通さない。通らなければ、どのゴールがなぜ開いているかを言う」という規則を、
 テストや CI を扱う mizchi/skills のスキルに移したもの。
 
-適用済みの差分: [anti-cheat.patch](anti-cheat.patch)（mizchi/skills `e8f89aa` に対して `git apply` で当たる）
+適用済みの差分: [anti-cheat.patch](anti-cheat.patch)（mizchi/skills `e8f89aa` に対して `git apply` で当たる）。mizchi/skills への PR: [mizchi/skills#22](https://github.com/mizchi/skills/pull/22)
 
 ## 共通ブロック（SKILL.md、英語）
 
@@ -78,6 +78,6 @@ refactoring は 8 行のルーターで、テストの話を持たないため�
 
 ## 次の一手
 
-- このセッションの mizchi/skills は読み取り専用なので、パッチは手元で `git apply anti-cheat.patch` して当てるか、push 権限つきでセッションに追加し直す必要がある。
+- [mizchi/skills#22](https://github.com/mizchi/skills/pull/22) として提出済み。
 - 当てたあと jev-lint の `lint:skills` と `lint:translations` を回す。
 - 効果を測るなら、empirical-prompt-tuning の要領で「テストが落ちる状況」のシナリオを作り、ブロックの有無で skip・閾値緩和の発生率を比べる。
