@@ -1,6 +1,6 @@
 # Rattle 調査メモ
 
-[anthropics/rattle](https://github.com/anthropics/rattle) (2026-12-17 公開, commit `3237c14` "Initial release") を読んで調べたメモ。
+[anthropics/rattle](https://github.com/anthropics/rattle) (2026-12-17 公開, commit `3237c14` "Initial release") を読んで調べたメモ。読む順番のガイドは [READ_FIRST.md](READ_FIRST.md)。
 
 - 目的: Rattle という言語が何で、どう動き、何を保証し、何ができないのかを把握する
 - 方法: リポジトリを shallow clone してドキュメント・サンプル・ソース構成を読んだ
