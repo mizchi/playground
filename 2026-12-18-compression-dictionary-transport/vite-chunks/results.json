@@ -1,0 +1,427 @@
+{
+  "versions": {
+    "node": "v24.7.0",
+    "vite": "7.1.9",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "@vitejs/plugin-react": "4.6.0",
+    "marked": "15.0.12",
+    "rollup": "4.52.4",
+    "esbuild": "0.25.12"
+  },
+  "brotli_quality": 11,
+  "dcb_header_bytes": 36,
+  "inventory": {
+    "Charts": {
+      "file": "assets/Charts.6v8IRtGW.js",
+      "raw": 8213,
+      "br": 3273
+    },
+    "Dashboard": {
+      "file": "assets/Dashboard.k0Vo2fmg.js",
+      "raw": 8388,
+      "br": 2858
+    },
+    "Editor": {
+      "file": "assets/Editor.DUHD9szm.js",
+      "raw": 46289,
+      "br": 13502
+    },
+    "Settings": {
+      "file": "assets/Settings.CbSg4GlE.js",
+      "raw": 8367,
+      "br": 2883
+    },
+    "index": {
+      "file": "assets/index.B8iJlCu4.js",
+      "raw": 3923,
+      "br": 1525
+    },
+    "shared": {
+      "file": "assets/shared.CJOUzxBF.js",
+      "raw": 10572,
+      "br": 3800
+    },
+    "vendor": {
+      "file": "assets/vendor.js",
+      "raw": 186494,
+      "br": 50427
+    }
+  },
+  "inventory_total": {
+    "raw": 272246,
+    "br": 78268
+  },
+  "non_js": {
+    "index.html": {
+      "file": "index.html",
+      "raw": 541,
+      "br": 187
+    },
+    "index.css": {
+      "file": "assets/index.nXWkWwqu.css",
+      "raw": 4234,
+      "br": 1296
+    }
+  },
+  "patterns": {
+    "a": {
+      "routes": {
+        "Dashboard": {
+          "file": "assets/Dashboard.k0Vo2fmg.js",
+          "raw": 8388,
+          "br": 2858,
+          "dcb": 2894,
+          "saving_vs_br": -36,
+          "roundtrip_pass": true
+        },
+        "Editor": {
+          "file": "assets/Editor.DUHD9szm.js",
+          "raw": 46289,
+          "br": 13502,
+          "dcb": 13538,
+          "saving_vs_br": -36,
+          "roundtrip_pass": true
+        },
+        "Charts": {
+          "file": "assets/Charts.6v8IRtGW.js",
+          "raw": 8213,
+          "br": 3273,
+          "dcb": 3309,
+          "saving_vs_br": -36,
+          "roundtrip_pass": true
+        },
+        "Settings": {
+          "file": "assets/Settings.CbSg4GlE.js",
+          "raw": 8367,
+          "br": 2883,
+          "dcb": 2919,
+          "saving_vs_br": -36,
+          "roundtrip_pass": true
+        }
+      },
+      "totals": {
+        "raw": 71257,
+        "br": 22516,
+        "dcb": 22660,
+        "saving_vs_br": -144
+      },
+      "roundtrips": {
+        "pass": 4,
+        "fail": 0
+      },
+      "dictionary": {
+        "raw": 0,
+        "br": 1,
+        "window": 64,
+        "step": 16,
+        "cap": 131072,
+        "repeated_windows": 0,
+        "selected_windows": 0
+      },
+      "break_even_visits": null
+    },
+    "b_vendor": {
+      "routes": {
+        "Dashboard": {
+          "file": "assets/Dashboard.k0Vo2fmg.js",
+          "raw": 8388,
+          "br": 2858,
+          "dcb": 2900,
+          "saving_vs_br": -42,
+          "roundtrip_pass": true
+        },
+        "Editor": {
+          "file": "assets/Editor.DUHD9szm.js",
+          "raw": 46289,
+          "br": 13502,
+          "dcb": 13449,
+          "saving_vs_br": 53,
+          "roundtrip_pass": true
+        },
+        "Charts": {
+          "file": "assets/Charts.6v8IRtGW.js",
+          "raw": 8213,
+          "br": 3273,
+          "dcb": 3274,
+          "saving_vs_br": -1,
+          "roundtrip_pass": true
+        },
+        "Settings": {
+          "file": "assets/Settings.CbSg4GlE.js",
+          "raw": 8367,
+          "br": 2883,
+          "dcb": 2878,
+          "saving_vs_br": 5,
+          "roundtrip_pass": true
+        }
+      },
+      "totals": {
+        "raw": 71257,
+        "br": 22516,
+        "dcb": 22501,
+        "saving_vs_br": 15
+      },
+      "roundtrips": {
+        "pass": 4,
+        "fail": 0
+      },
+      "dictionary": {
+        "file": "assets/vendor.js",
+        "raw": 186494,
+        "br": 50427,
+        "extra_transfer": 0
+      }
+    },
+    "b_shared": {
+      "routes": {
+        "Dashboard": {
+          "file": "assets/Dashboard.k0Vo2fmg.js",
+          "raw": 8388,
+          "br": 2858,
+          "dcb": 2646,
+          "saving_vs_br": 212,
+          "roundtrip_pass": true
+        },
+        "Editor": {
+          "file": "assets/Editor.DUHD9szm.js",
+          "raw": 46289,
+          "br": 13502,
+          "dcb": 13387,
+          "saving_vs_br": 115,
+          "roundtrip_pass": true
+        },
+        "Charts": {
+          "file": "assets/Charts.6v8IRtGW.js",
+          "raw": 8213,
+          "br": 3273,
+          "dcb": 3084,
+          "saving_vs_br": 189,
+          "roundtrip_pass": true
+        },
+        "Settings": {
+          "file": "assets/Settings.CbSg4GlE.js",
+          "raw": 8367,
+          "br": 2883,
+          "dcb": 2679,
+          "saving_vs_br": 204,
+          "roundtrip_pass": true
+        }
+      },
+      "totals": {
+        "raw": 71257,
+        "br": 22516,
+        "dcb": 21796,
+        "saving_vs_br": 720
+      },
+      "roundtrips": {
+        "pass": 4,
+        "fail": 0
+      },
+      "dictionary": {
+        "file": "assets/shared.CJOUzxBF.js",
+        "raw": 10572,
+        "br": 3800,
+        "extra_transfer": 0
+      }
+    },
+    "c": {
+      "v2-route": {
+        "edit": {
+          "file": "src/routes/Dashboard.jsx",
+          "before": "title=\"Observation dashboard\"",
+          "after": "title=\"Field observation dashboard\""
+        },
+        "changed_chunks": {
+          "Dashboard": {
+            "file": "assets/Dashboard.DbhteQbt.js",
+            "raw": 8394,
+            "br": 2860,
+            "previous_file": "assets/Dashboard.k0Vo2fmg.js",
+            "dcb": 79,
+            "saving_vs_br": 2781,
+            "roundtrip_pass": true
+          },
+          "index": {
+            "file": "assets/index.BifRXxLf.js",
+            "raw": 3923,
+            "br": 1522,
+            "previous_file": "assets/index.B8iJlCu4.js",
+            "dcb": 74,
+            "saving_vs_br": 1448,
+            "roundtrip_pass": true
+          }
+        },
+        "renamed_chunks": {},
+        "unchanged_chunks": [
+          "Charts",
+          "Editor",
+          "Settings",
+          "shared",
+          "vendor"
+        ],
+        "changed_non_js": {
+          "index.html": {
+            "file": "index.html",
+            "raw": 541,
+            "br": 185
+          }
+        },
+        "totals": {
+          "raw": 12317,
+          "br": 4382,
+          "dcb": 153,
+          "saving_vs_br": 4229
+        },
+        "transfer": {
+          "unchanged_cached": 0,
+          "other_br": 185,
+          "br": 4567,
+          "dcb_plus_br": 338,
+          "saving_vs_br": 4229
+        },
+        "roundtrips": {
+          "pass": 2,
+          "fail": 0
+        }
+      },
+      "v2-shared": {
+        "edit": {
+          "file": "src/shared/format.js",
+          "before": "const formatLocale = 'en-US'",
+          "after": "const formatLocale = 'en-GB'"
+        },
+        "changed_chunks": {
+          "Charts": {
+            "file": "assets/Charts.DaTt8ltQ.js",
+            "raw": 8213,
+            "br": 3275,
+            "previous_file": "assets/Charts.6v8IRtGW.js",
+            "dcb": 69,
+            "saving_vs_br": 3206,
+            "roundtrip_pass": true
+          },
+          "Dashboard": {
+            "file": "assets/Dashboard.XAvkSboU.js",
+            "raw": 8388,
+            "br": 2856,
+            "previous_file": "assets/Dashboard.k0Vo2fmg.js",
+            "dcb": 69,
+            "saving_vs_br": 2787,
+            "roundtrip_pass": true
+          },
+          "Editor": {
+            "file": "assets/Editor.CkOX_Zjy.js",
+            "raw": 46289,
+            "br": 13498,
+            "previous_file": "assets/Editor.DUHD9szm.js",
+            "dcb": 69,
+            "saving_vs_br": 13429,
+            "roundtrip_pass": true
+          },
+          "Settings": {
+            "file": "assets/Settings.BEuehOqK.js",
+            "raw": 8367,
+            "br": 2886,
+            "previous_file": "assets/Settings.CbSg4GlE.js",
+            "dcb": 69,
+            "saving_vs_br": 2817,
+            "roundtrip_pass": true
+          },
+          "index": {
+            "file": "assets/index.NISr9RR_.js",
+            "raw": 3923,
+            "br": 1521,
+            "previous_file": "assets/index.B8iJlCu4.js",
+            "dcb": 118,
+            "saving_vs_br": 1403,
+            "roundtrip_pass": true
+          },
+          "shared": {
+            "file": "assets/shared.BPCJ-Cum.js",
+            "raw": 10572,
+            "br": 3799,
+            "previous_file": "assets/shared.CJOUzxBF.js",
+            "dcb": 86,
+            "saving_vs_br": 3713,
+            "roundtrip_pass": true
+          }
+        },
+        "renamed_chunks": {},
+        "unchanged_chunks": [
+          "vendor"
+        ],
+        "changed_non_js": {
+          "index.html": {
+            "file": "index.html",
+            "raw": 541,
+            "br": 187
+          }
+        },
+        "totals": {
+          "raw": 85752,
+          "br": 27835,
+          "dcb": 480,
+          "saving_vs_br": 27355
+        },
+        "transfer": {
+          "unchanged_cached": 0,
+          "other_br": 187,
+          "br": 28022,
+          "dcb_plus_br": 667,
+          "saving_vs_br": 27355
+        },
+        "roundtrips": {
+          "pass": 6,
+          "fail": 0
+        }
+      }
+    }
+  },
+  "roundtrips": {
+    "pass": 20,
+    "fail": 0
+  },
+  "transfer": {
+    "br": {
+      "shell_br": 57235,
+      "dictionary_br": 0,
+      "first_visit": 57235,
+      "lazy_all_routes": 22516,
+      "first_visit_and_all_routes": 79751,
+      "saving_vs_br_combined": 0
+    },
+    "a": {
+      "shell_br": 57235,
+      "dictionary_br": 1,
+      "first_visit": 57236,
+      "lazy_all_routes": 22660,
+      "first_visit_and_all_routes": 79896,
+      "saving_vs_br_combined": -145
+    },
+    "b_vendor": {
+      "shell_br": 57235,
+      "dictionary_br": 0,
+      "first_visit": 57235,
+      "lazy_all_routes": 22501,
+      "first_visit_and_all_routes": 79736,
+      "saving_vs_br_combined": 15
+    },
+    "b_shared": {
+      "shell_br": 57235,
+      "dictionary_br": 0,
+      "first_visit": 57235,
+      "lazy_all_routes": 21796,
+      "first_visit_and_all_routes": 79031,
+      "saving_vs_br_combined": 720
+    },
+    "c": {
+      "shell_br": 57235,
+      "dictionary_br": 0,
+      "first_visit": 57235,
+      "lazy_all_routes": 22516,
+      "first_visit_and_all_routes": 79751,
+      "saving_vs_br_combined": 0
+    }
+  }
+}

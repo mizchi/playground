@@ -43,6 +43,10 @@ python3 verify.py --in-memory  # TCP を開けない環境向け
 
 `python3 build.py` は全記事で通常 Brotli と辞書付き Brotli の復元を確認した。`python3 verify.py --in-memory` は **13 PASS / 0 FAIL**。辞書の広告と取得、通常 HTML、全 3 記事の DCB ヘッダーとバイト単位の復元、不一致・不正ヘッダーでのフォールバックを確認した。Codex のサンドボックス内ではソケットが制限され TCP 版は起動できなかったが、通常のシェルで再実行した `python3 verify.py`（loopback TCP）も **13 PASS / 0 FAIL** だった（2026-12-18 にコントローラが再検証）。curl でも `Link`、`Use-As-Dictionary`、`Content-Encoding: dcb` と `Vary` の各ヘッダーを個別に確認した。
 
+## Vite チャンク分割での追加実験
+
+実際の `vite build`（Vite 7.1.9 / React 19.1.0）でチャンク分割したアプリで、専用辞書・取得済みチャンクの再利用・旧版チャンクによる差分の 3 パターンを測った追加実験は [vite-chunks/README.md](vite-chunks/README.md) にある。要約すると、初回ロードでは取得済み shared チャンクの再利用が全ルートで 720 B 削減にとどまり、専用辞書は共通ブロックが抽出できず損益分岐なし。一方、版の更新では旧版を辞書にする差分が最も効き、ルート 1 本の変更で 4,567 B → 338 B、shared の変更で 28,022 B → 667 B になった。
+
 ## 制約
 
 - 実ブラウザーは HTTPS などのセキュアコンテキストが必要。このデモはローカル用の `http://localhost` を使う。辞書と対象リソースは同一オリジンで、1 リクエストにつき辞書を一つ選ぶ。[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842.html)、[MDN のセキュアコンテキスト](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts)
