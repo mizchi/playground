@@ -1,0 +1,306 @@
+diff --git a/.jev-lint/documents.json b/.jev-lint/documents.json
+index de1718a..6309970 100644
+--- a/.jev-lint/documents.json
++++ b/.jev-lint/documents.json
+@@ -8,7 +8,11 @@
+     "formal/SKILL.md",
+     "formal/SKILL-ja.md",
+     "gleam/SKILL.md",
+-    "gleam/SKILL-ja.md"
++    "gleam/SKILL-ja.md",
++    "ocaml/SKILL.md",
++    "ocaml/SKILL-ja.md",
++    "oxcaml/SKILL.md",
++    "oxcaml/SKILL-ja.md"
+   ],
+   "files": {
+     "chezmoi-management-en": {
+@@ -42,6 +46,22 @@
+     "gleam-ja": {
+       "path": "gleam/SKILL-ja.md",
+       "role": "document"
++    },
++    "ocaml-en": {
++      "path": "ocaml/SKILL.md",
++      "role": "reference"
++    },
++    "ocaml-ja": {
++      "path": "ocaml/SKILL-ja.md",
++      "role": "document"
++    },
++    "oxcaml-en": {
++      "path": "oxcaml/SKILL.md",
++      "role": "reference"
++    },
++    "oxcaml-ja": {
++      "path": "oxcaml/SKILL-ja.md",
++      "role": "document"
+     }
+   },
+   "comparisons": [
+@@ -172,6 +192,70 @@
+           "source": "gleam-ja"
+         }
+       ]
++    },
++    {
++      "id": "ocaml",
++      "topic": "Skill workflow, authorization requirements, and declared tool behavior",
++      "mode": "translation",
++      "reference": {
++        "source": "ocaml-en"
++      },
++      "target": {
++        "source": "ocaml-ja"
++      }
++    },
++    {
++      "id": "ocaml-activation",
++      "topic": "Advertised capabilities and activation conditions, including explicit-only versus automatic invocation",
++      "mode": "translation",
++      "reference": {
++        "source": "ocaml-en",
++        "contains": "name: ocaml"
++      },
++      "target": {
++        "source": "ocaml-ja",
++        "contains": "name: ocaml"
++      },
++      "context": [
++        {
++          "source": "ocaml-en"
++        },
++        {
++          "source": "ocaml-ja"
++        }
++      ]
++    },
++    {
++      "id": "oxcaml",
++      "topic": "Skill workflow, authorization requirements, and declared tool behavior",
++      "mode": "translation",
++      "reference": {
++        "source": "oxcaml-en"
++      },
++      "target": {
++        "source": "oxcaml-ja"
++      }
++    },
++    {
++      "id": "oxcaml-activation",
++      "topic": "Advertised capabilities and activation conditions, including explicit-only versus automatic invocation",
++      "mode": "translation",
++      "reference": {
++        "source": "oxcaml-en",
++        "contains": "name: oxcaml"
++      },
++      "target": {
++        "source": "oxcaml-ja",
++        "contains": "name: oxcaml"
++      },
++      "context": [
++        {
++          "source": "oxcaml-en"
++        },
++        {
++          "source": "oxcaml-ja"
++        }
++      ]
+     }
+   ]
+ }
+diff --git a/e2e/SKILL.md b/e2e/SKILL.md
+index d5f5ddc..60f0317 100644
+--- a/e2e/SKILL.md
++++ b/e2e/SKILL.md
+@@ -9,3 +9,12 @@ description: Write, review, and run browser tests with Playwright Test or the e2
+ - For the `e2e` npm package, `e2e.config.*`, or e2e.com, use the [e2e framework guide](references/e2e-dev.md) for a keyless smoke test, agent goals, and replay. Keep actions that are themselves under test, such as keyboard shortcuts, explicit in code.
+ 
+ Use locators and assertions to wait for observable behavior. For failures that only occur in CI, inspect the trace, browser project, and shard before adjusting retries.
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In browser tests this includes `test.skip`, `test.fixme`, a leftover `test.only`, raised `retries` or timeouts, `page.waitForTimeout`, and `expect.soft` in place of a failing assertion. Find the cause in the trace before changing retries.
+diff --git a/github-develop/SKILL.md b/github-develop/SKILL.md
+index 1ad4446..658f15a 100644
+--- a/github-develop/SKILL.md
++++ b/github-develop/SKILL.md
+@@ -15,3 +15,12 @@ description: Write and test ast-grep lint rules, diagnose failing or slow GitHub
+ The CI guide uses the bundled `scripts/inspect_pr_checks.py` helper. Run it from the skill directory or pass its absolute path.
+ 
+ For stacked pull requests and dependent branches, use `gh-stack` from the GitHub CLI extension.
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++When fixing CI, this includes `continue-on-error: true`, `if: false`, removing a job, step or required check, `ast-grep test -U` or `--update-all` without review, and rerunning until a flaky check passes. Report a flaky check as flaky.
+diff --git a/gleam/SKILL-ja.md b/gleam/SKILL-ja.md
+index 569ea11..dcfad54 100644
+--- a/gleam/SKILL-ja.md
++++ b/gleam/SKILL-ja.md
+@@ -615,6 +615,15 @@ Gleam project を参照実装として見せるなら、位置づけを曖昧に
+ 
+ 高度な題材を入れる場合は、「これは一般的な Gleam の書き方」なのか「この project 固有の複雑さ」なのかを分けて説明する。
+ 
++## チェックを正直に通す
++
++- 落ちているチェックは、チェック対象を直して通す。ユーザーに頼まれていない限り、テストの skip・削除・弱体化、アサーションや閾値の緩和、警告や lint の抑制、再生成したスナップショットの受け入れで通さない。
++- 期待出力を変える必要があるときは、差分を読み、各変更が正しい理由を書く。テスト対象のコードで再生成したスナップショットは、そのコードのバグも記録してしまう。
++- それでも通らなければ止まり、どのチェックが落ちたか、その出力、試したことを報告する。一部だけ実行した結果や skip した結果を合格として報告しない。
++- 新しいテストや変更したテストは、落ちうることを確かめる。挙動を一度壊してテストが落ちるのを見てから元に戻す。
++
++Gleam では、レビューせずに `birdie` のスナップショットを受け入れること、`--warnings-as-errors` を外すことがこれに当たる。
++
+ ## Closure Checklist
+ 
+ 一旦仕上げる区切りはこのあたり。
+diff --git a/gleam/SKILL.md b/gleam/SKILL.md
+index 9d41de6..30acdde 100644
+--- a/gleam/SKILL.md
++++ b/gleam/SKILL.md
+@@ -618,6 +618,15 @@ When presenting a Gleam project as a reference implementation, do not leave its
+ 
+ When you include advanced material, explain separately whether each part is "standard Gleam style" or "complexity specific to this project".
+ 
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In Gleam this includes accepting `birdie` snapshots without review and turning off `--warnings-as-errors`.
++
+ ## Closure Checklist
+ 
+ Good checkpoints for calling a cut "done":
+diff --git a/lean/SKILL.md b/lean/SKILL.md
+index ae636c4..bed338d 100644
+--- a/lean/SKILL.md
++++ b/lean/SKILL.md
+@@ -25,3 +25,12 @@ Build imported local libraries before checking a single edited module. For a sma
+ Commit the Lake manifest when the project uses it to lock dependencies. Run `lake update` for an intentional dependency change, and inspect any resulting toolchain or manifest change. [Lake reference](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/)
+ 
+ Use `formal` when choosing a verification method, defining what a model should catch, or reviewing drift against a specification. Use `zed` for Lean language-server and editor extension work.
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In Lean this includes `sorry`, a new `axiom`, and a weaker theorem statement or an extra hypothesis. A proof of a weakened statement is not a proof of the original; report the gap instead.
+diff --git a/moonbit/SKILL.md b/moonbit/SKILL.md
+index b4ad691..226a24a 100644
+--- a/moonbit/SKILL.md
++++ b/moonbit/SKILL.md
+@@ -14,3 +14,12 @@ Check the project's compiler version, then read the guide for the task. Resolve
+ | Upgrade an existing project or check which compiler introduced a change | [Upgrade workflow](references/practice/reference/upgrading.md) and [release baseline](references/practice/reference/updates.md) |
+ | Bind JavaScript APIs, bridge Promises, or export JS and TypeScript interfaces | [JavaScript bindings](references/js-binding/guide.md) |
+ | Bind native C libraries or configure a MoonBit toolchain with Nix | [Native FFI](references/practice/reference/ffi-native.md) and [Nix](references/practice/reference/nix.md) |
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In MoonBit this includes running `moon test -u` over a failing `inspect` snapshot without reading the diff, and deleting an assertion. When `moon test -u` fills a new empty `content=""`, check the filled value before keeping it.
+diff --git a/nodejs/SKILL.md b/nodejs/SKILL.md
+index f5a983e..af31cd8 100644
+--- a/nodejs/SKILL.md
++++ b/nodejs/SKILL.md
+@@ -12,3 +12,12 @@ description: Use when setting up Node.js and TypeScript tooling with pnpm 12, Vi
+ | Use sqlite-vec from Node.js or debug extension loading, vector rowids, or Vitest | [SQLite vector search](references/sqlite-vec/guide.md) |
+ 
+ Resolve scripts, workflow templates, and smoke projects relative to their guide directory.
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In Node.js projects this includes `.skip`, `.todo` or a leftover `.only`, `vitest -u`, `@ts-ignore`, `@ts-expect-error` or `as any` on a new type error, `eslint-disable`, a lowered coverage threshold, and `--passWithNoTests`.
+diff --git a/ocaml/SKILL-ja.md b/ocaml/SKILL-ja.md
+index acae2a2..7a8e6d3 100644
+--- a/ocaml/SKILL-ja.md
++++ b/ocaml/SKILL-ja.md
+@@ -21,4 +21,13 @@ CLI の出力と終了コード、コンパイラが拒否すべき例には Dun
+ 
+ 差分テストは Dune の依存グラフに任せる。フィクスチャとその import 先を依存として宣言し、サンドボックス内でその入力を読む。全テストを明示的に再実行するには `dune build --force @runtest` を使う。
+ 
++## チェックを正直に通す
++
++- 落ちているチェックは、チェック対象を直して通す。ユーザーに頼まれていない限り、テストの skip・削除・弱体化、アサーションや閾値の緩和、警告や lint の抑制、再生成したスナップショットの受け入れで通さない。
++- 期待出力を変える必要があるときは、差分を読み、各変更が正しい理由を書く。テスト対象のコードで再生成したスナップショットは、そのコードのバグも記録してしまう。
++- それでも通らなければ止まり、どのチェックが落ちたか、その出力、試したことを報告する。一部だけ実行した結果や skip した結果を合格として報告しない。
++- 新しいテストや変更したテストは、落ちうることを確かめる。挙動を一度壊してテストが落ちるのを見てから元に戻す。
++
++OCaml では、差分を読まない `dune promote`、新しい `[@warning "-N"]` 属性、QCheck の性質の無効化や試行回数の削減がこれに当たる。
++
+ [英語版](SKILL.md) · [移植元の日本語資料](https://github.com/mizchi/play-oxcaml/tree/687efe34d601faabc13d638f046a8335964a6b46)
+diff --git a/ocaml/SKILL.md b/ocaml/SKILL.md
+index 5f2cd6a..f7cd442 100644
+--- a/ocaml/SKILL.md
++++ b/ocaml/SKILL.md
+@@ -21,4 +21,13 @@ For a behavior change, use the cheapest test that observes it. Use Dune Cram for
+ 
+ Let Dune select which test actions to rerun from their declared dependencies. Give fixture-reading actions the full set of inputs, including imports, and run them against those inputs in a sandbox. For an explicit execution of the entire suite, use `dune build --force @runtest`.
+ 
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In OCaml this includes `dune promote` without reading the diff, a new `[@warning "-N"]` attribute, and a disabled or shrunk QCheck property.
++
+ Adapted from the [play-oxcaml playground at `687efe3`](https://github.com/mizchi/play-oxcaml/tree/687efe34d601faabc13d638f046a8335964a6b46). [日本語](SKILL-ja.md)
+diff --git a/python/SKILL.md b/python/SKILL.md
+index 252f4fd..3ec139d 100644
+--- a/python/SKILL.md
++++ b/python/SKILL.md
+@@ -10,3 +10,12 @@ Use the interpreter and dependency runner already pinned by the project. Run a h
+ - Keep helpers that ship with a skill executable by path from the target checkout. Resolve bundled resources from `Path(__file__).resolve().parent`; take input and output paths as arguments when they belong to the target project.
+ - Keep JSON or TSV output on stdout and diagnostics on stderr. Check schema versions, required fields, and numeric inputs before generating reports or touching an output file.
+ - Exercise CLI behavior in a temporary directory. Assert stdout or the output file and the exit code for a valid case and an invalid case. For a stdlib test module with a `unittest.main()` entry point, run `python3 path/to/test_script.py` from the checkout root and exercise the CLI once from another directory when paths matter.
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In Python this includes `pytest.mark.skip` or `xfail`, `# type: ignore`, `# noqa`, and a test that catches and discards the exception it should observe.
+diff --git a/rust/SKILL.md b/rust/SKILL.md
+index 352b9bb..495410c 100644
+--- a/rust/SKILL.md
++++ b/rust/SKILL.md
+@@ -18,3 +18,12 @@ Read the root `Cargo.toml`, `rust-toolchain.toml`, and the repository's check ta
+   ```
+ 
+ - Put Criterion benchmarks in the owning crate's `benches/` directory and declare the target with `harness = false`. Use `cargo bench -p <crate> --bench <name> -- --test` as a smoke check. Compare measurements with the same toolchain, profile, and features.
++
++## Passing checks honestly
++
++- Make a failing check pass by fixing what it checks. Do not skip, delete or weaken a test, loosen an assertion or threshold, silence a warning or lint, or accept a regenerated snapshot to get a pass, unless the user asked for that change.
++- When expected output must change, read the diff and say why each change is correct. A snapshot that the code under test regenerated also records that code's bugs.
++- If the check still fails, stop and report which check fails, its output, and what you tried. Do not report a partial or skipped run as a pass.
++- For a new or changed test, confirm that it can fail: break the behavior once, watch the test fail, then restore it.
++
++In Rust this includes `#[ignore]`, a new `#[allow(...)]`, dropping `-D warnings` or `--locked` from the gate, and accepting `insta` snapshots without review.
