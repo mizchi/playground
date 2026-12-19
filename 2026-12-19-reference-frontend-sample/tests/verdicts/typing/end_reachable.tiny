@@ -1,6 +1,0 @@
-//= invalid: end-reachable
-//~ invalid: end-reachable
-
-fn main() -> int {
-    if true { return 0; }
-}

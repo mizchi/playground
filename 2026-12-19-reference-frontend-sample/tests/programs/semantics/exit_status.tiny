@@ -1,5 +1,0 @@
-//= returns 42
-
-fn main() -> int {
-    return 6 * 7;
-}

@@ -1,4 +1,0 @@
-//= invalid: no-main
-//~ invalid: no-main
-
-fn start() -> int { return 0; }

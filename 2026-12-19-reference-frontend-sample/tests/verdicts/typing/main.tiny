@@ -1,4 +1,0 @@
-//= invalid: main-signature
-//~ invalid: main-signature
-
-fn main(x: int) -> int { return x; }

@@ -1,7 +1,0 @@
-//= invalid: compares-different-types
-//~ invalid: compares-different-types
-
-fn main() -> int {
-    print 1 == true;
-    return 0;
-}

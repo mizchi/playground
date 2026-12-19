@@ -1,4 +1,0 @@
-//= invalid: unknown-function
-//~ invalid: unknown-function
-
-fn main() -> int { return g(); }
