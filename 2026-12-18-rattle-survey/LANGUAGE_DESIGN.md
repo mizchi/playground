@@ -13,6 +13,7 @@
 - `tests/programs/orders/README.md`
 - `compiler/borrowck/README.md`
 - `logic/assembly/README.md`
+- §12 だけはバックエンドの文書 (§12 の冒頭に列挙)
 
 文書に書いていない理由を補った所には (推測) と付けた。
 
@@ -313,6 +314,117 @@ pub fn push(&mut self, value: T)
 - **`Mutex<T, Leveled>` のロック中は、すべての呼び出しが total でなければならない。** そのため、同じロックの再取得や、ロック中の `Waker` の起動・drop を、証明が捕まえる。
 - **panic のテキストは値を表示しない。** だから `unwrap` に `Debug` が要らない。
 
+## 12. 証明の対象 (MIR) と、検証付きのバックエンド
+
+ここは言語の外側の話だが、言語設計を強く縛っているので扱う。出典は次の文書。
+
+- `logic/semantics/README.md`
+- `docs/THREAT_MODEL.md`
+- `compiler/proving/statements/README.md`
+- `compiler/backend/README.md`
+- `compiler/backend/refinement/README.md`
+- `compiler/backend/passes/optimize/README.md`
+- `compiler/backend/codegen/common/interface/README.md`
+- `compiler/backend/codegen/optimizing/README.md`
+- `compiler/backend/codegen/optimizing/passes/README.md`
+
+### 12.1 なぜ MIR で証明するのか
+
+一番大きな理由は、**証明とコンパイルが同じ成果物を共有する**ことだ。`logic/semantics/README.md` の冒頭で、MIR は "the language that source is lowered to, proved in and compiled from" と定義されている。
+
+- **証明はソースではなく MIR について述べる。** front end の正しさは best effort で、一部のプログラムを黙って誤ってコンパイルする (`docs/THREAT_MODEL.md`)。その場合は「意図と違うプログラム」を検証したことになる。それでも証明は、front end が出した MIR については正しい。実行されるのはその MIR なので、バックエンドの定理とつながる。
+- **意味論を小さく保てる。** lifetime、drop、クロージャ、`Box`、アロケータ、`join` は MIR に持たせず、ライブラリに任せている。
+- **ジェネリクスを 1 回で証明できる。** MIR はジェネリクスをコピーせず、型・定数・witness を引数に取る。単相化後の IR や機械語で証明すると、インスタンスごとの証明になる。
+- **関数単位で証明できる。** 関数の意味は木で、呼び出しはその節点の 1 つにすぎない。そのため、関数の意味は他の関数本体に依存しない。
+- **target をパラメータにしている。** ポインタのサイズ、バイト順、アトミックの最大幅などは target が与える。
+- **1 つの意味論を 3 か所で共有する。** 証明器、バックエンドの定理、インタプリタが同じ意味論を使う。バックエンドは MIR インタプリタと突き合わせて fuzz されている (`docs/THREAT_MODEL.md`)。
+- (推測) **表層の構文を変えても論理側を触らずに済む。** `RELATED_WORK.md` が MIR (Rust RFC 1211)、MiniRust、Miri を挙げているように、Rust 系の検証研究の多くもこの水準で行われている。
+
+代償もある。
+
+- **front end は信頼する部品 (TCB) になる。** AI エージェントによる監査では、front end・foreign code 対応・契約に数十件のバグが見つかった (`docs/THREAT_MODEL.md`)。
+- **MIR の詳細が契約に漏れる。** MIR のフィールドには名前がないので、`x-mir` や `x-model` はフィールドの並び順で値を指す。フィールドを並べ替えると、これらが指す値も変わる。そのため `impl Model` を持つ型は public なフィールドを先に宣言しなければならない (`compiler/proving/statements/README.md`)。
+
+### 12.2 バックエンドの定理
+
+`compiler/backend/refinement/README.md` は `IsCompiledFrom` を次のように定める。
+
+- **内容:** 実行ファイルのどの fair run にも、MIR の fair run が対応する。各スレッドは同じシステムコールを同じ順で出し、同じ終わり方をする。実行は無限に続きうるので、安全性に加えて停止性とデッドロックがないことも保たれる。
+- **適用範囲:** fault しない MIR (検証済みのプログラム) に限る。foreign code を含むプログラムは対象外。
+- **前提:** x86-64/Linux のモデルを信頼する。そのモデルの Lean 版はテストされている。ほかに x86-64-v3 のプロセッサ、Linux 6.18、スレッドが飢餓にならないことを前提にする。
+- **限界:** スタックやテーブルの不足による abort は、どの呼び出しでも起きてよい。システムコールの結果として外界がどうなるかは扱わない。
+
+コード生成器は 3 つある。dev 用の `codegen/quick`、O3 用の `codegen/optimizing`、退避先の `codegen/baseline` だ。3 つは ABI・リンカ・定理 (`IsBuiltFrom`) を共有しているので、生成したコードを混ぜられる。`proved = False` のビルドはクレート単位でコンパイルされ、定理は付かない。
+
+dev ビルドは Cranelift と同じ「速いデバッグビルド」の役割を担っているが、それでも定理を保っている。(推測) Rattle がバックエンドまで自作した理由はここにある。
+
+### 12.3 Cranelift で同じことはできるか
+
+「同じこと」には 2 通りの読み方がある。
+
+| 読み方 | 実現性 | 得られるもの |
+|---|---|---|
+| CLIF を証明の対象にする | 不向き | CLIF は単相化済みの SSA で、型はマシン型、メモリ操作は生の load / store。所有権もゴーストもない。メモリ安全性を示すには生ポインタ上の分離論理が要り、ジェネリクスはインスタンスごとに証明することになる。§12.1 で挙げた利点がすべて裏返る |
+| Cranelift を MIR の後段バックエンドにする | すぐ作れる (rustc_codegen_cranelift と同じ形) | 「MIR では証明済み、機械語への変換は信頼する」水準になる。Rattle の分類では `proved = False` や foreign code を含むビルドと同じ扱いで、`IsCompiledFrom` は付かない |
+
+Cranelift 側の検証は進んでいるが、どれも部分的だ。 出典は [Crocus の論文](https://par.nsf.gov/biblio/10546563)、[`cranelift/isle/veri` の README](https://cocalc.com/github/bytecodealliance/wasmtime/blob/main/cranelift/isle/veri/README.md)、[Arrival の発表ページ](https://2025.splashcon.org/details/OOPSLA/69/Scaling-Instruction-Selection-Verification-against-Authoritative-ISA-Semantics)、[講義スライド](https://charlesaverill.github.io/teaching/Certified_Compilers.pdf) (2026-12-19 に Web 検索で確認)。
+
+- **Crocus (ASPLOS 2024):** ISLE の lowering rule を 1 本ずつ SMT で検証する。対象は aarch64 の Wasm 1.0 整数演算で、CVE を含む既知のバグ 3 件を再現した。各項に人が書いた仕様が要る。
+- **Arrival (OOPSLA 2025):** ベンダーが出している機械可読な ISA 仕様から検証用の仕様を導き、命令選択の検証を広げた。新しいバグも見つけている。
+- **regalloc2 の checker と Proof-Carrying Code (未確認、記憶による):** checker はレジスタ割り当ての結果を記号的に検査し、fuzzing で使われる。Proof-Carrying Code は Wasm のヒープ外アクセスがないことを確認する。
+- **turtle-rocq (2026 年の講義スライド):** CLIF を CompCert の Cminor に変換し、CompCert に後段を任せる提案。ただしその場合、コードを生成するのは Cranelift ではなくなる。
+
+足りないもの:
+
+- CLIF の完全な形式意味論
+- mid-end、レジスタ割り当て、命令エンコード、ABI、リンカ、ランタイムを通した合成
+- 停止性・並行性・システムコール列の保存
+
+(推測) 両者は目標が違う。Cranelift は複数のアーキテクチャへの対応とコンパイル速度を重視し、検証の主な目的は Wasm サンドボックスを破られないことに置いている。Rattle は対象を x86-64/Linux に絞り、停止性まで含めた振る舞い全体を保存する。
+
+### 12.4 形式化を前提にした最適化 IR: O3 の Mid と Low
+
+O3 は MIR を最適化したあと、Mid と Low という自前の IR を 2 つ通して x86-64 にする。そこから設計原則を拾う。この節のパスは `compiler/backend/codegen/` からの相対パス。
+
+1. **意味論を先に決め、小さくする。**
+   - Mid では、レジスタは 1 語を持つ。メモリは平坦なバイト列。
+   - 命令の効果は `nothing` / `set` / `havoc` / `write` の 4 種類だけ (`optimizing/ir/mid/specs/Meaning.antt`)。
+   - 未定義動作は stuck の 1 種類で、LLVM の undef / poison に当たる層はない。
+   - 外から分からないもの (関数の領域がどこにあるか、havoc が何を残すか、呼んだ先が何を返すか) は量化して扱う。NaN のビットのようにプロセッサが選ぶ値は、`Floats` というレコードの引数にまとめる (`optimizing/run/specs/Run.antt`)。
+2. **IR が 2 つでも、意味論と refinement は 1 つ。**
+   - Mid と Low は同じ意味論を共有し、すべてのパスが同じ `⊑` で語られる。
+   - lowering (MIR → Mid) と emission (Low → バイト列) の 2 つの半分は `Boundary` で接続する。間にはどんな refinement の連鎖を挟んでもよいことが、合成定理で示されている (`common/interface/README.md`)。
+3. **`⊑` は無限に続く実行も扱う。** ソースが無限に回り得るときだけ、ターゲットも無限に回ってよい。そのため「何もしないループを消す」最適化は、止まることを確かめられたときに限られる (`optimizing/passes/loops/src/counted.rt`)。
+4. **探索は信頼せず、検査器だけを証明する。**
+   - レジスタ割り当て `alloc` は信頼しない探索で、`check_alloc` が結果を検査する。Rideau & Leroy の検査方式に従う。
+   - `check_rename` と `check_reshape` は、名前の付け替えやブロックの変形を元の関数と照合する。
+   - `simplify` の各ステップは新しい関数を作り、検査に通ったときだけ採用する。任意のステージが失敗すれば取り消し、関数ごと baseline に回すこともできる。
+   - どこをインライン化するかはヒューリスティクスに任せている (`AreDerived`)。switch の lowering では LLVM の閾値を 3 つそのまま使っている (`optimizing/NOTICE`)。信頼しない部品なら、外から自由に借りられる。
+5. **スレッドをパスから見えなくする。** atomic・スレッドローカル・ポインタへの cast は「呼び出し」として扱い、同期点を呼び出しに限る。メモリモデルの複雑さは呼び出しの境界に閉じ込められ、各パスは逐次プログラムとして証明すればよい。
+6. **最適化を 2 層に分ける。**
+   - 型と構造が要る最適化は MIR から MIR への書き換えにする: 特殊化、インライン化、`promote` (スタック上の変数をローカルへ移す)、`split` (構造体をフィールドごとのローカルに分ける)。
+   - これらは `IsRewrite` と `optimizing_composes` によって `IsBuiltFrom` を保ち、どのバックエンドでも使える。
+   - 語単位の最適化 (GVN、ループの versioning、ベクトル化) は Mid で行う。
+7. **投機は「total line」で制御する。** stuck し得ない命令を total line と呼び、「早く実行しても消してもよい」とする。poison を使わず、投機してよい命令を分類で決めている。
+
+この設計の代償:
+
+- **値の寿命の情報が落ちる。** Mid は「この記憶域はもう終わった」と表せない。そのため、最後の store を消す最適化は 256 バイト以下の記憶域に限られる。意味論を小さくしたことの直接のコストだ。
+- **定理が弱めになる。**
+  - コンパイラは処理を断ってもよく、メモリ不足になっても止まらなくてもよい。
+  - 末尾呼び出しを jump にするので、O0 では abort する無限再帰が O3 では回り続ける。
+- **対象を絞っている。** ターゲットは x86-64-v3 だけで、語は 64 ビット固定。証明が及ばない構文や大きすぎる関数は baseline に回る。
+
+(推測) これを一般化すると、自前の IR は次の順で作るのがよい。
+
+1. 構文より先に、意味論の 5 点を決める: 値の領域 (語と平坦なバイト列か、型付きか)、未定義動作 (stuck だけか、poison も入れるか)、非決定性 (量化するか)、観測 (呼び出しと戻り、システムコール)、無限に続く実行の扱い。
+2. 意味論をインタプリタとして実装し、fuzz する。
+3. `⊑` を 1 つだけ定義し、合成定理を最初に証明する。
+4. パスは「信頼しない最適化器」と「検査器」の組で作る。検査器は最初は記号実行や SMT で済ませ、あとから証明に置き換えていける。
+5. 証明済みの単純な生成器を、必ず退避先として持つ。
+
+CompCert や CakeML は IR を多く積み、1 つ 1 つの変換を単純に保つ (記憶による)。Rattle は MIR・Mid・Low の 3 つに抑え、各パスの複雑さを検査器で吸収している。初期コストが低いのは後者だろう。
+
 ## 横断的なまとめ
 
 | パターン | 例 |
@@ -324,6 +436,8 @@ pub fn push(&mut self, value: T)
 | 選択を誰が持つかを型に決めさせる | `#[keyed_by]` 付きの型だけが impl を保持する |
 | 証明が契約の意味を変えられないようにする | 不透明な証明、マクロからの契約注入の禁止、名前の意味の固定 |
 | 信頼しない部品を明示する | 借用チェッカー、クロージャの推論、コンパイル時計算 |
+| 探索は信頼せず、検査器だけを証明する | レジスタ割り当てと `check_alloc`、`simplify` の各ステップ (§12.4) |
+| 難しい部分を境界に閉じ込める | スレッドは呼び出しでだけ同期する、意味論は MIR に 1 つ (§12) |
 | 先行研究を明記して借りる | `RELATED_WORK.md` が機能ごとに出典と「何を借りたか」を 1 行で書く |
 
 `RELATED_WORK.md` で各機能の出典をたどれる。
@@ -339,6 +453,8 @@ pub fn push(&mut self, value: T)
 | ポインタの provenance | MiniRust |
 | NaN のビットを選択として扱う | Rust の RFC 3514 |
 | 名前付き impl | Kahl & Scheffczyk |
+| レジスタ割り当ての検査 | Rideau & Leroy |
+| 2 つのメモリの間の関係、シミュレーション | CompCert、Concurrent CompCert |
 
 ## 主な参照先
 
@@ -354,4 +470,8 @@ pub fn push(&mut self, value: T)
 | 借用チェッカー | [`rattle/compiler/borrowck/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/borrowck/README.md) |
 | `asm fn` | [`rattle/logic/assembly/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/logic/assembly/README.md) |
 | 例 | [`cat`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/cat/src/main.rt), [`cancel`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/cancel/src/main.rt), [`keyed/in_order`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/keyed/in_order/src/main.rt) |
+| MIR の意味論 | [`rattle/logic/semantics/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/logic/semantics/README.md) |
+| 脅威モデル | [`rattle/docs/THREAT_MODEL.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) |
+| バックエンド | [`rattle/compiler/backend/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/README.md), [`rattle/compiler/backend/refinement/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md), [`rattle/compiler/backend/passes/optimize/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/passes/optimize/README.md) |
+| O3 の IR とパス | [`rattle/compiler/backend/codegen/optimizing/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/codegen/optimizing/README.md), [`rattle/compiler/backend/codegen/common/interface/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/codegen/common/interface/README.md), [`rattle/compiler/backend/codegen/optimizing/passes/README.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/codegen/optimizing/passes/README.md) |
 | 出典 | [`rattle/RELATED_WORK.md`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/RELATED_WORK.md) |
