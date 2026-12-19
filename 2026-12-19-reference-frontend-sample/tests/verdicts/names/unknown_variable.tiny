@@ -1,0 +1,9 @@
+//= invalid: unknown variable y
+//~ invalid: unknown variable y
+
+fn main() -> int {
+    if true {
+        let y = 1;
+    }
+    return y;   // y was declared in the block above
+}

@@ -1,0 +1,14 @@
+//= 7 -1 12 2 1 -2 -1 true false returns 0
+
+fn main() -> int {
+    print 3 + 4;
+    print 3 - 4;
+    print 3 * 4;
+    print 7 / 3;
+    print 7 % 3;
+    print -7 / 3;   // division truncates toward zero
+    print -7 % 3;   // and the remainder takes the dividend's sign
+    print 1 + 2 * 3 == 7;
+    print !(1 < 2);
+    return 0;
+}

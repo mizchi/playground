@@ -1,0 +1,6 @@
+//= invalid: expected `;`, found `}`
+//~ invalid: expected `;`, found `}`
+
+fn main() -> int {
+    return 0
+}

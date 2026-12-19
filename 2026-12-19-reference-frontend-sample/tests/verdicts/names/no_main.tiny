@@ -1,0 +1,4 @@
+//= invalid: there is no main
+//~ invalid: there is no main
+
+fn start() -> int { return 0; }

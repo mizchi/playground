@@ -1,0 +1,20 @@
+{
+  "name": "tiny-reference-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A tiny language with two front ends: a fast compiler and a reference written to be read",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node tests/run.ts",
+    "differential": "node tests/differential.ts 1000",
+    "typecheck": "tsc",
+    "check": "npm run typecheck && npm test && npm run differential"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,6 @@
+//= invalid: the end of a function is reachable
+//~ invalid: the end of a function is reachable
+
+fn main() -> int {
+    if true { return 0; }
+}

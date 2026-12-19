@@ -1,0 +1,4 @@
+//= invalid: main takes nothing and returns int
+//~ invalid: main takes nothing and returns int
+
+fn main(x: int) -> int { return x; }

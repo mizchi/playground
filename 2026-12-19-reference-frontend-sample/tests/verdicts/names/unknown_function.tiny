@@ -1,0 +1,4 @@
+//= invalid: unknown function g
+//~ invalid: unknown function g
+
+fn main() -> int { return g(); }
