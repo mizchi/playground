@@ -1,6 +1,6 @@
 # Rattle 調査メモ
 
-[anthropics/rattle](https://github.com/anthropics/rattle) (2026-12-17 公開, commit `3237c14` "Initial release") を読んで調べたメモ。読む順番のガイドは [READ_FIRST.md](READ_FIRST.md)、リポジトリから読み取れるエンジニアリングプラクティス (Bazel / Skill / テスト / ゲート / ドキュメント) の整理は [PRACTICES.md](PRACTICES.md)、仕様の書き方・AI エージェントの活用・エラーと開発体験・性能・設計記録・言語設計・資産の取り込み・形式モデルの整理は [PRACTICES-2.md](PRACTICES-2.md)、言語設計の視点で見た工夫は [LANGUAGE_DESIGN.md](LANGUAGE_DESIGN.md)、mizchi/skills との比較は [SKILLS_COMPARISON.md](SKILLS_COMPARISON.md)、その P1 提案「ズルの禁止」ブロックの草案は [ANTI_CHEAT_DRAFT.md](ANTI_CHEAT_DRAFT.md)。
+[anthropics/rattle](https://github.com/anthropics/rattle) (2026-12-17 公開, commit `3237c14` "Initial release") を読んで調べたメモ。読む順番のガイドは [READ_FIRST.md](READ_FIRST.md)、リポジトリから読み取れるエンジニアリングプラクティス (Bazel / Skill / テスト / ゲート / ドキュメント) の整理は [PRACTICES.md](PRACTICES.md)、仕様の書き方・AI エージェントの活用・エラーと開発体験・性能・設計記録・言語設計・資産の取り込み・形式モデルの整理は [PRACTICES-2.md](PRACTICES-2.md)、言語設計の視点で見た工夫は [LANGUAGE_DESIGN.md](LANGUAGE_DESIGN.md)、証明系 AnTT と Agda の比較は [ANTT.md](ANTT.md)、mizchi/skills との比較は [SKILLS_COMPARISON.md](SKILLS_COMPARISON.md)、その P1 提案「ズルの禁止」ブロックの草案は [ANTI_CHEAT_DRAFT.md](ANTI_CHEAT_DRAFT.md)。
 
 - 目的: Rattle という言語が何で、どう動き、何を保証し、何ができないのかを把握する
 - 方法: リポジトリを shallow clone してドキュメント・サンプル・ソース構成を読んだ
