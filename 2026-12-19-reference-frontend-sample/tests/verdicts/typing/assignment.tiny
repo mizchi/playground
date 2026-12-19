@@ -1,0 +1,8 @@
+//= invalid: an assignment changes a type
+//~ invalid: an assignment changes a type
+
+fn main() -> int {
+    let x = 1;
+    x = false;
+    return x;
+}

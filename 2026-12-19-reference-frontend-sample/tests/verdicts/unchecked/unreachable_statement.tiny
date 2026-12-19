@@ -1,0 +1,7 @@
+//= valid
+//~ invalid: a statement is unreachable
+
+fn main() -> int {
+    return 0;
+    print 1;
+}

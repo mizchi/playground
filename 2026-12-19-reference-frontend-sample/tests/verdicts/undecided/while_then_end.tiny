@@ -1,0 +1,9 @@
+//= undecided: the end of a function follows a `while` that may never end
+//~ valid
+
+// The compiler folds `1 < 2` to `true`, and knows the loop never ends.
+fn main() -> int {
+    while 1 < 2 {
+        print 0;
+    }
+}

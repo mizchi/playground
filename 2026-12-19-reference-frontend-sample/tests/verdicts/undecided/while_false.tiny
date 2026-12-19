@@ -1,0 +1,7 @@
+//= undecided: the end of a function follows a `while` that may never end
+//~ invalid: the end of a function is reachable
+
+// The compiler sees that this loop ends. The reference doesn't decide either way.
+fn main() -> int {
+    while false {}
+}
