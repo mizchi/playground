@@ -1,10 +1,36 @@
-# Tiny: 参照フロントエンドを持つ小さな言語
+# Tiny Rattle: 小さな Rattle のサンプルプロジェクト
+
+[Rattle](https://github.com/anthropics/rattle) が compiler を作り、検査しているやり方を、小さな言語 Tiny で真似たサンプルプロジェクトです。TypeScript で約 2,500 行あり、依存は開発時の `typescript` と `@types/node` だけです。
+
+これは Rattle の一部でも、Anthropic の公式なものでもありません。Rattle のコードは 1 行も使っておらず、Rattle のリポジトリの文書から読み取ったやり方を、一から書き直したものです。
+
+## 小さな Rattle として
+
+Rattle の中心は契約と証明ですが、Tiny Rattle にはどちらもありません。真似たのは、その周りにある作り方です。
+
+- 言語の意味を小さな spec に置き、2 つのフロントエンドがそれを共有する。
+- 読むための参照実装を持ち、その不完全さを一覧にする。
+- 探索は信頼せず、検査器だけを信頼する。
+- テストが空振りしないようにする。
+
+| Rattle | Tiny Rattle |
+|---|---|
+| `AGENTS.md` と `skills/rattle/SKILL.md`: エージェントは書く前に skill を読む | [AGENTS.md](AGENTS.md) と [skills/tiny/SKILL.md](skills/tiny/SKILL.md) |
+| `rattle/logic/semantics/`: MIR の意味論 | `spec/semantics.ts` (インタプリタ) と `spec/wellformed.ts` |
+| `rattle/compiler/`: Rattle で書いた本物のフロントエンド | `compiler/compile.ts` |
+| `rattle/reference/`: AnTT で書いた、読むための 2 つ目のフロントエンド | `reference/` |
+| `rattle/compiler/limits/`: compiler と参照実装が共有する上限 | `spec/limits.ts` |
+| 最適化パス: 探索 (`alloc`) と、証明済みの検査 (`check_alloc`) | `compiler/optimize.ts`、`compiler/allocate.ts`、`spec/check_slots.ts` |
+| `rattle/compiler/known/`: 一度検査したら失敗しないハンドル | `WellFormed` 型 |
+| `antt/docs/elaborator/codes/`: 宣言から生成するエラーコードの文書 | `spec/findings.ts`、`tools/codes.ts`、[ERRORS.md](ERRORS.md) |
+| `antt/tools/limit-ladder/` と `antt/tools/statement-faults/` | `tests/ladder.ts` と `tools/faults/` |
+| `rattle/tests/programs/variants.sh` と最適化の fuzz | `tests/variants.ts` と `tests/differential.ts` |
+
+言語 Tiny は `int` と `bool`、`let`・代入・`if`・`while`・`return`・`print`・関数呼び出しだけを持ちます。規則は [RULES.md](RULES.md) に、エラーコードは [ERRORS.md](ERRORS.md) にあります。
 
 ## 目的
 
-Rattle (anthropics/rattle) が compiler とその検査に使っているやり方を、小さな言語 Tiny で再現した見本です。約 2,500 行の TypeScript で書きました。依存は開発時の `typescript` と `@types/node` だけで、外の何も参照しないので、そのまま別のリポジトリに切り出せます (下の「切り出し方」)。
-
-中心にあるのは Rattle の `reference/` です。compiler とは別に、読むために書いた 2 つ目のフロントエンドで、不完全さを「検査しないこと」「既知の誤り」「判定しないプログラム」の一覧で示しています。そのうえで、Rattle の他の場所から次のやり方も取り入れました (「Rattle から取り入れたもの」)。
+Rattle の作り方を、全体を読み通せる大きさで動かして確かめることです。中心にあるのは Rattle の `reference/` です。compiler とは別に、読むために書いた 2 つ目のフロントエンドで、不完全さを「検査しないこと」「既知の誤り」「判定しないプログラム」の一覧で示しています。そのうえで、Rattle の他の場所から次のやり方も取り入れました (「Rattle から取り入れたもの」)。
 
 - エラーをコード付きのデータとして持ち、エラーコードの文書を宣言から生成する
 - 「あなたの誤り」と「上限に達した」を終了コードで分ける
@@ -14,8 +40,6 @@ Rattle (anthropics/rattle) が compiler とその検査に使っているやり�
 - 最適化では、探索は信頼せず、検査器だけを信頼する
 - 燃料でパスの数を絞り、原因のパスを特定する
 - 一度検査した MIR を型で区別する
-
-言語 Tiny は `int` と `bool`、`let`・代入・`if`・`while`・`return`・`print`・関数呼び出しだけを持ちます。規則は [RULES.md](RULES.md) に、エラーコードは [ERRORS.md](ERRORS.md) にあります。
 
 ## 構成
 
@@ -47,6 +71,8 @@ tools/
 bin/tiny.ts      check / mir / run の CLI
 RULES.md         言語の規則 (文章)
 ERRORS.md        エラーコードの一覧 (生成物)
+AGENTS.md        エージェントへの入口
+skills/tiny/     Tiny とそのテストの書き方、してはいけないこと
 ```
 
 ## 動かし方
@@ -186,15 +212,17 @@ Rattle の各ツールの README は「間違っていたら何が起きるか�
 
 Rattle にあって Tiny にないものもあります。stage0 (参照実装で compiler 自体をビルドすること)、意味論と証明系の結び付け、mounts による spec の共有、パスや検査器の証明です。Tiny の `check_slots` は証明されておらず、読んで信じるしかありません。
 
-## 切り出し方
+## 由来と切り出し
 
-このディレクトリだけを履歴ごと別のリポジトリにするには、playground のルートで次を実行します。
+このプロジェクトは、mizchi/playground の `2026-12-19-reference-frontend-sample/` で作りました。Rattle の調査メモ (同じ playground の `2026-12-18-rattle-survey/`) と並行して育てたもので、履歴ごと別のリポジトリに切り出せるように、外の何も参照していません。切り出すには、playground のルートで次を実行します。
 
 ```bash
-git subtree split --prefix=2026-12-19-reference-frontend-sample -b tiny-reference-frontend
+git subtree split --prefix=2026-12-19-reference-frontend-sample -b tiny-rattle
 ```
 
-できたブランチ `tiny-reference-frontend` を新しいリポジトリに push すれば、ルートの `.github/workflows/check.yml` が CI として動きます (playground の中では動きません)。
+`.github/workflows/check.yml` は、切り出した後のリポジトリでだけ CI として動きます。
+
+ライセンスはまだ決めていません。
 
 ## 次に試すこと
 
