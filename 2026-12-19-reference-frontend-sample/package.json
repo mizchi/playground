@@ -1,8 +1,8 @@
 {
-  "name": "tiny-reference-frontend",
+  "name": "tiny-rattle",
   "version": "0.1.0",
   "private": true,
-  "description": "A tiny language with two front ends: a fast compiler and a reference written to be read",
+  "description": "A small, unofficial sample project that copies how Rattle builds and checks its compiler, on a tiny language",
   "type": "module",
   "engines": {
     "node": ">=22.18"
