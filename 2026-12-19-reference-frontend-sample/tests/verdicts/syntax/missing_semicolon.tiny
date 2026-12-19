@@ -1,6 +1,0 @@
-//= invalid: expected-token
-//~ invalid: expected-token
-
-fn main() -> int {
-    return 0
-}

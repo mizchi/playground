@@ -1,8 +1,0 @@
-reference-swaps-and-or	cases,variants,differential
-reference-let-sees-itself	cases,variants
-compiler-greater-unswapped	cases,differential
-compiler-limit-hides-function	ladder
-fold-keeps-stale-constant	cases,differential
-allocate-ignores-loops	check
-check-slots-accepts-all	nobody
-allocate-ignores-loops+check-slots-accepts-all	cases,differential

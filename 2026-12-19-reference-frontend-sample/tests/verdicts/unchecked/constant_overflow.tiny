@@ -1,8 +1,0 @@
-//= valid
-//~ invalid: constant-overflow
-
-// The compiler folds constants and refuses an overflow. The reference doesn't
-// check it, so it accepts the program, and what it says of it means nothing.
-fn main() -> int {
-    return 2147483647 + 1;
-}

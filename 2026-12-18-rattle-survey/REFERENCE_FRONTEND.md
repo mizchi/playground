@@ -128,9 +128,9 @@ README は不完全さを 3 つの一覧で公開しています。
 7. **「飛ばしたから通った」を失敗として数える。** 部分的に受理する実装を試験するときの落とし穴です。
 8. **重いビルドはケースを束ねて 1 回にする。** 入力で分岐する `main` を生成します。
 
-## 8. 小さな見本リポジトリ: `2026-12-19-reference-frontend-sample/`
+## 8. 小さな見本リポジトリ: [mizchi/tiny-rattle](https://github.com/mizchi/tiny-rattle)
 
-上のやり方を、後で別のリポジトリに切り出せる大きさで再現したものを、この playground の `2026-12-19-reference-frontend-sample/` に置きました。そのディレクトリは他の実験を何も参照せず、README に `git subtree split` での切り出し手順があります。
+上のやり方を小さく再現したものを、最初はこの playground の `2026-12-19-reference-frontend-sample/` で作り、その後 `git subtree split` で履歴ごと [mizchi/tiny-rattle](https://github.com/mizchi/tiny-rattle) に切り出しました。playground 側のディレクトリにはリンクだけを残しています。以下の数字と構成は切り出した時点のものです。
 
 - **言語:** Tiny (`int` / `bool`、`let`・代入・`if`・`while`・`return`・`print`・関数)。TypeScript で書き、Node 22.18 以上でそのまま実行します。
 - **共有する仕様 (`spec/`):** 構文解析器、MIR の形、MIR のインタプリタ (未定義動作と燃料切れを区別する)、MIR の整形式検査。
@@ -164,7 +164,7 @@ Rattle にあって見本にないものは、stage0 (参照実装で compiler �
 | 燃料による原因パスの特定 | 最適化の fuzz: 「A program is optimized with fuel for no pass, then for one, and so on. So the first budget that gives another result names the pass at fault.」 | `optimize(mir, fuel)` と `tests/differential.ts` |
 | `known` | 一度検査し、以降の読み手が失敗しないハンドルを返す | `WellFormed` 型 (`spec/wellformed.ts` の `check` だけが作る) |
 
-結果は見本の README にまとめました。分かったことは次のとおりです。
+結果は [mizchi/tiny-rattle の README](https://github.com/mizchi/tiny-rattle#結果) にまとめました。分かったことは次のとおりです。
 
 - **故障の埋め込みは、テストの穴をすぐに見つけた。** 8 個の故障のうち、最初の版では `fold` が古い定数を覚えたままにする故障を誰も見つけませんでした。同じブロックで書き直されたローカル変数を読むケースも、そういうプログラムを作る生成器もなかったからです。ケースと生成器を足すと、差分テストは 1,000 本中 134 本で違いを出し、燃料による特定はすべてで `fold` を名指ししました。
 - **上限から「誤り」になる道は、limit ladder でしか見つからなかった。** ケースも差分テストも既定の上限で走るからです。Rattle がこのツールを別に持つ理由が分かります。

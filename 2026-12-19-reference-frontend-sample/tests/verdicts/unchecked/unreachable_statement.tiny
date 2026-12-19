@@ -1,7 +1,0 @@
-//= valid
-//~ invalid: unreachable-statement
-
-fn main() -> int {
-    return 0;
-    print 1;
-}

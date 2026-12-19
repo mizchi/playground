@@ -1,7 +1,0 @@
-//= invalid: expected-name
-//~ invalid: expected-name
-
-fn main() -> int {
-    let while = 1;
-    return 0;
-}

@@ -1,6 +1,0 @@
-//= invalid: expected-type
-//~ invalid: expected-type
-
-fn main() -> u8 {
-    return 0;
-}

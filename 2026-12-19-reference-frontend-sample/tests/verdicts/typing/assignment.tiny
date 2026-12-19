@@ -1,8 +1,0 @@
-//= invalid: assignment-changes-type
-//~ invalid: assignment-changes-type
-
-fn main() -> int {
-    let x = 1;
-    x = false;
-    return x;
-}
