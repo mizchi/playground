@@ -1,7 +1,16 @@
-// Which MIR is well formed. The reference checks its own output with this,
-// and the tests check the compiler's.
+// Which MIR is well formed. `check` is the one way to get a `WellFormed`, and
+// the interpreter and the optimizer take nothing else. So they read MIR that
+// has been checked once, and don't check it again.
 
 import type { Body, Mir, Operand, Rvalue, Ty } from './mir.ts';
+
+declare const checked: unique symbol;
+export type WellFormed = Mir & { readonly [checked]: true };
+
+export function check(mir: Mir): { ok: true; mir: WellFormed } | { ok: false; problems: string[] } {
+  const found = problems(mir);
+  return found.length ? { ok: false, problems: found } : { ok: true, mir: mir as WellFormed };
+}
 
 export function problems(mir: Mir): string[] {
   const found: string[] = [];

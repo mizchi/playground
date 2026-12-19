@@ -1,4 +1,4 @@
-//= invalid: there is no main
-//~ invalid: there is no main
+//= invalid: no-main
+//~ invalid: no-main
 
 fn start() -> int { return 0; }

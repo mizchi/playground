@@ -1,5 +1,5 @@
 //= valid
-//~ invalid: a constant overflows
+//~ invalid: constant-overflow
 
 // The compiler folds constants and refuses an overflow. The reference doesn't
 // check it, so it accepts the program, and what it says of it means nothing.

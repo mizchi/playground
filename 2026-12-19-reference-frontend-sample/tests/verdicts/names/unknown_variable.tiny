@@ -1,5 +1,5 @@
-//= invalid: unknown variable y
-//~ invalid: unknown variable y
+//= invalid: unknown-variable
+//~ invalid: unknown-variable
 
 fn main() -> int {
     if true {

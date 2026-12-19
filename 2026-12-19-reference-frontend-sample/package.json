@@ -9,9 +9,13 @@
   },
   "scripts": {
     "test": "node tests/run.ts",
+    "variants": "node tests/variants.ts",
+    "ladder": "node tests/ladder.ts",
     "differential": "node tests/differential.ts 1000",
+    "errors": "node tools/codes.ts --check",
     "typecheck": "tsc",
-    "check": "npm run typecheck && npm test && npm run differential"
+    "check": "npm run typecheck && npm run errors && npm test && npm run variants && npm run ladder && npm run differential",
+    "faults": "node tools/faults/run.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

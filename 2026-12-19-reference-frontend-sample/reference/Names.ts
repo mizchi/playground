@@ -2,6 +2,7 @@
 // RULES.md, "Names", says the same in prose.
 
 import type { BinaryOp, Expr, FnDecl, Pos, Program, Stmt, Type } from '../spec/syntax.ts';
+import { finding } from '../spec/findings.ts';
 import { invalid } from './Failures.ts';
 
 // A variable is a number, counted from 0 in each function. Parameters come first.
@@ -40,10 +41,10 @@ export function resolve(program: Program): Resolved {
   const fns = new Map<string, NFn>();
   const declared = new Set<string>();
   for (const f of program.fns) {
-    if (declared.has(f.name)) throw invalid('a function is defined twice', f.pos);
+    if (declared.has(f.name)) throw invalid(finding('function-defined-twice', { name: f.name }, f.pos));
     declared.add(f.name);
   }
-  if (!declared.has('main')) throw invalid('there is no main');
+  if (!declared.has('main')) throw invalid(finding('no-main', {}));
   for (const f of program.fns) fns.set(f.name, resolveFn(f, declared));
   return { fns };
 }
@@ -58,7 +59,7 @@ function resolveFn(f: FnDecl, functions: Set<string>): NFn {
 
   const outermost: Scope = new Map();
   for (const p of f.params) {
-    if (outermost.has(p.name)) throw invalid('a parameter is named twice', p.pos);
+    if (outermost.has(p.name)) throw invalid(finding('parameter-named-twice', { name: p.name }, p.pos));
     declare(outermost, p.name);
   }
 
@@ -68,7 +69,7 @@ function resolveFn(f: FnDecl, functions: Set<string>): NFn {
       const v = scopes[i].get(name);
       if (v !== undefined) return v;
     }
-    throw invalid(`unknown variable ${name}`, pos);
+    throw invalid(finding('unknown-variable', { name }, pos));
   };
 
   const expr = (scopes: Scope[], e: Expr): NExpr => {
@@ -81,7 +82,7 @@ function resolveFn(f: FnDecl, functions: Set<string>): NFn {
       case 'binary':
         return { kind: 'binary', op: e.op, left: expr(scopes, e.left), right: expr(scopes, e.right), pos: e.pos };
       case 'call':
-        if (!functions.has(e.callee)) throw invalid(`unknown function ${e.callee}`, e.pos);
+        if (!functions.has(e.callee)) throw invalid(finding('unknown-function', { name: e.callee }, e.pos));
         return { kind: 'call', fn: e.callee, args: e.args.map((a) => expr(scopes, a)), pos: e.pos };
     }
   };

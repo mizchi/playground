@@ -1,0 +1,6 @@
+//= invalid: literal-too-large
+//~ invalid: literal-too-large
+
+fn main() -> int {
+    return 2147483648;
+}

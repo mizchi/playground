@@ -1,13 +1,17 @@
-// Differential testing: random programs through both front ends, compared by
-// what their MIR does. Usage: node tests/differential.ts [COUNT] [SEED]
+// Differential testing: random programs through both front ends, and through
+// the optimizer, compared by what their MIR does.
+// Usage: node tests/differential.ts [COUNT] [SEED]
+//
+// Where the optimized MIR differs, it runs the passes again with fuel for one,
+// then two, and so on, and names the first pass whose budget changes the result.
 //
 // The generator calls only a function that prints nothing, so the order of a
 // comparison's operands can't show. The known fault about `>` is in
 // tests/programs/faults/ instead.
 
-import { CompileError, compile } from '../compiler/compile.ts';
-import { reference, show } from '../reference/index.ts';
+import { PASSES } from '../compiler/optimize.ts';
 import { render, run } from '../spec/semantics.ts';
+import { byCompiler, byReference, optimized, outcome } from './fronts.ts';
 
 const count = Number(process.argv[2] ?? 500);
 let seed = Number(process.argv[3] ?? 1);
@@ -57,6 +61,8 @@ fn main() -> int {
   let a = ${int(d(), [])};
   let b = ${int(d(), ['a'])};
   let c = ${int(d(), ['a', 'b'])};
+  a = ${int(d())};
+  print a;
   print ${bool(d())};
   if ${bool(d())} { a = ${int(d())}; print a; } else { print ${bool(d())}; }
   let i = 0;
@@ -72,30 +78,41 @@ fn main() -> int {
 
 const tally = { compared: 0, refused: 0, undefined: 0 };
 const differences: string[] = [];
+const notes: string[] = [];
 for (let n = 0; n < count; n++) {
   const source = program();
-  let mir;
-  try {
-    mir = compile(source);
-  } catch (e) {
-    if (!(e instanceof CompileError)) throw e;
+  const c = byCompiler(source);
+  if (!c.mir) {
+    if (!c.text.startsWith('invalid')) differences.push(`${source}\nthe compiler says ${c.text}`);
     tally.refused++; // a constant overflowed, or divided by zero
-    const r = reference(source);
-    if (r.kind === 'refused' && r.failure.kind === 'internal_error') differences.push(`${source}\nthe reference has an internal error`);
+    const r = byReference(source);
+    if (r.text.startsWith('internal_error')) differences.push(`${source}\nthe reference has an internal error`);
     continue;
   }
-  const expected = run(mir);
+  const expected = run(c.mir);
   // An undefined run may do anything, so it has nothing to compare.
   if (expected.kind !== 'returned') { tally.undefined++; continue; }
-  const r = reference(source);
-  if (r.kind === 'refused') { differences.push(`${source}\nthe reference says ${show(r.failure)}`); continue; }
-  const found = run(r.value);
   tally.compared++;
-  if (render(found) !== render(expected)) {
-    differences.push(`${source}\ncompiler:  ${render(expected)}\nreference: ${render(found)}`);
+  const want = render(expected);
+
+  const r = byReference(source);
+  if (!r.mir) differences.push(`${source}\nthe reference says ${r.text}`);
+  else if (outcome(r.mir) !== want) differences.push(`${source}\ncompiler:  ${want}\nreference: ${outcome(r.mir)}`);
+
+  const o = optimized(c.mir, undefined, notes);
+  const got = o.mir ? outcome(o.mir) : o.text;
+  if (got !== want) {
+    // The first budget of passes that changes the result names the pass at fault.
+    let fuel = 1;
+    for (; fuel < PASSES.length; fuel++) {
+      const partly = optimized(c.mir, fuel);
+      if ((partly.mir ? outcome(partly.mir) : partly.text) !== want) break;
+    }
+    differences.push(`${source}\nthe pass at fault: ${PASSES[fuel - 1].name}\nunoptimized: ${want}\noptimized:   ${got}`);
   }
 }
 
 for (const d of differences) console.log(d, '\n---');
-console.log(`${count} programs: ${tally.compared} compared, ${tally.refused} refused by the compiler, ${tally.undefined} undefined, ${differences.length} differences`);
+console.log(`${count} programs: ${tally.compared} compared, ${tally.refused} refused by the compiler, ${tally.undefined} undefined, ${differences.length} differences, ${notes.length} notes from the optimizer`);
+for (const n of notes.slice(0, 5)) console.log(`note: ${n}`);
 process.exit(differences.length ? 1 : 0);

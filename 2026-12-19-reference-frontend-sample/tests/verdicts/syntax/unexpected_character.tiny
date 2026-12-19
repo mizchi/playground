@@ -1,0 +1,6 @@
+//= invalid: unexpected-character
+//~ invalid: unexpected-character
+
+fn main() -> int {
+    return 1 # 2;
+}

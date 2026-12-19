@@ -1,5 +1,5 @@
 //= valid
-//~ invalid: a statement is unreachable
+//~ invalid: unreachable-statement
 
 fn main() -> int {
     return 0;

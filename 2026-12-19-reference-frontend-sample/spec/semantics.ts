@@ -1,7 +1,8 @@
 // What MIR means, as an interpreter. Tests compare front ends by running
 // their MIR here, never by comparing MIR text.
 
-import type { Body, Mir, Operand, Rvalue, Value } from './mir.ts';
+import type { Operand, Rvalue, Value } from './mir.ts';
+import type { WellFormed } from './wellformed.ts';
 
 export type Outcome =
   | { kind: 'returned'; value: Value; output: string[] }
@@ -51,12 +52,12 @@ export function binary(op: string, a: Value, b: Value): Value {
   throw new Error(`no operator ${op}`);
 }
 
-export function run(mir: Mir, fuel = 1_000_000): Outcome {
+// It takes only checked MIR, so it doesn't look for missing functions, blocks or locals.
+export function run(mir: WellFormed, fuel = 1_000_000): Outcome {
   const output: string[] = [];
 
   const call = (name: string, args: Value[], depth: number): Value => {
-    const body: Body | undefined = mir.fns[name];
-    if (!body) throw undefinedBehavior(`no function ${name}`);
+    const body = mir.fns[name];
     if (depth > MAX_DEPTH) throw new Stop('out_of_fuel');
     const locals: (Value | undefined)[] = body.locals.map(() => undefined);
     args.forEach((v, i) => { locals[i] = v; });

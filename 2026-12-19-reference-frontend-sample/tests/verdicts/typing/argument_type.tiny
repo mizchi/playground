@@ -1,0 +1,5 @@
+//= invalid: argument-type
+//~ invalid: argument-type
+
+fn f(x: int, b: bool) -> int { return x; }
+fn main() -> int { return f(1, 2); }

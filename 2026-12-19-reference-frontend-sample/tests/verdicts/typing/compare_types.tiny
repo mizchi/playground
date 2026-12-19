@@ -1,5 +1,5 @@
-//= invalid: `==` compares values of different types
-//~ invalid: `==` compares values of different types
+//= invalid: compares-different-types
+//~ invalid: compares-different-types
 
 fn main() -> int {
     print 1 == true;

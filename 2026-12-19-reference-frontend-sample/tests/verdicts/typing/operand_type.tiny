@@ -1,0 +1,6 @@
+//= invalid: operand-type
+//~ invalid: operand-type
+
+fn main() -> int {
+    return 1 + true;
+}
