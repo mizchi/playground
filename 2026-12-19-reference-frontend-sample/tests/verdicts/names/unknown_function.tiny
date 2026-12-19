@@ -1,4 +1,4 @@
-//= invalid: unknown function g
-//~ invalid: unknown function g
+//= invalid: unknown-function
+//~ invalid: unknown-function
 
 fn main() -> int { return g(); }

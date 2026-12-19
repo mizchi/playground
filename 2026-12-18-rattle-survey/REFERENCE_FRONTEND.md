@@ -1,6 +1,6 @@
 # Rattle の参照フロントエンド (`rattle/reference/`)
 
-Rattle には、Rattle で書いた本物のフロントエンド (`rattle/compiler/`) とは別に、AnTT で書いた 2 つ目のフロントエンドがあります。ソースを MIR に訳すもので、`rattle/reference/` にあります。この文書では、それが何のためにあり、どう作られ、どう試験されているかを読み、そこから学べることを整理します。最後に、同じやり方を約 1,500 行で再現した小さな見本リポジトリを紹介します。見本は後で別のリポジトリに切り出せるように作りました。
+Rattle には、Rattle で書いた本物のフロントエンド (`rattle/compiler/`) とは別に、AnTT で書いた 2 つ目のフロントエンドがあります。ソースを MIR に訳すもので、`rattle/reference/` にあります。この文書では、それが何のためにあり、どう作られ、どう試験されているかを読み、そこから学べることを整理します。最後に、同じやり方を小さく再現した見本リポジトリ (最初は約 1,500 行、§9 の追加後は約 2,500 行) と、その後 Rattle の他の場所から見本に取り入れたものを紹介します。見本は後で別のリポジトリに切り出せるように作りました。
 
 調べた版は commit `3237c14` です。PRACTICES-2.md §5.1 (「素直な参照フロントエンドを持つ」) と §3.5 (bootstrap) で短く触れたものを、ここで掘り下げます。
 
@@ -145,9 +145,31 @@ README は不完全さを 3 つの一覧で公開しています。
 
 一覧を残すための仕込みもあります。参照実装は定数畳み込みの規則を持たず、関数の終わりより前に `while` がある場合は `undecided` を返します。また、`a > b` を `b < a` と書き換えるときに `b` を先に評価する誤りを、既知の誤りとして 1 つ残しています。
 
-結果は、26 ケースで失敗 0、差分テスト 1,000 本で違い 0 です (比べられたのは 539 本。compiler が拒否した 212 本と、実行が未定義になった 249 本は比べていません)。作る途中で、短絡評価のケースが両方の実装に共通するバグを見つけました (`print a && b` の `print` が分岐前のブロックに積まれていた)。差分テストでも違いとして出ましたが、それは参照実装の壊れ方が compiler と違ったからにすぎません。手で書いた期待値も要ることを示す例になりました。
+最初の版の結果は、26 ケースで失敗 0、差分テスト 1,000 本で違い 0 です (比べられたのは 539 本。compiler が拒否した 212 本と、実行が未定義になった 249 本は比べていません)。作る途中で、短絡評価のケースが両方の実装に共通するバグを見つけました (`print a && b` の `print` が分岐前のブロックに積まれていた)。差分テストでも違いとして出ましたが、それは参照実装の壊れ方が compiler と違ったからにすぎません。手で書いた期待値も要ることを示す例になりました。
 
 Rattle にあって見本にないものは、stage0 (参照実装で compiler 自体をビルドすること)、意味論と証明系の結び付け、mounts です。逆に乱数の差分テストは、Rattle の `reference/` の文書には出てこず、見本で足したものです。
+
+## 9. その後 Tiny に取り入れたもの
+
+参照フロントエンドの外からも、Tiny の大きさで試せるやり方を探しました。対象は AnTT のツール群、最適化パス、`known`、テストのスクリプトです。見つけたものは 2026-12-19 に見本に入れました。どれも PRACTICES.md §2、PRACTICES-2.md §3、PRACTICES-3.md §5 で短く触れたものですが、ここでは元の文書を読み直し、仕組みを確かめてから入れています。
+
+| Rattle のやり方 | 元の文書で確かめたこと | Tiny での形 |
+|---|---|---|
+| エラーをデータとして持つ | 「What AnTT KNEW when it made a message stays a value」。コードは一意で改名しない。advice は命令文 1 つで、それだけで意味が通り、先に出す (「"take it out" … open a message with a riddle」) | `spec/findings.ts` (23 個のコード) |
+| コードの文書を生成する | `antt/docs/elaborator/codes/` は `codes.py --write` が宣言から作り、`devloop.sh` は食い違うと落ちる。ページは種類ごとに分ける | `tools/codes.ts` が ERRORS.md を作り、`npm run errors` が食い違いを落とす |
+| limit-ladder | 終了コードは 0 = 受理、1 = 拒否、3 = 上限。「"Refused" has to be true at every larger limit」なので、受理されるテキストは小さい上限で 0 か 3 にしかならない。上限で止まった宣言に依存する宣言が「作者を責める言葉で」拒否される故障を見つけた | `tests/ladder.ts`。同じ道を故障として埋めると、梯子だけが見つけた |
+| statement-faults | 写しに故障を全部埋め、環境変数で 1 つずつ有効にする。誰が見たかを `expected.tsv` と比べ、最後の行は GREEN / RED / LOUD / COULD NOT RUN。ゲートは `--self-test` だけを走らせ、本番は夜に回す | `tools/faults/` は故障ごとに写しを作る。故障なしの対照が全部通ることを先に確かめる |
+| 壊した変種と無害な双子 | `variants.sh`: 「Checks that each broken variant fails for its own reason, and that a harmless edit beside it still proves」 | `tests/variants.ts` (7 組) |
+| 探索を信頼しない | 最適化パスの README: 「Searches aren't trusted. Most passes search, and then a proved check accepts or refuses what they found」。`alloc` は信頼しない探索で、`check_alloc` が検査する | `compiler/allocate.ts` (線形走査) と `spec/check_slots.ts` (生存解析で干渉を調べる) |
+| 燃料による原因パスの特定 | 最適化の fuzz: 「A program is optimized with fuel for no pass, then for one, and so on. So the first budget that gives another result names the pass at fault.」 | `optimize(mir, fuel)` と `tests/differential.ts` |
+| `known` | 一度検査し、以降の読み手が失敗しないハンドルを返す | `WellFormed` 型 (`spec/wellformed.ts` の `check` だけが作る) |
+
+結果は見本の README にまとめました。分かったことは次のとおりです。
+
+- **故障の埋め込みは、テストの穴をすぐに見つけた。** 8 個の故障のうち、最初の版では `fold` が古い定数を覚えたままにする故障を誰も見つけませんでした。同じブロックで書き直されたローカル変数を読むケースも、そういうプログラムを作る生成器もなかったからです。ケースと生成器を足すと、差分テストは 1,000 本中 134 本で違いを出し、燃料による特定はすべてで `fold` を名指ししました。
+- **上限から「誤り」になる道は、limit ladder でしか見つからなかった。** ケースも差分テストも既定の上限で走るからです。Rattle がこのツールを別に持つ理由が分かります。
+- **信頼する検査器の故障は、単独では何のテストにも出ない。** `check_slots` が何でも受理する故障は「誰も見つけない」に入りました。探索も誤ったときに初めて誤ったコードになります。Rattle が検査器を証明し、探索を証明しない理由を、裏から確かめた形です。
+- **探索の故障は速度にしか効かない。** ループを無視する割り当ては検査器に拒否され、最適化を諦めるだけでした。PRACTICES-2.md §4.5 の「a stale or wrong one costs only speed」と同じ構図です。
 
 ## 参照
 
@@ -160,3 +182,10 @@ Rattle にあって見本にないものは、stage0 (参照実装で compiler �
 - [rattle/reference/src/Prelude/Failures.antt](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/src/Prelude/Failures.antt)
 - [rattle/reference/src/Types.antt](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/src/Types.antt)
 - [rattle/README.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) (bootstrap の段階)
+- [antt/tools/limit-ladder/README.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/tools/limit-ladder/README.md)
+- [antt/tools/statement-faults/README.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/tools/statement-faults/README.md)
+- [antt/docs/elaborator/codes/README.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/docs/elaborator/codes/README.md) と [messages-as-data.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/docs/elaborator/messages-as-data.md)
+- [rattle/compiler/backend/codegen/optimizing/passes/README.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/codegen/optimizing/passes/README.md)
+- [rattle/compiler/backend/passes/optimize/tests/fuzz/src/main.rt](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/passes/optimize/tests/fuzz/src/main.rt)
+- [rattle/tests/programs/variants.sh](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/variants.sh)
+- [rattle/compiler/known/README.md](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/known/README.md)

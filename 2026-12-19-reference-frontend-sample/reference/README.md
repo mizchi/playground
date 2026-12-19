@@ -21,7 +21,9 @@ compiler との約束は 1 つだけです。**compiler が受理するプログ
 | `&&` と `||` の評価 | [Elaboration.ts](Elaboration.ts) | `valueOf` の `&&` |
 | 式の評価順 | [Elaboration.ts](Elaboration.ts) | `valueOf` |
 | `return` の後の文 | [Elaboration.ts](Elaboration.ts) | `stmt` の `return` |
-| 出力の自己検査 | [../spec/wellformed.ts](../spec/wellformed.ts) | `problems` |
+| 出力の自己検査 | [../spec/wellformed.ts](../spec/wellformed.ts) | `check` |
+| 拒否の理由 (コードとフィールド) | [../spec/findings.ts](../spec/findings.ts) | `FINDINGS` |
+| 上限 | [../spec/limits.ts](../spec/limits.ts) と [Typing.ts](Typing.ts) | `DEFAULT_LIMITS` / `infer` の `fuel` |
 
 ## 検査しないこと
 
@@ -39,6 +41,6 @@ compiler が拒否する次のプログラムを、参照実装は受理しま�
 
 ## 判定しないプログラム
 
-`Failures.ts` の失敗のうち、プログラムが誤りだと言うのは `invalid` だけです。`no_fuel` は式の入れ子が `FUEL` (64) より深いこと、`internal_error` はこの実装のバグ (出力した MIR が `wellformed` を通らなかったなど) です。`undecided` は、規則が短く書けないか、まだ書いていないことを表し、次の場合に出ます。
+`Failures.ts` の失敗のうち、プログラムが誤りだと言うのは `invalid` だけで、[../ERRORS.md](../ERRORS.md) のコードを 1 つ持ちます。`no_fuel` は `spec/limits.ts` の上限 (式の深さ `depth`、構文解析の入れ子 `nesting`) に達したことで、compiler も同じ上限に従います。`internal_error` はこの実装のバグ (出力した MIR が `wellformed` を通らなかったなど) です。`undecided` は、規則が短く書けないか、まだ書いていないことを表し、次の場合に出ます。
 
 - the end of a function follows a `while` that may never end — compiler は条件を定数に畳み込み、`while 1 < 2` が終わらないことを知っている。畳み込みの規則を参照実装に書くと読む量が増えるので、関数の終わりより前に `while` があり、`return` で終わることを示せないときは判定しない。

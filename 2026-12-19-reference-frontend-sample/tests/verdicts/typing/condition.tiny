@@ -1,5 +1,5 @@
-//= invalid: a condition is not a bool
-//~ invalid: a condition is not a bool
+//= invalid: condition-not-bool
+//~ invalid: condition-not-bool
 
 fn main() -> int {
     if 1 { return 0; }

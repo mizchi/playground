@@ -11,5 +11,5 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true
   },
-  "include": ["spec", "compiler", "reference", "tests", "bin"]
+  "include": ["spec", "compiler", "reference", "tests", "bin", "tools"]
 }

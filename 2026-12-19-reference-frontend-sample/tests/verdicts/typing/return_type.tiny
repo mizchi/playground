@@ -1,0 +1,6 @@
+//= invalid: return-type
+//~ invalid: return-type
+
+fn main() -> int {
+    return true;
+}

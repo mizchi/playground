@@ -2,7 +2,9 @@
 // RULES.md, "Types" and "Functions", says the same in prose.
 
 import type { BinaryOp, Pos, Type } from '../spec/syntax.ts';
-import { FUEL, invalid, noFuel, undecided } from './Failures.ts';
+import { finding } from '../spec/findings.ts';
+import type { Limits } from '../spec/limits.ts';
+import { invalid, noFuel, undecided } from './Failures.ts';
 import type { NExpr, NFn, NStmt, Resolved } from './Names.ts';
 
 export type TExpr =
@@ -40,18 +42,19 @@ const OPERATORS: Record<BinaryOp, { takes: Type | 'same'; gives: Type }> = {
   '||': { takes: 'bool', gives: 'bool' },
 };
 
-export function typeProgram(resolved: Resolved): TFn[] {
+export function typeProgram(resolved: Resolved, limits: Limits): TFn[] {
   const main = resolved.fns.get('main')!;
-  if (main.params.length !== 0 || main.result !== 'int') throw invalid('main takes nothing and returns int', main.pos);
-  return [...resolved.fns.values()].map((f) => typeFn(resolved, f));
+  if (main.params.length !== 0 || main.result !== 'int') throw invalid(finding('main-signature', {}, main.pos));
+  return [...resolved.fns.values()].map((f) => typeFn(resolved, f, limits.depth));
 }
 
-function typeFn(resolved: Resolved, f: NFn): TFn {
+// FUEL is how deep `infer` may recurse.
+function typeFn(resolved: Resolved, f: NFn, FUEL: number): TFn {
   // A variable's type is known once its `let` is typed, and a `let` comes before any use.
   const variables: Type[] = [...f.params];
 
   const infer = (e: NExpr, fuel: number): TExpr => {
-    if (fuel === 0) throw noFuel();
+    if (fuel === 0) throw noFuel('depth');
     switch (e.kind) {
       case 'int': return { kind: 'const', value: e.value, type: 'int' };
       case 'bool': return { kind: 'const', value: e.value, type: 'bool' };
@@ -59,7 +62,7 @@ function typeFn(resolved: Resolved, f: NFn): TFn {
       case 'unary': {
         const arg = infer(e.arg, fuel - 1);
         const type: Type = e.op === '-' ? 'int' : 'bool';
-        if (arg.type !== type) throw invalid(`\`${e.op}\` takes ${type === 'int' ? 'an int' : 'a bool'}`, e.pos);
+        if (arg.type !== type) throw invalid(finding('operand-type', { op: e.op, wants: type }, e.pos));
         return { kind: 'unary', op: e.op, arg, type };
       }
       case 'binary': {
@@ -67,18 +70,18 @@ function typeFn(resolved: Resolved, f: NFn): TFn {
         const right = infer(e.right, fuel - 1);
         const rule = OPERATORS[e.op];
         if (rule.takes === 'same') {
-          if (left.type !== right.type) throw invalid(`\`${e.op}\` compares values of different types`, e.pos);
+          if (left.type !== right.type) throw invalid(finding('compares-different-types', { op: e.op, left: left.type, right: right.type }, e.pos));
         } else if (left.type !== rule.takes || right.type !== rule.takes) {
-          throw invalid(`\`${e.op}\` takes ${rule.takes}s`, e.pos);
+          throw invalid(finding('operand-type', { op: e.op, wants: rule.takes }, e.pos));
         }
         return { kind: 'binary', op: e.op, left, right, type: rule.gives };
       }
       case 'call': {
         const callee = resolved.fns.get(e.fn)!;
-        if (callee.params.length !== e.args.length) throw invalid('a call has the wrong number of arguments', e.pos);
+        if (callee.params.length !== e.args.length) throw invalid(finding('argument-count', { name: e.fn, wants: String(callee.params.length), found: String(e.args.length) }, e.pos));
         const args = e.args.map((a, i) => {
           const t = infer(a, fuel - 1);
-          if (t.type !== callee.params[i]) throw invalid('an argument has the wrong type', a.pos);
+          if (t.type !== callee.params[i]) throw invalid(finding('argument-type', { name: e.fn, index: String(i + 1), wants: callee.params[i] }, a.pos));
           return t;
         });
         return { kind: 'call', fn: e.fn, args, type: callee.result };
@@ -88,7 +91,7 @@ function typeFn(resolved: Resolved, f: NFn): TFn {
 
   const condition = (e: NExpr): TExpr => {
     const t = infer(e, FUEL);
-    if (t.type !== 'bool') throw invalid('a condition is not a bool', e.pos);
+    if (t.type !== 'bool') throw invalid(finding('condition-not-bool', { found: t.type }, e.pos));
     return t;
   };
 
@@ -96,20 +99,20 @@ function typeFn(resolved: Resolved, f: NFn): TFn {
     switch (s.kind) {
       case 'let': {
         const init = infer(s.init, FUEL);
-        if (s.type && s.type !== init.type) throw invalid("a let's type differs from its value's", s.pos);
+        if (s.type && s.type !== init.type) throw invalid(finding('let-type-differs', { declared: s.type, found: init.type }, s.pos));
         variables[s.variable] = init.type;
         return { kind: 'let', variable: s.variable, init };
       }
       case 'assign': {
         const value = infer(s.value, FUEL);
-        if (value.type !== variables[s.variable]) throw invalid('an assignment changes a type', s.pos);
+        if (value.type !== variables[s.variable]) throw invalid(finding('assignment-changes-type', { name: f.names[s.variable], has: variables[s.variable], found: value.type }, s.pos));
         return { kind: 'assign', variable: s.variable, value };
       }
       case 'if': return { kind: 'if', cond: condition(s.cond), then: s.then.map(stmt), else: (s.else ?? []).map(stmt) };
       case 'while': return { kind: 'while', cond: condition(s.cond), body: s.body.map(stmt) };
       case 'return': {
         const value = infer(s.value, FUEL);
-        if (value.type !== f.result) throw invalid("a return's value has the wrong type", s.pos);
+        if (value.type !== f.result) throw invalid(finding('return-type', { wants: f.result }, s.pos));
         return { kind: 'return', value };
       }
       case 'print':
@@ -121,7 +124,7 @@ function typeFn(resolved: Resolved, f: NFn): TFn {
   const body = f.body.map(stmt);
   if (!returns(body)) {
     if (f.body.some(hasWhile)) throw undecided('the end of a function follows a `while` that may never end', f.pos);
-    throw invalid('the end of a function is reachable', f.pos);
+    throw invalid(finding('end-reachable', { name: f.name }, f.pos));
   }
   return { name: f.name, params: f.params, result: f.result, variables, body };
 }

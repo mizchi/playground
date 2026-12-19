@@ -1,5 +1,5 @@
-//= invalid: a function is defined twice
-//~ invalid: a function is defined twice
+//= invalid: function-defined-twice
+//~ invalid: function-defined-twice
 
 fn f() -> int { return 1; }
 fn f() -> int { return 2; }

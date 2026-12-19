@@ -1,5 +1,5 @@
-//= invalid: the end of a function is reachable
-//~ invalid: the end of a function is reachable
+//= invalid: end-reachable
+//~ invalid: end-reachable
 
 fn main() -> int {
     if true { return 0; }
