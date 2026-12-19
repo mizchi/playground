@@ -1,0 +1,24 @@
+   Compiling zstd_base v2026.1.0-canary.0 (/home/user/playground/2026-12-04-zstd-rs-wasm-simd/work/verify/zstd_base)
+   Compiling zstd_simd v2026.1.0-canary.0 (/home/user/playground/2026-12-04-zstd-rs-wasm-simd/work/verify/zstd_simd)
+   Compiling verify v0.0.0 (/home/user/playground/2026-12-04-zstd-rs-wasm-simd/verify)
+    Finished `release` profile [optimized] target(s) in 2.88s
+     Running tests/differential.rs (target/release/deps/differential-2ec6c60cc9e1410d)
+
+running 10 tests
+test arbitrary_after_magic_agree ... ok
+test dictionary_encoder_output_identical ... ok
+test bounded_decompress_agrees ... ok
+test encoder_output_identical_and_round_trips ... ok
+test dictionary_frames_agree ... ok
+test mutated_own_frames_agree ... ok
+test dictionary_multi_frame_agree ... ok
+test offsets_do_not_reach_previous_frame ... ok
+test mutated_reference_frames_agree ... ok
+test reference_frames_decode ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.56s
+
+
+real	0m52.486s
+user	2m25.901s
+sys	0m0.426s

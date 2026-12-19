@@ -1,0 +1,6 @@
+decompress/dickens      time:   [27.994 ms 29.183 ms 30.076 ms]	                        time:   [-26.933% -20.686% -15.443%] (p = 0.00 < 0.05)
+decompress/xml          time:   [6.9484 ms 7.0688 ms 7.1356 ms]	                        time:   [-1.7709% +1.2769% +3.8552%] (p = 0.40 > 0.05)
+decompress/ooffice      time:   [14.172 ms 14.657 ms 15.353 ms]	                        time:   [+0.8676% +3.6465% +6.7320%] (p = 0.03 < 0.05)
+decompress/nci          time:   [9.6641 ms 9.9025 ms 10.020 ms]	                        time:   [-2.7369% -0.1974% +2.1947%] (p = 0.89 > 0.05)
+decompress/mozilla      time:   [10.863 ms 11.133 ms 11.326 ms]	                        time:   [-16.182% -8.6695% -2.9266%] (p = 0.03 < 0.05)
+decompress/samba        time:   [12.695 ms 12.801 ms 12.991 ms]	                        time:   [-2.7945% -0.0572% +2.6436%] (p = 0.97 > 0.05)

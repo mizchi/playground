@@ -1,0 +1,1 @@
+simd/src/encoder.rs:704:24: replace += with *= in common_prefix_len

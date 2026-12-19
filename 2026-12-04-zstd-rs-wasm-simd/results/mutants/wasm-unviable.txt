@@ -1,0 +1,2 @@
+simd/src/encoder.rs:694:13: replace common_prefix_len::load -> v128 with Default::default()
+simd/src/wildcopy.rs:104:9: replace short_offset_pattern::load -> v128 with Default::default()

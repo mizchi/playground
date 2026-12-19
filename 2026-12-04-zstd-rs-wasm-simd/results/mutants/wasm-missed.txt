@@ -1,0 +1,4 @@
+simd/src/wildcopy.rs:121:5: replace short_offset_pattern -> [u8; 16] with [0; 16]
+simd/src/wildcopy.rs:121:5: replace short_offset_pattern -> [u8; 16] with [1; 16]
+simd/src/wildcopy.rs:121:42: replace + with - in short_offset_pattern
+simd/src/wildcopy.rs:121:42: replace + with * in short_offset_pattern

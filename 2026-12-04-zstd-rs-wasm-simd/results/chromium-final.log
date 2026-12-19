@@ -1,0 +1,45 @@
+round 1/7 (compressed bytes identical)
+  base: C 120.2 MiB/s, D 322.9 MiB/s, size 15764178
+  base-simd128: C 117.6 MiB/s, D 310.3 MiB/s, size 15764178
+  simd: C 125.3 MiB/s, D 360.9 MiB/s, size 15764178
+  simd-nosimd: C 126.2 MiB/s, D 361.8 MiB/s, size 15764178
+  ua: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.88 Safari/537.36
+round 2/7 (compressed bytes identical)
+  base: C 121.8 MiB/s, D 302.3 MiB/s, size 15764178
+  base-simd128: C 120.4 MiB/s, D 298.1 MiB/s, size 15764178
+  simd: C 131.4 MiB/s, D 349.6 MiB/s, size 15764178
+  simd-nosimd: C 133.0 MiB/s, D 352.7 MiB/s, size 15764178
+round 3/7 (compressed bytes identical)
+  base: C 119.2 MiB/s, D 305.2 MiB/s, size 15764178
+  base-simd128: C 120.4 MiB/s, D 306.7 MiB/s, size 15764178
+  simd: C 128.5 MiB/s, D 342.7 MiB/s, size 15764178
+  simd-nosimd: C 127.1 MiB/s, D 342.4 MiB/s, size 15764178
+round 4/7 (compressed bytes identical)
+  base: C 125.7 MiB/s, D 300.7 MiB/s, size 15764178
+  base-simd128: C 125.7 MiB/s, D 305.9 MiB/s, size 15764178
+  simd: C 136.6 MiB/s, D 352.4 MiB/s, size 15764178
+  simd-nosimd: C 131.7 MiB/s, D 351.3 MiB/s, size 15764178
+round 5/7 (compressed bytes identical)
+  base: C 132.4 MiB/s, D 330.0 MiB/s, size 15764178
+  base-simd128: C 132.3 MiB/s, D 332.2 MiB/s, size 15764178
+  simd: C 144.1 MiB/s, D 393.4 MiB/s, size 15764178
+  simd-nosimd: C 140.7 MiB/s, D 388.9 MiB/s, size 15764178
+round 6/7 (compressed bytes identical)
+  base: C 130.2 MiB/s, D 335.0 MiB/s, size 15764178
+  base-simd128: C 131.7 MiB/s, D 323.6 MiB/s, size 15764178
+  simd: C 139.3 MiB/s, D 392.0 MiB/s, size 15764178
+  simd-nosimd: C 137.0 MiB/s, D 375.2 MiB/s, size 15764178
+round 7/7 (compressed bytes identical)
+  base: C 135.9 MiB/s, D 308.8 MiB/s, size 15764178
+  base-simd128: C 139.6 MiB/s, D 312.3 MiB/s, size 15764178
+  simd: C 150.7 MiB/s, D 364.2 MiB/s, size 15764178
+  simd-nosimd: C 148.3 MiB/s, D 359.8 MiB/s, size 15764178
+median over rounds:
+  base               C 125.7  D 308.8  mem 145.00 MiB
+  base-simd128       C 125.7  D 310.3  mem 145.00 MiB
+  simd               C 136.6  D 360.9  mem 141.88 MiB
+  simd-nosimd        C 133.0  D 359.8  mem 141.88 MiB
+speed ratio vs base (median [min, max] over 7 rounds):
+  base-simd128       C -0.1% [-2.2%, +2.7%] wins 3/7   D +0.5% [-3.9%, +1.7%] wins 4/7
+  simd               C +7.9% [+4.2%, +10.9%] wins 7/7   D +17.0% [+11.8%, +19.2%] wins 7/7
+  simd-nosimd        C +6.3% [+4.7%, +9.2%] wins 7/7   D +16.5% [+12.0%, +17.8%] wins 7/7

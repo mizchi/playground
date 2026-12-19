@@ -1,0 +1,3 @@
+simd/src/wildcopy.rs:51:11: replace += with *= in copy_literals
+simd/src/wildcopy.rs:78:15: replace += with *= in copy_match
+simd/src/wildcopy.rs:92:11: replace += with *= in copy_match

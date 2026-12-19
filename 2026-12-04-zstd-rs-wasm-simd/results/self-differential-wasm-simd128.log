@@ -1,0 +1,20 @@
+    Finished `release` profile [optimized] target(s) in 0.01s
+     Running tests/self_differential.rs (../work/target-verify-wasi-simd/wasm32-wasip1/release/deps/self_differential-4e7afa0221b92ccb.wasm)
+
+running 6 tests
+test bounded_decompress_agrees ... ok
+test encoder_output_identical ... ok
+test mutated_frames_agree ... ok
+test proptest_runs_configured_cases ... proptest cases: 5000
+ok
+test replay_fuzz_inputs ... replayed 842 inputs
+ok
+test silesia_encode_identical ... checked 6 files
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.88s
+
+
+real	0m4.958s
+user	0m4.989s
+sys	0m0.069s

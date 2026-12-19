@@ -1,0 +1,35 @@
+[package]
+name = "verify-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+verify = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "diff_decode"
+path = "fuzz_targets/diff_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diff_decode_dict"
+path = "fuzz_targets/diff_decode_dict.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diff_encode"
+path = "fuzz_targets/diff_encode.rs"
+test = false
+doc = false
+bench = false

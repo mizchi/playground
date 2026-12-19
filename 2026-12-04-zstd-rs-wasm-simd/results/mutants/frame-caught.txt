@@ -1,0 +1,4 @@
+simd/src/decoder.rs:1491:29: replace - with + in Decoder::copy_match
+simd/src/decoder.rs:1507:33: replace - with + in Decoder::copy_match
+simd/src/decoder.rs:1491:29: replace - with / in Decoder::copy_match
+simd/src/decoder.rs:1507:33: replace - with / in Decoder::copy_match

@@ -1,0 +1,13 @@
+Found 25 mutants to test
+ok       Unmutated baseline in 1s build + 0s test
+ INFO Auto-set test timeout to 20s
+MISSED   simd/src/wildcopy.rs:121:5: replace short_offset_pattern -> [u8; 16] with [0; 16] in 1s build + 0s test
+MISSED   simd/src/wildcopy.rs:121:5: replace short_offset_pattern -> [u8; 16] with [1; 16] in 0s build + 0s test
+MISSED   simd/src/wildcopy.rs:121:42: replace + with - in short_offset_pattern in 0s build + 0s test
+MISSED   simd/src/wildcopy.rs:121:42: replace + with * in short_offset_pattern in 0s build + 0s test
+TIMEOUT  simd/src/encoder.rs:704:24: replace += with *= in common_prefix_len in 1s build + 20s test
+25 mutants tested in 49s: 4 missed, 18 caught, 2 unviable, 1 timeouts
+
+real	0m50.402s
+user	1m28.852s
+sys	0m13.269s
