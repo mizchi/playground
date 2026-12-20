@@ -1,3 +1,4 @@
 /rust/target/
 /lean-native/.lake/
 /verus/target/
+/moonbit/_build/

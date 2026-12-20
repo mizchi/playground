@@ -10,11 +10,12 @@ Lean と Rocq の出力は遅い。そこで Idris2、F\*、Agda、MoonBit prove
 
 - [CANDIDATES.md](CANDIDATES.md): 候補の比較、速さを決める条件、Rattle 型の言語を自作する場合の順序
 - [VERUS.md](VERUS.md): ベンチマークで Verus を使って分かった利点と弱点、Lean・inlean との比較
-- [bench/](bench/): 同じ題材を、Lean で直接コンパイルしたもの・inlean で Rust に変換したもの・Verus・手書きの Rust で比べたベンチマーク
+- [MOONBIT.md](MOONBIT.md): MoonBit prove がどこまで使えるか。証明できたこと、できなかったこと、速さ
+- [bench/](bench/): 同じ題材を、Lean で直接コンパイルしたもの・inlean で Rust に変換したもの・Verus・MoonBit・手書きの Rust で比べたベンチマーク
 
 ## 動かし方
 
-ベンチマークは `bench/run.sh` で動く。Lean 4.36.0 と Rust が要る。Verus は、あれば使う。詳しくは [bench/README.md](bench/README.md)。
+ベンチマークは `bench/run.sh` で動く。Lean 4.36.0 と Rust が要る。Verus と MoonBit は、あれば使う。詳しくは [bench/README.md](bench/README.md)。
 
 F\*、Aeneas、Dafny など、ほかの候補のベンチマークはまだない (CANDIDATES.md §6)。
 
@@ -40,7 +41,7 @@ F\*、Aeneas、Dafny など、ほかの候補のベンチマークはまだな�
 
 - Lean / Rocq / Agda / Idris2 をそのままコンパイルする道: 値を箱詰めする表現と GC / RC から抜けられない
 - OCaml + Why3: 速さは OCaml 止まり
-- MoonBit prove: まだ実験段階。整数は無限精度で、可変状態は関数の中に限られる
+- MoonBit prove: 速さは Rust に近い (測った。0.5〜1.9x)。しかし証明が浅い。整数は無限精度で、証明済みの事後条件が桁あふれで破れる。書き換え前の状態を仕様に書けず、quicksort の正しさは書けなかった ([MOONBIT.md](MOONBIT.md))
 - ATS: ATS3 が未リリース
 
 残ったものは、どれも「証明する言語」と「実行する言語」を分けるか、低水準の言語そのものを証明の対象にしている。
