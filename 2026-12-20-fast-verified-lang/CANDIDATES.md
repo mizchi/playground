@@ -14,6 +14,11 @@
 | 産業で使える成熟度がほしい | **SPARK (Ada)** | 実行時エラーがないと証明したあと実行時検査を外せる。C と同程度とする利用者の報告 (AdaCore) |
 | 書きやすさ優先で、少し遅くてよい | **Dafny → Rust** | 10 本中 9 本でネイティブ Rust の 22% 以内の遅さ、2 本は同等 (POPL 2025 の Dafny ワークショップ論文) |
 
+まだ若いが追う価値が高いもの (§3.10, §3.11):
+
+- **Anneal (google/anneal):** Rust の MIR を Lean に書き写し、MIR の意味論の上で証明する。Rattle に一番近い設計だが、alpha 版で、今はスカラーのコードしか扱えない。
+- **inlean:** Rust の中に Lean を書くと、ビルド時に証明を検査し、Lean のコードを Rust に変換する。スカラーのコードは Rust の速さになりうる。
+
 ここから外れるもの:
 
 - **Lean / Rocq / Agda / Idris2 をそのままコンパイルする道**は、どれも「一様な箱詰め表現 + GC か RC」から抜けられない。
@@ -193,6 +198,59 @@ Rattle は A と同じ形をしている。証明の対象が MIR で、MIR か�
   - 速さは「許容できる程度」が目標で、OCaml や MLton との直接の比較は見つからなかった。
 - **判定:** どれも外れる。ただし Rocq と Lean は、「証明の中に低水準言語を作る」(C) か、「Rust を翻訳して証明する」(B) の土台としては残る。
 
+### 3.10 Anneal (google/anneal): Rust の MIR を Lean で証明する
+
+- **仕組み:** rustc の借用検査後の MIR を取り出し、Lean のデータ定義に機械的に書き写す。
+  - Lean の中に MIR の意味論を持ち、すべての検証責務を Lean の定理として述べる。
+  - 仕様は Lean のモジュールに書く。Rust 構文から仕様を作るツールもあるが、信頼しない部品という扱い。Rust のソースに直接書く構文は今後の予定。
+  - `cargo anneal verify` が「何を証明し、何を仮定したか」を領収書 (receipt) として出す。
+  - Charon / Aeneas は使わない。Aeneas との連携は予定にとどまる。
+- **速さ:** 実行するのは普通の Rust で、rustc がコンパイルする。
+- **Aeneas との違い:**
+  - Aeneas は Rust を純粋関数に翻訳する。`unsafe` は扱えない。
+  - Anneal は MIR の操作的意味論の上で証明する。そのため、未定義動作がないことと `unsafe` の契約を示すことを狙える。その分、証明は重くなる。
+  - Anneal の MIR 意味論は、外部の参照モデル (lean-miri, MiniRust) を refine することも示そうとしている。
+- **信頼する部品:**
+  - MIR の取り出し、仕様の監査、領収書の整合性、MIR の意味論 (`trusted/` 以下)。
+  - rustc と Lean のカーネル。
+  - 独立した TCB 監査はまだ受けていない。
+- **状況:** 「alpha quality」と自称する `0.2.0-alpha`。
+  - 既定の Profile v1 は x86-64 Linux 上で、ポインタを使わないスカラーのコードだけを扱う。参照、スライス、構造体、ジェネリクスは拒否する。
+  - 実験的な Profile v2 は、スライス、生ポインタ、`Vec`、`Box`、ペイロード付きの enum を足す。ただし Stacked / Tree Borrows はまだモデル化していない。
+  - Starnix の eBPF コードや zerocopy の証明が例にある。
+- **判定:**
+  - 設計は Rattle の「MIR を証明する」に一番近い。違いは、バックエンドの証明がなく rustc を信頼する点だ。
+  - 今は複雑なコードを書ける段階ではないが、追う価値は一番高い。
+  - Lean で証明したい人には、Aeneas (書きやすいが safe Rust のみ) と Anneal (unsafe まで扱えるが今は小さい) の 2 本立てになる。
+
+### 3.11 inlean: Lean のコードを Rust に変換して埋め込む
+
+- **仕組み:**
+  - Rust のソースに `inlean::lean! { ... }` で Lean のコードを書く。
+  - `cargo build` が Lean 4.36.0 を呼び、証明を検査し、定義をコンパイルする。
+  - Lean コンパイラの中間表現を Rust に翻訳し、そのブロックと置き換える。
+  - `sorry`、追加の公理、`native_decide` はコンパイルエラーになる。
+  - 結果は `.inlean/` にコミットできる。そうすれば、利用する側の環境に Lean は要らない。
+- **方向:** Aeneas や Anneal とは逆で、**Lean で書いて Rust として実行する**。
+- **速さ:**
+  - 固定幅のスカラーだけを扱うブロックは、安全な Rust に展開される。そのため、数値計算の核は Rust と同じ速さになりうる。
+  - それ以外のブロックは、Lean のランタイム (`lean.h`) を Rust に移植した小さなランタイムを呼ぶ。つまりヒープ上の値は、Lean と同じ箱詰め + RC の表現のままになる (推測)。§1 の 1〜3 は、スカラー部分にしか効かない。
+  - `import Inlean` を使うと、Lean の中から Rust の `Vec` / `VecDeque` / `HashMap` / `HashSet` をモデル付きで使い、そのモデルについて証明できる。コレクションの表現を Rust 側に逃がす手段になっている。
+  - 公開されている速さの数字は、「`u64` を受けて返す呼び出しが Apple M1 Pro で 0.4 ns」の 1 つだけ。
+- **例:** 二分探索の中点 `lo + (hi - lo) / 2` を `UInt32` で書き、`lo <= midpoint lo hi` を `grind` で証明する。
+  - `(lo + hi) / 2` と書くと、和が wrap するので証明が通らず、ビルドが失敗する。
+  - Lean の `UInt32` は剰余算なので、MoonBit prove と違ってオーバーフローが証明の中に入る。
+- **信頼する部品:**
+  - Lean のコンパイラ、inlean の翻訳器とランタイム、境界での値の変換、`import Inlean` のコレクションのモデル。
+  - 約 35,000 件の結果を本物の Lean と突き合わせて試験し、ランタイムは Miri で試験している。
+- **状況:**
+  - 0.2.1 (2026-12-16)。0.1.0 は 2026-12-05 で、公開から約 2 週間。
+  - 作者は 1 人 (shergin)。MIT OR Apache-2.0。
+- **判定:** 「Lean で書いたものを速くしたい」という最初の問いに、一番直接に答える。
+  - スカラーと配列が中心の核なら有望だ。
+  - 木やリストのように、Lean の帰納型をヒープに置くコードは、Lean より速くなるかどうか分からない。
+  - 若すぎるので、試すなら §6 のベンチマークで測るのがよい。
+
 ## 4. 比較表
 
 5 段階。◎ がもっとも良い。
@@ -208,6 +266,8 @@ Rattle は A と同じ形をしている。証明の対象が MIR で、MIR か�
 | MoonBit prove | ○? (数字なし) | △ | ○ | △ (可変状態が局所に限られる) | △ | △ (実験的) |
 | ATS | ◎ (C) | ○ | △ | ○ | △ | △ |
 | Lean (直接) | △ | ◎ | ○ | ◎ | ○ | ◎ |
+| Anneal | ◎ (Rust) | ◎ (Lean + MIR 意味論) | △ | △ (今はスカラーのみ) | ○ (rustc と MIR の取り出しを信頼) | △ (alpha) |
+| inlean | ◎ (スカラー) / △? (ヒープ) | ◎ (Lean) | ○ | ○ | △ (Lean コンパイラ + 翻訳器) | △ (0.2) |
 | Rattle | ◎ (O3) | ◎ (AnTT) | ○ | ◎ | ◎ (バックエンドまで証明) | △ (x86-64/Linux のみ) |
 
 ## 5. Rattle を参考に自分で作るなら
@@ -217,7 +277,7 @@ Rattle は A と同じ形をしている。証明の対象が MIR で、MIR か�
 | Rattle の部品 | 既存の近いもの |
 |---|---|
 | Rust に近い表層と所有権 | Verus, Creusot, Aeneas (Rust そのもの) |
-| 証明の対象を MIR にする | Aeneas の LLBC、Verus の VIR (記憶による) |
+| 証明の対象を MIR にする | Anneal (MIR をそのまま Lean へ)、Aeneas の LLBC、Verus の VIR (記憶による) |
 | 仕様を消して、普通のコンパイラに渡す | Verus → rustc、F\* → KaRaMeL → cc |
 | 検証済みのバックエンド | CompCert, CakeML, Jasmin |
 | 探索は信頼せず、検査器だけを証明する | CompCert のレジスタ割り当て検査 (Rideau & Leroy) |
@@ -244,7 +304,7 @@ Rattle は A と同じ形をしている。証明の対象が MIR で、MIR か�
   - 二分探索 (オーバーフローの扱いを見る)
   - 平衡二分木 (ヒープと所有権)
   - 配列のソート (in-place 更新)
-- **比較するもの:** 手書きの Rust (基準)、Verus、F\* + Pulse → C、Rust + Aeneas + Lean、Dafny → Rust、MoonBit prove、Lean (直接)
+- **比較するもの:** 手書きの Rust (基準)、Verus、F\* + Pulse → C、Rust + Aeneas + Lean、Dafny → Rust、MoonBit prove、Lean (直接)、inlean (同じ Lean のコードを Lean 直接と inlean で比べる)
 - **測るもの:**
   - 実行時間 (Rust との比)
   - 仕様と証明の行数
@@ -286,6 +346,13 @@ Rattle は A と同じ形をしている。証明の対象が MIR で、MIR か�
   - [Verifying Linux's Rust Code: From Binder To Lean 4](https://runtimeverification.com/blog/verifying-linux-rust-code-from-binder-to-lean4)
   - [hax blog 2026](https://hax.cryspen.com/blog/archive/2026/)
   - [SymCrypt の検証](https://www.microsoft.com/en-us/research/?p=1178355)
+- Anneal
+  - [google/anneal](https://github.com/google/anneal)
+  - [How Anneal earns trust](https://github.com/google/anneal/blob/main/docs/how-anneal-earns-trust.md)
+  - [Alpha guide](https://github.com/google/anneal/blob/main/docs/alpha.md)
+- inlean
+  - [inlean (docs.rs)](https://docs.rs/inlean/latest/inlean/)
+  - [shergin/inlean](https://github.com/shergin/inlean)
 - Idris2
   - [Chez Scheme Code Generator](https://idris2.readthedocs.io/en/latest/backends/chez.html)
   - [C with Reference Counting](https://idris2.readthedocs.io/en/latest/backends/refc.html)

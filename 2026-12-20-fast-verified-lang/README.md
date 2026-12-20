@@ -26,6 +26,11 @@ Lean と Rocq の出力は遅い。そこで Idris2、F\*、Agda、MoonBit prove
 - **SPARK:** Ada。産業で使える
 - **Dafny → Rust:** 条件付き。最大 22% 遅い
 
+まだ若いが追う価値が高いもの:
+
+- **Anneal:** Rust の MIR を Lean で証明する。Rattle に一番近い設計だが alpha 版
+- **inlean:** Rust の中に Lean を書き、ビルド時に証明を検査して Rust に変換する。スカラーのコードは速くなりうる
+
 外れたもの:
 
 - Lean / Rocq / Agda / Idris2 をそのままコンパイルする道: 値を箱詰めする表現と GC / RC から抜けられない
