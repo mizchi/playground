@@ -1,0 +1,3 @@
+/rust/target/
+/lean-native/.lake/
+/verus/target/
