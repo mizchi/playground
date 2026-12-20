@@ -592,7 +592,7 @@ impl Ozaki {
         }
         assert!(amx::available(), "AMX not available");
         // The residue step uses AVX512-VNNI (every AMX processor has it).
-        assert!(std::is_x86_feature_detected!("avx512vnni"), "AVX512-VNNI not available");
+        assert!(std::is_x86_feature_detected!("avx512vnni") && std::is_x86_feature_detected!("avx512ifma"), "AVX512-VNNI and AVX512-IFMA required");
         assert!(k < (1 << 17), "int32 accumulation is exact only for k < 2^17");
         assert!(cfg.mb % 32 == 0 && cfg.nb % 32 == 0 && cfg.kc % 64 == 0 && cfg.mb > 0 && cfg.nb > 0 && cfg.kc > 0);
         if m == 0 || n == 0 {
@@ -741,6 +741,11 @@ impl Ozaki {
         let crt = &crt;
         let t_main = Instant::now();
         let tab = CrtTab::new(&crt);
+        // Rows of the CRT output buffered per write to C (a multiple of 8), and whether
+        // C goes out with non-temporal stores: from 1 MiB of C (at n = 512, 2 MiB,
+        // they were still ~10% faster; a small C stays in the caches for the caller).
+        let crt_rows = 32;
+        let nt = m * n * 8 > 1 << 20;
         let per_thread = on_threads(threads, || {
             amx::configure();
             let bn = ncp_blk * 32;
@@ -749,8 +754,9 @@ impl Ozaki {
             // the CRT combination runs once per block, after the last modulus.
             // Per-modulus stride padded by 256 bytes: with a power-of-two stride the 14-16
             // residue streams of `crt_row` all map to one L1 set (12 ways).
-            let mut res = vec![0i8; nm * (mbp * 32 * bn + 256)];
-            let mut out_rows = vec![0.0f64; 8 * bn];
+            let mut res = vec![0u8; nm * (mbp * 32 * bn + 256)];
+            let mut out_rows = vec![0.0f64; crt_rows * bn];
+            let mut carry = vec![0.0f64; 8 * bn];
             let (mut tg, mut tf, mut tz) = (0.0, 0.0, 0.0);
             loop {
                 let blk = next.fetch_add(1, Relaxed);
@@ -805,32 +811,32 @@ impl Ozaki {
                         }
                     }
                 }
-                // CRT combination and conversion, one block row at a time; 8 rows are
-                // buffered so that every write to (column-major) C fills a cache line.
-                // Writing row by row put the whole row into one L1 set when ldc*8 is a
-                // multiple of 4 KiB.
+                // CRT combination and conversion, one block row at a time, into a
+                // buffer of up to crt_rows rows; then the buffer goes to (column-major) C
+                // through 8 x 8 register transposes, crt_rows rows per column at a time.
+                // Writing 8 rows per column (one cache line) touched a new 4 KiB page
+                // every 8 elements once ldc * 8 >= 4 KiB, and the DTLB misses cost more
+                // than the CRT itself at n = 2048 (4.4 ns against 2.5 ns per element).
                 let t2 = Instant::now();
                 let cols = ldacc.min(n - cp0 * 32);
                 let rows = (nrp * 32).min(m - rp0 * 32);
-                for il0 in (0..rows).step_by(8) {
-                    let nr = 8.min(rows - il0);
+                for il0 in (0..rows).step_by(crt_rows) {
+                    let nr = crt_rows.min(rows - il0);
                     for r in 0..nr {
                         let il = il0 + r;
                         unsafe {
                             crt_row(&res[il * ldacc..], rstride, &tab, &sb[cp0 * 32..][..cols], sa[rp0 * 32 + il], &mut out_rows[r * bn..][..cols])
                         };
                     }
-                    let i0 = rp0 * 32 + il0;
-                    for jl in 0..cols {
-                        let dst = unsafe { cptr.get().add(i0 + (cp0 * 32 + jl) * ldc) };
-                        for r in 0..nr {
-                            unsafe { *dst.add(r) = out_rows[r * bn + jl] };
-                        }
-                    }
+                    let run = nt.then_some(StoreRun { first: il0 == 0, last: il0 + nr == rows, carry: carry.as_mut_ptr() });
+                    unsafe { store_cols(&out_rows, bn, nr, cols, cptr.get().add(rp0 * 32 + il0 + cp0 * 32 * ldc), ldc, run) };
                 }
                 tz += t2.elapsed().as_secs_f64();
             }
             amx::release();
+            if nt {
+                unsafe { std::arch::x86_64::_mm_sfence() };
+            }
             (tg, tf, tz)
         });
         let t_end = t_start.elapsed().as_secs_f64();
@@ -844,8 +850,10 @@ impl Ozaki {
     }
 }
 
-/// out = symmetric residue of Y mod m as i8 (see `sym_mod`); with `add`, of
-/// Y + out (a partial sum over a further k block: residues add).
+/// out = (r + 128) mod 256 as a byte, r the symmetric residue of Y mod m (see
+/// `sym_mod`); with `add`, of Y + (the residue already in out): a partial sum over
+/// a further k block, residues add. The bias makes the bytes unsigned for the CRT
+/// (`crt8`): u - 128 is congruent to r mod m (for m = 256, r = 128 becomes -128).
 ///
 /// In f32, 16 lanes (twice the f64 width): y = hi 2^20 + lo with |hi| <= 2^11
 /// and 0 <= lo < 2^20, so x = hi r20 + lo (+ out) is an integer below 2^20.3
@@ -854,12 +862,13 @@ impl Ozaki {
 /// from a half-integer for odd m (for m = 256, 1/m and the product are exact).
 /// The rounding is fma(x, 1/m, M) - M with M = 1.5 * 2^23 (see `residues`).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8], add: bool) {
+unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [u8], add: bool) {
     use std::arch::x86_64::*;
     let n = acc.len().min(out.len());
     let (m, inv, r20) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32), _mm512_set1_ps(mc.r20));
     let magic = _mm512_set1_ps(12582912.0); // 1.5 * 2^23
     let mask = _mm512_set1_epi32((1 << 20) - 1);
+    let bias = _mm_set1_epi8(-128);
     let mut i = 0;
     while i + 16 <= n {
         unsafe {
@@ -868,58 +877,227 @@ unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8], add: bool) {
             let lo = _mm512_cvtepi32_ps(_mm512_and_si512(y, mask));
             let mut x = _mm512_fmadd_ps(hi, r20, lo);
             if add {
-                let prev = _mm_loadu_si128(out.as_ptr().add(i).cast());
+                let prev = _mm_xor_si128(_mm_loadu_si128(out.as_ptr().add(i).cast()), bias);
                 x = _mm512_add_ps(x, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(prev)));
             }
             let q = _mm512_sub_ps(_mm512_fmadd_ps(x, inv, magic), magic);
             let r = _mm512_cvttps_epi32(_mm512_fnmadd_ps(q, m, x));
-            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm512_cvtepi32_epi8(r));
+            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm_xor_si128(_mm512_cvtepi32_epi8(r), bias));
         }
         i += 16;
     }
     for (o, &y) in out[i..n].iter_mut().zip(&acc[i..n]) {
-        let x = y as f64 + if add { *o as f64 } else { 0.0 };
-        *o = unsafe { sym_mod(x, mc).to_int_unchecked::<i32>() } as i8;
+        let x = y as f64 + if add { (*o ^ 0x80) as i8 as f64 } else { 0.0 };
+        *o = (unsafe { sym_mod(x, mc).to_int_unchecked::<i32>() } as u8) ^ 0x80;
+    }
+}
+
+/// Non-temporal mode of `store_cols` for one run of rows: whether it is the first
+/// and the last run down these columns, and the carried vectors (8 per column).
+#[derive(Clone, Copy)]
+struct StoreRun {
+    first: bool,
+    last: bool,
+    carry: *mut f64,
+}
+
+/// Writes `nr` rows of `cols` values from the row-major buffer `buf` (row stride
+/// `ldb`) to column-major `c` (column stride `ldc`): 8 x 8 blocks are transposed in
+/// registers, and each column receives its `nr` rows in one contiguous run.
+///
+/// With `nt`, whole cache lines go out as non-temporal stores (no read for
+/// ownership: C is written once, and the RFO doubled the memory traffic of the
+/// write). A column whose run does not start on a 64-byte boundary is realigned
+/// in registers: the line that straddles two consecutive vectors is assembled with
+/// one `vpermt2pd`, and only the first and last partial lines use ordinary masked
+/// stores. Consecutive calls down the same columns pass the straddling line on
+/// through `StoreRun::carry`, so that only the first call (`first`) and the last
+/// (`last`) write partial lines; every call but the last must have `nr % 8 == 0`.
+/// The caller issues `sfence` before C is read by another thread.
+#[target_feature(enable = "avx512f")]
+unsafe fn store_cols(buf: &[f64], ldb: usize, nr: usize, cols: usize, c: *mut f64, ldc: usize, nt: Option<StoreRun>) {
+    use std::arch::x86_64::*;
+    let (nr8, c8) = (nr / 8 * 8, cols / 8 * 8);
+    let lane = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+    let nt_on = nt.is_some();
+    let (first, last, carry) = match nt {
+        Some(StoreRun { first, last, carry }) => (first, last, carry),
+        None => (true, true, std::ptr::null_mut()),
+    };
+    debug_assert!(last || nr == nr8);
+    for j0 in (0..c8).step_by(8) {
+        let mut prev = [_mm512_setzero_pd(); 8];
+        if !first {
+            for (jj, p) in prev.iter_mut().enumerate() {
+                *p = unsafe { _mm512_loadu_pd(carry.add((j0 + jj) * 8)) };
+            }
+        }
+        for r0 in (0..nr8).step_by(8) {
+            unsafe {
+                let p = buf.as_ptr().add(r0 * ldb + j0);
+                let r: [__m512d; 8] = std::array::from_fn(|i| _mm512_loadu_pd(p.add(i * ldb)));
+                let a: [__m512d; 8] = std::array::from_fn(|i| {
+                    if i % 2 == 0 { _mm512_unpacklo_pd(r[i], r[i + 1]) } else { _mm512_unpackhi_pd(r[i - 1], r[i]) }
+                });
+                // a[2i]: columns 0, 2, 4, 6 of rows 2i, 2i + 1; a[2i + 1]: columns 1, 3, 5, 7.
+                let b = [
+                    _mm512_shuffle_f64x2::<0x88>(a[0], a[2]),
+                    _mm512_shuffle_f64x2::<0xDD>(a[0], a[2]),
+                    _mm512_shuffle_f64x2::<0x88>(a[1], a[3]),
+                    _mm512_shuffle_f64x2::<0xDD>(a[1], a[3]),
+                    _mm512_shuffle_f64x2::<0x88>(a[4], a[6]),
+                    _mm512_shuffle_f64x2::<0xDD>(a[4], a[6]),
+                    _mm512_shuffle_f64x2::<0x88>(a[5], a[7]),
+                    _mm512_shuffle_f64x2::<0xDD>(a[5], a[7]),
+                ];
+                // b[0]: columns 0, 4 (rows 0-3); b[1]: 2, 6; b[2]: 1, 5; b[3]: 3, 7; b[4..]: rows 4-7.
+                let col = [
+                    _mm512_shuffle_f64x2::<0x88>(b[0], b[4]),
+                    _mm512_shuffle_f64x2::<0x88>(b[2], b[6]),
+                    _mm512_shuffle_f64x2::<0x88>(b[1], b[5]),
+                    _mm512_shuffle_f64x2::<0x88>(b[3], b[7]),
+                    _mm512_shuffle_f64x2::<0xDD>(b[0], b[4]),
+                    _mm512_shuffle_f64x2::<0xDD>(b[2], b[6]),
+                    _mm512_shuffle_f64x2::<0xDD>(b[1], b[5]),
+                    _mm512_shuffle_f64x2::<0xDD>(b[3], b[7]),
+                ];
+                for (jj, v) in col.into_iter().enumerate() {
+                    let dst = c.add(r0 + (j0 + jj) * ldc);
+                    if !nt_on {
+                        _mm512_storeu_pd(dst, v);
+                        continue;
+                    }
+                    // o: offset of dst in its cache line (elements); the vector's first
+                    // s = 8 - o elements end that line, the rest start the next one.
+                    let o = (dst as usize / 8) % 8;
+                    if o == 0 {
+                        _mm512_stream_pd(dst, v);
+                    } else {
+                        // Every store below is aligned to its line: an unaligned masked
+                        // store still claims both lines it spans, and a later
+                        // non-temporal store to a line held in the cache was 3-5x slower
+                        // than plain stores.
+                        let s = 8 - o;
+                        let idx = _mm512_add_epi64(lane, _mm512_set1_epi64(s as i64));
+                        let line = _mm512_permutex2var_pd(prev[jj], idx, v); // prev[s..8], v[0..s]
+                        if r0 == 0 && first {
+                            _mm512_mask_storeu_pd(dst.sub(o), 0xFFu8 << o, line);
+                        } else {
+                            _mm512_stream_pd(dst.sub(o), line);
+                        }
+                        if r0 + 8 == nr8 {
+                            if last {
+                                let tail = _mm512_permutex2var_pd(v, idx, v); // v[s..8] first
+                                _mm512_mask_storeu_pd(dst.add(s), (1u8 << o) - 1, tail);
+                            } else {
+                                // The rest of this line comes with the next run.
+                                _mm512_storeu_pd(carry.add((j0 + jj) * 8), v);
+                            }
+                        }
+                        prev[jj] = v;
+                    }
+                }
+            }
+        }
+        if nt_on && last && !first && nr8 == 0 {
+            // A last run shorter than 8 rows: the carried line ends here.
+            for (jj, &v) in prev.iter().enumerate() {
+                let dst = unsafe { c.add((j0 + jj) * ldc) };
+                let o = (dst as usize / 8) % 8;
+                if o != 0 {
+                    unsafe {
+                        let idx = _mm512_add_epi64(lane, _mm512_set1_epi64(8 - o as i64));
+                        _mm512_mask_storeu_pd(dst.sub(o), (1u8 << o) - 1, _mm512_permutex2var_pd(v, idx, v));
+                    }
+                }
+            }
+        }
+        for jj in j0..j0 + 8 {
+            for r in nr8..nr {
+                unsafe { *c.add(r + jj * ldc) = buf[r * ldb + jj] };
+            }
+        }
+    }
+    for jj in c8..cols {
+        for r in 0..nr {
+            unsafe { *c.add(r + jj * ldc) = buf[r * ldb + jj] };
+        }
     }
 }
 
 const PIECE: u32 = 40;
 const PIECE_MASK: i64 = (1 << PIECE) - 1;
 
-/// CRT constants split into 40-bit pieces, so that sum_l r_l W_l accumulates
-/// exactly in f64 with FMAs: |r_l| <= 128 and a piece < 2^40 give products below
-/// 2^47, and 16 of them stay below 2^51 < 2^53.
+/// CRT constants split into 40-bit pieces.
+///
+/// The residues arrive as bytes u_l = r_l + 128 (see `reduce`), and the sum
+/// S' = sum_l u_l W_l accumulates exactly in 64-bit lanes with IFMA
+/// (`vpmadd52luq`: u_l < 2^8 times a piece < 2^40 is below 2^48, inside the 52 bits
+/// of the product, and 16 products stay below 2^52). The bias comes off through
+/// K = 128 sum_l W_l mod M, subtracted piece by piece: the accumulators start at
+/// -K_p. Then S'' = S' - K is congruent to S = sum_l r_l W_l, with |S''| < 2^12 M.
 struct CrtTab {
     /// Number of pieces in use: ceil(log2 M / 40), 2..=4.
     pieces: usize,
+    /// W_l pieces, as integers (IFMA) and as f64 (the signed-residue variant kept
+    /// for `bench crt`).
+    wi: Vec<[u64; 4]>,
     w: Vec<[f64; 4]>,
+    neg_k: [i64; 4],
     m: [f64; 4],
     inv_m: f64,
 }
 
 impl CrtTab {
     fn new(crt: &Crt) -> Self {
-        let split = |x: u128| std::array::from_fn(|p| ((x >> (PIECE * p as u32)) as u64 & PIECE_MASK as u64) as f64);
+        let split = |x: u128| -> [u64; 4] { std::array::from_fn(|p| (x >> (PIECE * p as u32)) as u64 & PIECE_MASK as u64) };
         let pieces = (128 - crt.big_m.leading_zeros()).div_ceil(PIECE).clamp(2, 4) as usize;
-        Self { pieces, w: crt.w.iter().map(|&w| split(w)).collect(), m: split(crt.big_m), inv_m: 1.0 / crt.big_m as f64 }
+        let mm = crt.big_m;
+        // (x + y) mod M for x, y < M without overflowing u128.
+        let add_mod = |x: u128, y: u128| if x >= mm - y { x - (mm - y) } else { x + y };
+        let mut k = crt.w.iter().fold(0, |k, &w| add_mod(k, w % mm));
+        for _ in 0..7 {
+            k = add_mod(k, k);
+        }
+        let kp = split(k);
+        Self {
+            pieces,
+            wi: crt.w.iter().map(|&w| split(w)).collect(),
+            w: crt.w.iter().map(|&w| split(w).map(|x| x as f64)).collect(),
+            neg_k: kp.map(|x| -(x as i64)),
+            m: split(mm).map(|x| x as f64),
+            inv_m: 1.0 / mm as f64,
+        }
     }
 }
 
 /// CRT combination and conversion of one block row: for each element j,
-/// S = sum_l r_l W_l (in 40-bit pieces), q = round(S / M) and
-/// out_j = (S - q M) * sa * sb_j. `res` holds the residues of modulus l at `l * stride`.
-#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-unsafe fn crt_row(res: &[i8], stride: usize, tab: &CrtTab, sb: &[f64], sa: f64, out: &mut [f64]) {
+/// S'' = sum_l u_l W_l - K (in 40-bit pieces), q = round(S'' / M) and
+/// out_j = (S'' - q M) * sa * sb_j. `res` holds the biased residues of modulus l at
+/// `l * stride`.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl,avx512ifma")]
+unsafe fn crt_row(res: &[u8], stride: usize, tab: &CrtTab, sb: &[f64], sa: f64, out: &mut [f64]) {
     let n = out.len();
-    assert!(sb.len() >= n && res.len() >= (tab.w.len() - 1) * stride + n);
+    assert!(sb.len() >= n && res.len() >= (tab.wi.len() - 1) * stride + n);
     let mut j = 0;
+    while j + 8 * CRT_E <= n {
+        let (r, b, o) = unsafe { (res.as_ptr().add(j), sb.as_ptr().add(j), out.as_mut_ptr().add(j)) };
+        unsafe {
+            match tab.pieces {
+                2 => crt8::<2, CRT_E>(r, stride, tab, b, sa, o),
+                3 => crt8::<3, CRT_E>(r, stride, tab, b, sa, o),
+                _ => crt8::<4, CRT_E>(r, stride, tab, b, sa, o),
+            }
+        }
+        j += 8 * CRT_E;
+    }
     while j + 8 <= n {
         let (r, b, o) = unsafe { (res.as_ptr().add(j), sb.as_ptr().add(j), out.as_mut_ptr().add(j)) };
         unsafe {
             match tab.pieces {
-                2 => crt8::<2>(r, stride, tab, b, sa, o),
-                3 => crt8::<3>(r, stride, tab, b, sa, o),
-                _ => crt8::<4>(r, stride, tab, b, sa, o),
+                2 => crt8::<2, 1>(r, stride, tab, b, sa, o),
+                3 => crt8::<3, 1>(r, stride, tab, b, sa, o),
+                _ => crt8::<4, 1>(r, stride, tab, b, sa, o),
             }
         }
         j += 8;
@@ -929,12 +1107,97 @@ unsafe fn crt_row(res: &[i8], stride: usize, tab: &CrtTab, sb: &[f64], sa: f64, 
     }
 }
 
+/// Vectors of 8 elements per `crt8` call: independent accumulator chains, so that
+/// the IFMA latency (4 cycles, one step per modulus) does not bound the loop.
+const CRT_E: usize = 4;
+
 /// 8 elements with explicit AVX-512, the moduli loop inside so that the piece
 /// accumulators stay in registers (LLVM's own vectorization of the earlier
 /// u64-limb version shuffled across lanes and ran ~3x slower).
+///
+/// Per modulus: one zero-extension of 8 bytes (port 5) and one IFMA per piece.
+/// The earlier f64 version sign-extended, converted to f64 (`vcvtdq2pd`, two slots)
+/// and used one FMA per piece, and normalized the pieces with 64-bit carries.
+///
+/// The tail stays in f64 and is exact: s_p = S''_p (|s_p| < 2^52) converts
+/// exactly, d_p = s_p - q M_p is exact (|q| <= 2^12, M_p < 2^40), and the result
+/// C' = sum_p d_p 2^{40p} is evaluated by Horner from the top piece. Each partial
+/// sum h_p = (C' - sum_{i<p} d_i 2^{40i}) / 2^{40p} is below |C'| / 2^{40p} + 2^14,
+/// so the pieces never cancel: every step is exact while |C'| < 2^53, and above
+/// that only the last step rounds (correct rounding) unless |C'| >= 2^93.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl,avx512ifma")]
+#[inline]
+unsafe fn crt8<const P: usize, const E: usize>(res: *const u8, stride: usize, tab: &CrtTab, sb: *const f64, sa: f64, out: *mut f64) {
+    use std::arch::x86_64::*;
+    let mut s: [[__m512i; P]; E] = [std::array::from_fn(|p| _mm512_set1_epi64(tab.neg_k[p])); E];
+    for (l, wl) in tab.wi.iter().enumerate() {
+        for (e, se) in s.iter_mut().enumerate() {
+            let u = _mm512_cvtepu8_epi64(unsafe { _mm_loadl_epi64(res.add(l * stride + 8 * e) as *const __m128i) });
+            for p in 0..P {
+                se[p] = _mm512_madd52lo_epu64(se[p], u, _mm512_set1_epi64(wl[p] as i64));
+            }
+        }
+    }
+    let p40 = _mm512_set1_pd((1u64 << PIECE) as f64);
+    let magic = _mm512_set1_pd(6755399441055744.0); // 1.5 * 2^52: round to nearest
+    for (e, se) in s.iter().enumerate() {
+        let sp: [__m512d; P] = std::array::from_fn(|p| _mm512_cvtepi64_pd(se[p]));
+        // q = round(S'' / M): the f64 value of S'' is accurate to ~2^-50 of its
+        // largest term, below ~2^12 M, far inside the 1/4 margin (|C'| <= M/4).
+        let mut sf = sp[P - 1];
+        for p in (0..P - 1).rev() {
+            sf = _mm512_fmadd_pd(sf, p40, sp[p]);
+        }
+        let q = _mm512_sub_pd(_mm512_fmadd_pd(sf, _mm512_set1_pd(tab.inv_m), magic), magic);
+        let mut c = _mm512_fnmadd_pd(q, _mm512_set1_pd(tab.m[P - 1]), sp[P - 1]);
+        for p in (0..P - 1).rev() {
+            c = _mm512_fmadd_pd(c, p40, _mm512_fnmadd_pd(q, _mm512_set1_pd(tab.m[p]), sp[p]));
+        }
+        let scale = _mm512_mul_pd(_mm512_set1_pd(sa), unsafe { _mm512_loadu_pd(sb.add(8 * e)) });
+        unsafe { _mm512_storeu_pd(out.add(8 * e), _mm512_mul_pd(c, scale)) };
+    }
+}
+
+/// Scalar CRT for one element (row tails): exact 128-bit arithmetic on the
+/// residues u_l - 128.
+fn crt1(res: &[u8], stride: usize, tab: &CrtTab) -> f64 {
+    let (mut s, mut big) = (0i128, 0i128);
+    for (l, wl) in tab.wi.iter().enumerate() {
+        let r = res[l * stride] as i128 - 128;
+        // W_l < 2^128 would overflow i128 for N = 16: sum the pieces apart.
+        s += r * (wl[0] as i128 | (wl[1] as i128) << PIECE);
+        big += r * (wl[2] as i128 | (wl[3] as i128) << PIECE);
+    }
+    let sf = big as f64 * 2f64.powi(2 * PIECE as i32) + s as f64;
+    let q = (sf * tab.inv_m).round_ties_even() as i128;
+    // C' = s + big 2^80 - q M, |C'| <= M / 4 < 2^126: exact in wrapping i128
+    // arithmetic, then one rounding to f64.
+    let mp = |p: usize| tab.m[p] as i128;
+    let lo = s - q * (mp(0) | mp(1) << PIECE);
+    let hi = big - q * (mp(2) | mp(3) << PIECE);
+    hi.wrapping_shl(2 * PIECE).wrapping_add(lo) as f64
+}
+
+/// The previous CRT (signed residues, f64 FMAs, 64-bit carries), kept for
+/// `bench crt`.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn crt_row_f64(res: &[i8], stride: usize, tab: &CrtTab, sb: &[f64], sa: f64, out: &mut [f64]) {
+    let n = out.len() / 8 * 8;
+    for j in (0..n).step_by(8) {
+        let (r, b, o) = unsafe { (res.as_ptr().add(j), sb.as_ptr().add(j), out.as_mut_ptr().add(j)) };
+        unsafe {
+            match tab.pieces {
+                2 => crt8_f64::<2>(r, stride, tab, b, sa, o),
+                3 => crt8_f64::<3>(r, stride, tab, b, sa, o),
+                _ => crt8_f64::<4>(r, stride, tab, b, sa, o),
+            }
+        }
+    }
+}
+
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
 #[inline]
-unsafe fn crt8<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, sb: *const f64, sa: f64, out: *mut f64) {
+unsafe fn crt8_f64<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, sb: *const f64, sa: f64, out: *mut f64) {
     use std::arch::x86_64::*;
     let mut s = [_mm512_setzero_pd(); P];
     for (l, wl) in tab.w.iter().enumerate() {
@@ -943,16 +1206,12 @@ unsafe fn crt8<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, sb: 
             s[p] = _mm512_fmadd_pd(r, _mm512_set1_pd(wl[p]), s[p]);
         }
     }
-    // q = round(S / M). The f64 value of S = sum_p s_p 2^{40p} is accurate to ~2^-50
-    // of the largest term, and every term is below ~2^12 M, so S / M is within
-    // ~2^-38 of its true value, far inside the 1/4 margin (|C'| <= M/4).
     let p40 = _mm512_set1_pd((1u64 << PIECE) as f64);
     let mut sf = s[P - 1];
     for p in (0..P - 1).rev() {
         sf = _mm512_fmadd_pd(sf, p40, s[p]);
     }
     let q = _mm512_roundscale_pd::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm512_mul_pd(sf, _mm512_set1_pd(tab.inv_m)));
-    // d_p = s_p - q M_p: exact (|q| < 2^12, M_p < 2^40), then carries in i64.
     let mask = _mm512_set1_epi64(PIECE_MASK);
     let mut v = [_mm512_setzero_si512(); P];
     let mut carry = _mm512_setzero_si512();
@@ -962,19 +1221,15 @@ unsafe fn crt8<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, sb: 
             v[p] = _mm512_and_si512(d, mask);
             carry = _mm512_srai_epi64::<40>(d);
         } else {
-            v[p] = d; // top piece keeps the sign
+            v[p] = d;
         }
     }
-    // C' = sum_p v_p 2^{40p}, |C'| < 2^126: lo = C' mod 2^64, hi = C' >> 64.
     let lo = _mm512_or_si512(v[0], _mm512_slli_epi64::<40>(v[1]));
     let hi = match P {
         2 => _mm512_srai_epi64::<24>(v[1]),
         3 => _mm512_or_si512(_mm512_srli_epi64::<24>(v[1]), _mm512_slli_epi64::<16>(v[2])),
         _ => _mm512_add_epi64(_mm512_or_si512(_mm512_srli_epi64::<24>(v[1]), _mm512_slli_epi64::<16>(v[2])), _mm512_slli_epi64::<56>(v[P - 1])),
     };
-    // If C' fits in i64 (hi is the sign extension of lo), convert it directly:
-    // hi * 2^64 + lo would cancel catastrophically. Otherwise |C'| >= 2^63 and
-    // rounding lo first costs at most 2^-52 relative.
     let small = _mm512_cmpeq_epi64_mask(hi, _mm512_srai_epi64::<63>(lo));
     let big = _mm512_fmadd_pd(_mm512_cvtepi64_pd(hi), _mm512_set1_pd(18446744073709551616.0), _mm512_cvtepu64_pd(lo));
     let c = _mm512_mask_blend_pd(small, big, _mm512_cvtepi64_pd(lo));
@@ -982,44 +1237,72 @@ unsafe fn crt8<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, sb: 
     unsafe { _mm512_storeu_pd(out, _mm512_mul_pd(c, scale)) };
 }
 
-/// Scalar CRT for one element (row tails): exact 128-bit arithmetic.
-fn crt1(res: &[i8], stride: usize, tab: &CrtTab) -> f64 {
-    let mut s = [0.0f64; 4];
-    for (l, wl) in tab.w.iter().enumerate() {
-        let r = res[l * stride] as f64;
-        for p in 0..4 {
-            s[p] = r.mul_add(wl[p], s[p]);
-        }
-    }
-    let sf = s.iter().rev().fold(0.0, |acc, &x| acc * (1u64 << PIECE) as f64 + x);
-    let q = (sf * tab.inv_m).round_ties_even();
-    let mut c: i128 = 0;
-    for p in 0..4 {
-        c += ((s[p] - q * tab.m[p]) as i128) << (PIECE as usize * p);
-    }
-    c as f64
-}
-
-/// Micro-benchmark helper: ns per element of the CRT combination (`crt_row`)
-/// over `rows` rows of `cols` elements, with `nm` moduli.
+/// Micro-benchmark helper: ns per element of the CRT combination (`crt_row`, or
+/// with `old` the previous f64 version) over `rows` rows of `cols` elements, with
+/// `nm` moduli.
 #[doc(hidden)]
-pub fn bench_crt(nm: usize, rows: usize, cols: usize, pad: bool) -> f64 {
+pub fn bench_crt(nm: usize, rows: usize, cols: usize, old: bool) -> f64 {
     let tab = CrtTab::new(&Crt::new(nm));
     let len = rows * cols;
-    let stride = len + if pad { 256 } else { 0 };
-    let res: Vec<i8> = (0..nm * stride).map(|i| (i * 2654435761 % 251) as i8).collect();
+    let stride = len + 256;
+    let res: Vec<u8> = (0..nm * stride).map(|i| (i * 2654435761 % 251) as u8).collect();
     let sb = vec![1.0; cols];
     let mut out = vec![0.0; cols];
     let mut best = f64::INFINITY;
     for _ in 0..20 {
         let t = Instant::now();
         for r in 0..rows {
-            unsafe { crt_row(&res[r * cols..], stride, &tab, &sb, 1.0, &mut out) };
+            unsafe {
+                if old {
+                    crt_row_f64(std::slice::from_raw_parts(res[r * cols..].as_ptr().cast(), res.len() - r * cols), stride, &tab, &sb, 1.0, &mut out)
+                } else {
+                    crt_row(&res[r * cols..], stride, &tab, &sb, 1.0, &mut out)
+                }
+            };
             std::hint::black_box(&mut out);
         }
         best = best.min(t.elapsed().as_secs_f64());
     }
     best * 1e9 / len as f64
+}
+
+/// Micro-benchmark helper: ns per element of the CRT combination plus the write
+/// to column-major C (`ldc`), `crt_rows` rows buffered per write; `rows` x `cols`
+/// elements per block, `blocks` blocks down C (as consecutive row blocks); C starts
+/// `off` elements past a 64-byte boundary.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn bench_crt_store(nm: usize, rows: usize, cols: usize, blocks: usize, crt_rows: usize, nt: bool, write: bool, off: usize) -> f64 {
+    let tab = CrtTab::new(&Crt::new(nm));
+    let len = rows * cols;
+    let stride = len + 256;
+    let res: Vec<u8> = (0..nm * stride).map(|i| (i * 2654435761 % 251) as u8).collect();
+    let sb = vec![1.0; cols];
+    let ldc = rows * blocks;
+    let mut c = crate::amx::Aligned::<f64>::zeroed(ldc * cols + off);
+    let mut out_rows = vec![0.0; crt_rows * cols];
+    let mut carry = vec![0.0; 8 * cols];
+    let mut best = f64::INFINITY;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for blk in 0..blocks {
+            for il0 in (0..rows).step_by(crt_rows) {
+                let nr = crt_rows.min(rows - il0);
+                for r in 0..nr {
+                    unsafe { crt_row(&res[(il0 + r) * cols..], stride, &tab, &sb, 1.0, &mut out_rows[r * cols..][..cols]) };
+                }
+                if write {
+                    let run = nt.then_some(StoreRun { first: il0 == 0, last: il0 + nr == rows, carry: carry.as_mut_ptr() });
+                    unsafe { store_cols(&out_rows, cols, nr, cols, c.as_mut_ptr().add(off + blk * rows + il0), ldc, run) };
+                } else {
+                    std::hint::black_box(&mut out_rows);
+                }
+            }
+        }
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    std::hint::black_box(&c);
+    best * 1e9 / (len * blocks) as f64
 }
 
 #[cfg(test)]
@@ -1063,6 +1346,104 @@ mod tests {
     }
 
     #[test]
+    fn store_cols_transposes_at_any_alignment() {
+        if !std::is_x86_feature_detected!("avx512f") {
+            return;
+        }
+        // Rows and columns with tails, column strides of every residue mod 8 and
+        // start offsets 0..8: every value lands once, nothing outside is touched.
+        for (nr, cols) in [(64, 24), (37, 19), (8, 8), (5, 3)] {
+            let buf: Vec<f64> = (0..nr * cols).map(|i| i as f64 + 0.5).collect();
+            for ldc in nr + 1..nr + 9 {
+                for off in 0..8 {
+                    for nt in [false, true] {
+                        let mut c = crate::amx::Aligned::<f64>::zeroed(off + ldc * cols + 8);
+                        c.fill(-1.0);
+                        // In non-temporal mode, as runs of 16 rows (the last one shorter).
+                        let mut carry = vec![0.0; 8 * cols];
+                        for r0 in (0..nr).step_by(if nt { 16 } else { nr }) {
+                            let rn = (nr - r0).min(if nt { 16 } else { nr });
+                            let run = nt.then_some(StoreRun { first: r0 == 0, last: r0 + rn == nr, carry: carry.as_mut_ptr() });
+                            unsafe { store_cols(&buf[r0 * cols..], cols, rn, cols, c.as_mut_ptr().add(off + r0), ldc, run) };
+                        }
+                        for (i, &v) in c.iter().enumerate() {
+                            let want = if i >= off && (i - off) % ldc < nr && (i - off) / ldc < cols {
+                                let (r, j) = ((i - off) % ldc, (i - off) / ldc);
+                                buf[r * cols + j]
+                            } else {
+                                -1.0
+                            };
+                            assert_eq!(v, want, "nr {nr} cols {cols} ldc {ldc} off {off} nt {nt} at {i}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crt_is_exact() {
+        if !(std::is_x86_feature_detected!("avx512dq") && std::is_x86_feature_detected!("avx512ifma")) {
+            return;
+        }
+        // Integers C' with |C'| <= M/4, from tiny to the bound: the vector path
+        // (`crt8`) returns C' rounded once to f64 for |C'| < 2^93 (exactly for
+        // |C'| < 2^53) and within 1 ulp above; the scalar tail (`crt1`) always
+        // rounds once. Residues as `reduce` stores them, with both signs of r = 128
+        // for m = 256.
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for nm in [8, 12, 14, 16] {
+            let crt = Crt::new(nm);
+            let tab = CrtTab::new(&crt);
+            let quarter = (crt.big_m / 4) as i128;
+            let cols = 8 * 7 + 3;
+            for round in 0..40 {
+                let vals: Vec<i128> = (0..cols)
+                    .map(|j| {
+                        let bits = 1 + (rnd() % 127) as u32;
+                        let mag = ((rnd() as u128) << 64 | rnd() as u128) >> (128 - bits);
+                        let v = match (round + j) % 7 {
+                            0 => 0,
+                            1 => 1,
+                            2 => (1 << 53) - 1,
+                            3 => quarter,
+                            _ => (mag as i128).min(quarter),
+                        };
+                        if rnd() % 2 == 0 { -v } else { v }
+                    })
+                    .collect();
+                let mut res = vec![0u8; nm * cols];
+                for (l, &m) in crt.m.iter().enumerate() {
+                    for (j, &v) in vals.iter().enumerate() {
+                        let mut r = v.rem_euclid(m as i128);
+                        if 2 * r > m as i128 || (2 * r == m as i128 && rnd() % 2 == 0) {
+                            r -= m as i128;
+                        }
+                        res[l * cols + j] = (r as i8 as u8) ^ 0x80;
+                    }
+                }
+                let (sb, mut out) = (vec![1.0; cols], vec![0.0; cols]);
+                unsafe { crt_row(&res, cols, &tab, &sb, 1.0, &mut out) };
+                for (j, (&v, &o)) in vals.iter().zip(&out).enumerate() {
+                    if v.unsigned_abs() < 1 << 93 || j >= cols / 8 * 8 {
+                        assert_eq!(o, v as f64, "N={nm} element {j}: {v}");
+                    } else {
+                        // Two roundings in the Horner steps: within 1 ulp.
+                        let w = v as f64;
+                        assert!((o - w).abs() <= w.abs() * f64::EPSILON, "N={nm} element {j}: {v} -> {o}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reduce_is_exact_over_i32() {
         if !(std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw")) {
             return;
@@ -1081,11 +1462,12 @@ mod tests {
             let half = m as i64 / 2;
             let prev: Vec<i8> = acc.iter().map(|&y| (y as i64).rem_euclid(m as i64).min(127) as i8 - 60).collect();
             for add in [false, true] {
-                let mut out = prev.clone();
+                // Stored with the bias of 128 (see `reduce`).
+                let mut out: Vec<u8> = prev.iter().map(|&r| (r as u8) ^ 0x80).collect();
                 unsafe { reduce(&acc, &mc, &mut out, add) };
                 for i in 0..acc.len() {
                     let want = acc[i] as i64 + if add { prev[i] as i64 } else { 0 };
-                    let r = out[i] as i64;
+                    let r = (out[i] ^ 0x80) as i8 as i64;
                     assert_eq!((r - want).rem_euclid(m as i64), 0, "m={m} y={} add={add}", acc[i]);
                     assert!(r.abs() <= half, "m={m} r={r}");
                 }

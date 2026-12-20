@@ -136,7 +136,7 @@ pub struct CostModel {
 
 impl Default for CostModel {
     fn default() -> Self {
-        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (1.3, 0.15), crt_ns: (1.0, 0.5), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
+        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (1.3, 0.15), crt_ns: (0.8, 0.25), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
     }
 }
 
@@ -254,14 +254,17 @@ impl Auto {
         // fewest moduli that could possibly meet tol: if even that (with the bound)
         // is not faster than `margin` x native, skip the bound. Without the margin,
         // near ties (n = 1024 here) paid for line statistics and sampling only to
-        // pick native in the end (9-30% slower than native alone).
+        // pick native in the end (9-30% slower than native alone). The bound is
+        // counted at its BF16 cost (twice the INT8 one): which one the data needs is
+        // not known yet, and with the cheaper CRT the INT8 figure let n = 1024 with
+        // phi = 2 through to sampling and native at 0.91x.
         let t_bound_pred = self.model.bound(m, n, k, threads);
         if policy.cost_model {
             match required_moduli(tol, 0.5) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..native },
                 Some(nmin) => {
                     let t = self.model.ozaki(nmin, m, n, k, threads);
-                    if t + t_bound_pred >= self.model.margin * native.predicted_native {
+                    if t + 2.0 * t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::TooSmall, required_moduli: None, predicted_ozaki: Some(t), ..native };
                     }
                 }
@@ -279,8 +282,12 @@ impl Auto {
             match required_moduli(tol, r_up) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..early },
                 Some(nlo) => {
+                    // The bound itself is still to be paid here (twice the INT8 one in
+                    // BF16 for such ranges; the INT8 prediction is the lower end). Without
+                    // it, n = 1024 with phi = 2 went on to the bound and N = 16 and ran
+                    // at 0.77x native once the CRT got cheaper.
                     let t = self.model.ozaki(nlo, m, n, k, threads);
-                    if t >= self.model.margin * native.predicted_native {
+                    if t + t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::SlowerAtRequiredN, predicted_ozaki: Some(t), ..early };
                     }
                 }

@@ -408,6 +408,13 @@ fn compare(threads: usize, sizes: &[usize]) {
             100.0 * s.fold_cpu / cpu,
             100.0 * s.finalize_cpu / cpu
         );
+        let el = (n * n) as f64 * 1e-9;
+        println!(
+            "|   N=14 per element: prep {:.2} ns (wall), reduce {:.2} ns, crt {:.2} ns (CPU) |",
+            s.prep / el,
+            s.fold_cpu / el,
+            s.finalize_cpu / el
+        );
     }
 }
 
@@ -671,10 +678,32 @@ fn main() {
             auto_speed(threads, &sizes);
         }
         Some("crt") => {
-            // bench crt: ns per output element of the CRT combination alone (block 256 x 256).
-            for nm in [12, 14, 16] {
-                let (a, b) = (ozaki::ozaki::bench_crt(nm, 256, 256, false), ozaki::ozaki::bench_crt(nm, 256, 256, true));
-                println!("N={nm}: {a:.2} ns/element (stride 64 KiB), {b:.2} ns/element (stride padded by 256 B)");
+            // bench crt [rows] [cols]: ns per output element of the CRT combination alone
+            // (block 256 x 256 by default), the previous version against the current one.
+            let rows: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(256);
+            let cols: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(256);
+            for _ in 0..2 {
+                for nm in [12, 14, 16] {
+                    let (a, b) = (ozaki::ozaki::bench_crt(nm, rows, cols, true), ozaki::ozaki::bench_crt(nm, rows, cols, false));
+                    println!("N={nm} {rows}x{cols}: f64 + carries {a:.2} / IFMA + f64 Horner {b:.2} ns/element");
+                }
+            }
+        }
+        Some("crt-store") => {
+            // bench crt-store <rows> <cols> <blocks>: CRT plus the write to column-major C
+            // (ldc = rows * blocks), with C aligned to 64 bytes and 1 element off.
+            let rows: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1024);
+            let cols: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(512);
+            let blocks: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2);
+            for off in [0, 1] {
+                let f = |cr, nt, w| ozaki::ozaki::bench_crt_store(14, rows, cols, blocks, cr, nt, w, off);
+                let mut line = format!("N=14 {rows}x{cols} x{blocks}, C offset {off}: no write {:.2}", f(32, false, false));
+                for cr in [8, 32] {
+                    for nt in [false, true] {
+                        line += &format!(" / rows {cr}{} {:.2}", if nt { " nt" } else { "" }, f(cr, nt, true));
+                    }
+                }
+                println!("{line} ns/element");
             }
         }
         Some("residues") => {
@@ -772,6 +801,6 @@ fn main() {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt [rows] [cols] | crt-store [rows] [cols] [blocks] | residues | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
     }
 }
