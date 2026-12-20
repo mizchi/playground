@@ -9,6 +9,7 @@ Lean と Rocq の出力は遅い。そこで Idris2、F\*、Agda、MoonBit prove
 ## 中身
 
 - [CANDIDATES.md](CANDIDATES.md): 候補の比較、速さを決める条件、Rattle 型の言語を自作する場合の順序
+- [VERUS.md](VERUS.md): ベンチマークで Verus を使って分かった利点と弱点、Lean・inlean との比較
 - [bench/](bench/): 同じ題材を、Lean で直接コンパイルしたもの・inlean で Rust に変換したもの・Verus・手書きの Rust で比べたベンチマーク
 
 ## 動かし方
