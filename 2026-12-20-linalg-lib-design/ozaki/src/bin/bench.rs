@@ -8,6 +8,7 @@
 use ozaki::amx;
 use ozaki::auto::{Auto, Path, Policy, Tol};
 use ozaki::ozaki::{Config, Crt, Ozaki};
+use ozaki::auto::scale_exponent;
 use ozaki::reference::sampled_error;
 use std::time::Instant;
 
@@ -76,6 +77,17 @@ fn amx_peak() {
         hs.into_iter().map(|h| h.join().unwrap()).sum()
     });
     println!("AMX INT8 TDPBSSD peak: 1 thread = {one:.2} TOPS, {nt} threads = {all:.2} TOPS");
+    amx::configure();
+    let iters = 1_000_000u64;
+    let t = Instant::now();
+    unsafe {
+        asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", "tilezero tmm4", "tilezero tmm5",
+             "2:", "tdpbf16ps tmm0, tmm4, tmm5", "tdpbf16ps tmm1, tmm4, tmm5", "tdpbf16ps tmm2, tmm4, tmm5", "tdpbf16ps tmm3, tmm4, tmm5",
+             "dec {n}", "jnz 2b", n = inout(reg) iters => _, options(nostack, nomem));
+    }
+    let dt = t.elapsed().as_secs_f64();
+    amx::release();
+    println!("AMX BF16 TDPBF16PS peak: 1 thread = {:.2} TFLOPS", (iters * 4) as f64 * 16.0 * 16.0 * 32.0 * 2.0 / dt / 1e12);
 }
 
 fn best_of(budget: f64, mut f: impl FnMut()) -> f64 {
@@ -231,11 +243,93 @@ fn auto_accuracy(n: usize) {
     }
 }
 
+/// Where the pessimism of the bound comes from: r from the 7-bit lower bound
+/// against the true r = min (|A||B|) / G (|A||B| in FP64), the entry that attains
+/// it, and the r that the measured errors would need (oracle).
+fn auto_r(n: usize) {
+    let (m, k) = (n, n);
+    let mut auto = Auto::new();
+    let mut oz = Ozaki::new();
+    let ce = |x: f64| x.log2().ceil();
+    println!("| phi | r (7-bit bound) | r (true) | argmin: |A||B| / 2^c ||B_j||_1 / 2^d ||A_i||_1 | r needed by measured errors (N=10..16) |\n|---|---|---|---|---|");
+    for (s, phi) in [0.0, 1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        let a = mat(m * k, phi, 100 + s as u64);
+        let b = mat(k * n, phi, 200 + s as u64);
+        let d = auto.decide(&Policy { tol: Tol::Value(1e-300), threads: 1, cost_model: false }, m, n, k, &a, m, &b, k);
+        let (aa, ba): (Vec<f64>, Vec<f64>) = (a.iter().map(|x| x.abs()).collect(), b.iter().map(|x| x.abs()).collect());
+        let mut ab = vec![0.0; m * n];
+        native(4, m, n, k, &aa, &ba, &mut ab);
+        let ra: Vec<(f64, f64)> = (0..m).map(|i| {
+            let (mut sq, mut n1) = (0.0, 0.0);
+            for p in 0..k { sq += a[i + p * m] * a[i + p * m]; n1 += aa[i + p * m]; }
+            (ce(sq.sqrt()).exp2(), n1)
+        }).collect();
+        let cb: Vec<(f64, f64)> = (0..n).map(|j| {
+            let col = &b[j * k..][..k];
+            (ce(col.iter().map(|x| x * x).sum::<f64>().sqrt()).exp2(), col.iter().map(|x| x.abs()).sum())
+        }).collect();
+        let (mut best, mut arg) = (f64::INFINITY, (0, 0));
+        for j in 0..n {
+            for i in 0..m {
+                let g = ra[i].0 * cb[j].1 + cb[j].0 * ra[i].1;
+                let r = ab[i + j * m] / g;
+                if r < best { best = r; arg = (i, j); }
+            }
+        }
+        let (i, j) = arg;
+        let mut need = String::new();
+        let mut c = vec![0.0; m * n];
+        for nm in 10..=16 {
+            oz.dgemm(&Config { moduli: nm, ..Default::default() }, m, n, k, &a, m, &b, k, &mut c, m);
+            let err = sampled_error(m, n, k, &a, &b, &c, 3000, 9).0;
+            let e = scale_exponent(nm);
+            need += &format!(" {:.0e}", (-(e as f64)).exp2() / (err - (-51f64).exp2()).max(1e-300));
+        }
+        println!("| {phi} | {:.1e} | {best:.1e} | {:.1e} / {:.1e} / {:.1e} |{need} |", d.ratio.unwrap_or(0.0), ab[i + j * m], ra[i].0 * cb[j].1, cb[j].0 * ra[i].1);
+    }
+}
+
+/// Cost model against measurements: native and Ozaki (N = 12, 14, 16) times.
+fn auto_model(threads: usize, sizes: &[usize]) {
+    let model = ozaki::auto::CostModel::default();
+    let mut oz = Ozaki::new();
+    println!("{threads} thread(s): measured / predicted (ms)\n\n| n | native | N=12 | N=14 | N=16 |\n|---|---|---|---|---|");
+    for &n in sizes {
+        let a = mat(n * n, 0.0, 1);
+        let b = mat(n * n, 0.0, 2);
+        let mut c = vec![0.0; n * n];
+        let t_nat = best_of(1.5, || native(threads, n, n, n, &a, &b, &mut c));
+        let mut row = format!("| {n} | {:.1} / {:.1} |", t_nat * 1e3, model.native(n, n, n, threads) * 1e3);
+        for nm in [12, 14, 16] {
+            let cfg = Config { moduli: nm, threads, ..Default::default() };
+            let t = best_of(1.5, || {
+                oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n);
+            });
+            row += &format!(" {:.1} / {:.1} |", t * 1e3, model.ozaki(nm, n, n, n, threads) * 1e3);
+        }
+        println!("{row}");
+    }
+}
+
+/// Time of the bound alone (best of `reps`): packing and products.
+fn bound_time(n: usize, phi: f64, threads: usize) {
+    let a = mat(n * n, phi, 1);
+    let b = mat(n * n, phi, 2);
+    let mut auto = Auto::new();
+    let policy = Policy { tol: Tol::Value(1e-300), threads, cost_model: false };
+    let mut best = [f64::INFINITY; 2];
+    for _ in 0..5 {
+        let d = auto.decide(&policy, n, n, n, &a, n, &b, n);
+        best = [best[0].min(d.t_bound_parts[0]), best[1].min(d.t_bound_parts[1])];
+    }
+    println!("n={n} phi={phi} bf16={}: pack {:.1} ms, products {:.1} ms", auto.bf16_bound, best[0] * 1e3, best[1] * 1e3);
+}
+
 /// With the cost model: decision, time of the automatic call (bound included)
 /// against native, for well-scaled (phi = 0) and wide-range (phi = 2) inputs.
 fn auto_speed(threads: usize, sizes: &[usize]) {
     println!("{threads} thread(s), tol = gamma_k. Time ratio = native time / automatic time (bound included); > 1 is faster.\n");
-    println!("| n | phi | decision | reason | bound time (pack + products) | auto GFLOPS | native GFLOPS | ratio | predicted native / Ozaki (ms) |\n|---|---|---|---|---|---|---|---|---|");
+    println!("| n | phi | decision | reason | r (sampled r) | bound time (pack + products) | auto GFLOPS | native GFLOPS | ratio | predicted native / Ozaki (ms) |\n|---|---|---|---|---|---|---|---|---|---|");
     let mut auto = Auto::new();
     for &n in sizes {
         for phi in [0.0, 2.0] {
@@ -250,9 +344,10 @@ fn auto_speed(threads: usize, sizes: &[usize]) {
             });
             let t_nat = best_of(3.0, || native(threads, n, n, n, &a, &b, &mut c));
             println!(
-                "| {n} | {phi} | {} | {:?} | {:.1} ms ({:.1} + {:.1}) | {:.1} | {:.1} | {:.2}x | {:.1} / {} |",
+                "| {n} | {phi} | {} | {:?} | {} | {:.1} ms ({:.1} + {:.1}) | {:.1} | {:.1} | {:.2}x | {:.1} / {} |",
                 path_str(d.path),
                 d.reason,
+                d.ratio.map(|r| format!("{r:.1e}")).or(d.ratio_upper.map(|r| format!("({r:.1e})"))).unwrap_or("-".into()),
                 d.t_bound * 1e3,
                 d.t_bound_parts[0] * 1e3,
                 d.t_bound_parts[1] * 1e3,
@@ -337,6 +432,23 @@ fn main() {
         Some("auto") => {
             let v = nums(1);
             auto_accuracy(v.first().copied().unwrap_or(1024));
+        }
+        Some("auto-model") => {
+            let v = nums(1);
+            let threads = v.first().copied().unwrap_or(1);
+            let sizes = if v.len() > 1 { v[1..].to_vec() } else { vec![1024, 2048, 4096] };
+            auto_model(threads, &sizes);
+        }
+        Some("bound-time") => {
+            let v = nums(1);
+            let n = v.first().copied().unwrap_or(2048);
+            let threads = v.get(1).copied().unwrap_or(1);
+            bound_time(n, 0.0, threads);
+            bound_time(n, 2.0, threads);
+        }
+        Some("auto-r") => {
+            let v = nums(1);
+            auto_r(v.first().copied().unwrap_or(1024));
         }
         Some("auto-speed") => {
             let v = nums(1);
@@ -431,6 +543,6 @@ fn main() {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | crt | auto [n] | auto-speed <threads> [sizes]"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | crt | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
     }
 }

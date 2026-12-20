@@ -11,10 +11,14 @@
 //!   G_ij = 2^{c_i} ||B_j||_1 + 2^{d_j} ||A_i||_1.
 //!
 //! **Lower bound of |A||B|.** Scale |A| per row and |B| per column by powers of
-//! two so that the row / column maximum lands in [64, 128), truncate to 7-bit
-//! integers and multiply them on AMX (exact in int32 for k < 2^17). Every quantity
-//! is nonnegative and truncation only shrinks it, so L_ij <= (|A||B|)_ij. The cost
-//! is about one modulus of the Ozaki GEMM.
+//! two, round toward zero, and multiply on AMX. Every quantity is nonnegative
+//! and the roundings only shrink it, so the product L_ij <= (|A||B|)_ij. Two
+//! variants, by the exponent range of the input:
+//! - narrow: 7-bit integers (row / column maximum in [64, 128)), INT8 product,
+//!   exact in int32 for k < 2^17; about one modulus of the Ozaki GEMM;
+//! - wide: BF16 (8 significant bits, FP32 exponent range), FP32 product, with a
+//!   factor (1 - k 2^-24) for the FP32 roundings (see `bf16_bound`). Every entry
+//!   keeps its leading bits, so the ratio below is within ~1% of the exact one.
 //!
 //! With r = min_ij L_ij / G_ij, choosing N such that 2^{-e(N)} / r + 2^-51 <= tol
 //! guarantees |fl(C) - AB| <= tol (|A||B|) componentwise. Native FP64 guarantees
@@ -95,12 +99,16 @@ pub struct Decision {
     pub guaranteed: f64,
     /// min_ij L_ij / G_ij, if the bound was computed.
     pub ratio: Option<f64>,
+    /// The sampled estimate of r from above, if the bound was skipped after it.
+    pub ratio_upper: Option<f64>,
     /// Smallest N meeting tol, if any (also when native was chosen for speed).
     pub required_moduli: Option<usize>,
     /// Wall time spent on the bound (seconds), and its parts: line statistics
-    /// and 7-bit packing, INT8 products with the min reduction.
+    /// and packing, AMX products with the min reduction.
     pub t_bound: f64,
     pub t_bound_parts: [f64; 2],
+    /// Predicted times (seconds) of native and of Ozaki at the required N (at
+    /// N_min for `TooSmall`), the bound excluded.
     pub predicted_native: f64,
     pub predicted_ozaki: Option<f64>,
 }
@@ -110,7 +118,9 @@ pub struct Decision {
 #[derive(Clone, Copy, Debug)]
 pub struct CostModel {
     pub native_gflops: f64,
-    /// Effective INT8 rate inside the Ozaki blocks (tera ops per second).
+    /// Effective INT8 rate inside the Ozaki blocks (tera ops per second) for
+    /// k <= 2048; scaled by sqrt(2048 / k) above (an empirical fit: 1.3-1.4x
+    /// slower at k = 4096, where a block's residue panels no longer fit L2).
     pub int8_tops: f64,
     /// Prep per input element (m k + k n): fixed + per modulus (ns).
     pub prep_ns: (f64, f64),
@@ -119,11 +129,14 @@ pub struct CostModel {
     /// Bound: per input element and per output element (ns), plus one INT8 GEMM.
     pub bound_ns: (f64, f64),
     pub parallel_eff: f64,
+    /// Ozaki is chosen only if predicted faster than `margin` x native: the
+    /// model is good to 10-20%, and on a near tie native is the safer choice.
+    pub margin: f64,
 }
 
 impl Default for CostModel {
     fn default() -> Self {
-        Self { native_gflops: 70.0, int8_tops: 2.0, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.75), bound_ns: (2.3, 1.0), parallel_eff: 0.9 }
+        Self { native_gflops: 70.0, int8_tops: 2.0, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.75), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
     }
 }
 
@@ -139,7 +152,8 @@ impl CostModel {
     pub fn ozaki(&self, nm: usize, m: usize, n: usize, k: usize, threads: usize) -> f64 {
         let (inp, out, ops) = ((m * k + k * n) as f64, (m * n) as f64, 2.0 * (m * n * k) as f64);
         let nm = nm as f64;
-        let t = inp * (self.prep_ns.0 + self.prep_ns.1 * nm) * 1e-9 + nm * ops / (self.int8_tops * 1e12) + out * (self.crt_ns.0 + self.crt_ns.1 * nm) * 1e-9;
+        let tops = self.int8_tops * (2048.0 / k as f64).sqrt().min(1.0);
+        let t = inp * (self.prep_ns.0 + self.prep_ns.1 * nm) * 1e-9 + nm * ops / (tops * 1e12) + out * (self.crt_ns.0 + self.crt_ns.1 * nm) * 1e-9;
         t / self.par(threads)
     }
 
@@ -152,6 +166,35 @@ impl CostModel {
 /// e(N) for N = 1..=16 (index N - 1).
 fn exponents() -> [i32; MAX_MODULI] {
     std::array::from_fn(|i| Crt::new(i + 1).e)
+}
+
+/// The exact ratio min_ij (|A||B|)_ij / G_ij (|A||B| by plain FP64 dot products,
+/// O(mnk)): what the bounds estimate from below. For tests and diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub fn exact_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize) -> f64 {
+    let row: Vec<_> = (0..m)
+        .map(|i| {
+            let (sq, n1) = (0..k).fold((0.0, 0.0), |(s, t), p| (s + a[i + p * lda] * a[i + p * lda], t + a[i + p * lda].abs()));
+            ozaki::norm_exp(sq).map(|c| (ozaki::pow2(c), n1))
+        })
+        .collect();
+    let mut best = f64::INFINITY;
+    for j in 0..n {
+        let col = &b[j * ldb..][..k];
+        let Some(d) = ozaki::norm_exp(col.iter().map(|x| x * x).sum()) else { continue };
+        let (z, y) = (ozaki::pow2(d), col.iter().map(|x| x.abs()).sum::<f64>());
+        for (i, r) in row.iter().enumerate() {
+            let Some((x, w)) = *r else { continue };
+            let ab: f64 = (0..k).map(|p| (a[i + p * lda] * col[p]).abs()).sum();
+            best = best.min(ab / (x * y + z * w));
+        }
+    }
+    best
+}
+
+/// Scaling exponent e(N) of Ozaki with N moduli.
+pub fn scale_exponent(nm: usize) -> i32 {
+    exponents()[nm - 1]
 }
 
 /// Guaranteed componentwise bound of Ozaki with exponent e and ratio r.
@@ -173,8 +216,8 @@ pub struct Auto {
     pub model: CostModel,
     /// Exponents from the last bound, handed to Ozaki.
     exps: Option<(Vec<Option<i32>>, Vec<Option<i32>>)>,
-    /// Whether the last bound needed the second (wide-range) lower bound.
-    pub second_bound: bool,
+    /// Whether the last bound was the BF16 one (wide exponent range).
+    pub bf16_bound: bool,
     /// Packed 7-bit operands of the bound, kept between calls (allocating and
     /// first-touching them costs as much as filling them).
     buf: [Option<amx::Aligned<i8>>; 2],
@@ -189,7 +232,7 @@ impl Auto {
     #[allow(clippy::too_many_arguments)]
     pub fn decide(&mut self, policy: &Policy, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize) -> Decision {
         self.exps = None;
-        self.second_bound = false;
+        self.bf16_bound = false;
         let tol = policy.tol.value(k);
         let threads = policy.threads.max(1);
         let native = Decision {
@@ -198,6 +241,7 @@ impl Auto {
             tol,
             guaranteed: Tol::NativeBound.value(k),
             ratio: None,
+            ratio_upper: None,
             required_moduli: None,
             t_bound: 0.0,
             t_bound_parts: [0.0; 2],
@@ -215,25 +259,44 @@ impl Auto {
             match required_moduli(tol, 0.5) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..native },
                 Some(nmin) => {
-                    let t = self.model.ozaki(nmin, m, n, k, threads) + t_bound_pred;
-                    if t >= native.predicted_native {
+                    let t = self.model.ozaki(nmin, m, n, k, threads);
+                    if t + t_bound_pred >= native.predicted_native {
                         return Decision { reason: Reason::TooSmall, required_moduli: None, predicted_ozaki: Some(t), ..native };
                     }
                 }
             }
         }
         let t0 = Instant::now();
-        let bound = lower_bound_ratio(m, n, k, a, lda, b, ldb, threads, &mut self.buf);
+        let (ra, rb) = line_stats(m, n, k, a, lda, b, ldb, threads);
+        if policy.cost_model && wide_range(&ra, &rb) {
+            // Wide exponent range: the BF16 bound costs twice the INT8 one and
+            // r is often small. A cheap estimate of r from above first: if even
+            // that needs too many moduli (or more than 16), skip the bound.
+            let r_up = sample_ratio(n, k, a, lda, b, ldb, threads, &ra, &rb);
+            let t_bound = t0.elapsed().as_secs_f64();
+            let early = Decision { ratio_upper: Some(r_up), t_bound, ..native };
+            match required_moduli(tol, r_up) {
+                None => return Decision { reason: Reason::AccuracyOutOfReach, ..early },
+                Some(nlo) => {
+                    let t = self.model.ozaki(nlo, m, n, k, threads);
+                    if t >= self.model.margin * native.predicted_native {
+                        return Decision { reason: Reason::SlowerAtRequiredN, predicted_ozaki: Some(t), ..early };
+                    }
+                }
+            }
+        }
+        let bound = lower_bound_ratio(m, n, k, a, lda, b, ldb, threads, &mut self.buf, ra, rb, t0);
         let (r, t_bound_parts) = (bound.r, bound.parts);
-        self.second_bound = bound.second;
+        self.bf16_bound = bound.bf16;
         self.exps = Some((bound.ea, bound.eb));
         let t_bound = t0.elapsed().as_secs_f64();
         let Some(nm) = required_moduli(tol, r) else {
             return Decision { reason: Reason::AccuracyOutOfReach, ratio: Some(r), t_bound, t_bound_parts, ..native };
         };
-        let t_oz = self.model.ozaki(nm, m, n, k, threads) + t_bound_pred;
+        // The bound is spent by now: only Ozaki itself competes with native.
+        let t_oz = self.model.ozaki(nm, m, n, k, threads);
         let base = Decision { ratio: Some(r), required_moduli: Some(nm), t_bound, t_bound_parts, predicted_ozaki: Some(t_oz), ..native };
-        if policy.cost_model && t_oz >= native.predicted_native {
+        if policy.cost_model && t_oz >= self.model.margin * native.predicted_native {
             return Decision { reason: Reason::SlowerAtRequiredN, ..base };
         }
         let e = Crt::new(nm).e;
@@ -298,13 +361,13 @@ fn floor_log2(x: f64) -> i32 {
 }
 
 /// Result of `lower_bound_ratio`: r, the time of its parts, the exponents for
-/// the Ozaki scaling, and whether the second lower bound was computed.
+/// the Ozaki scaling, and whether the BF16 bound was used.
 struct Bound {
     r: f64,
     parts: [f64; 2],
     ea: Vec<Option<i32>>,
     eb: Vec<Option<i32>>,
-    second: bool,
+    bf16: bool,
 }
 
 /// Per row / column data of the bound.
@@ -314,23 +377,21 @@ struct Line {
     c: Option<i32>,
     /// ||.||_1 (rounded up by a relative margin).
     norm1: f64,
-    /// 2^-u for the two 7-bit lower bounds of |x| (see `to_i7`).
+    /// 2^-u of the scalings 2^u of |x|: [0] for the INT8 bound (see `to_i7`),
+    /// [1] for the BF16 bound (maximum in [1, 2)).
     unscale: [f64; 2],
     /// floor(log2 max |x|) minus the mean binary exponent: the exponent range.
     spread: i32,
 }
 
-/// The second lower bound is computed only if some line has a wider exponent
-/// spread than this; for narrower ranges the first one already keeps the entries
-/// that matter, and the second costs another gather and INT8 product.
+/// The BF16 bound is used when some line has a wider exponent spread than this;
+/// for narrower ranges the 7-bit INT8 bound already keeps the entries that
+/// matter (within a few percent of the exact ratio) at half the AMX cost.
 const SPREAD_MAX: i32 = 4;
 
-/// Two 7-bit lower bounds of |x| per row of A / column of B:
-/// 0. scaled so that max |x| lands in [64, 128) and truncated: keeps the dominant
-///    entries, drops those below max / 128;
-/// 1. scaled so that the mean binary exponent of the nonzero entries lands at 2^4
-///    and truncated, saturating at 127: keeps small entries, caps large ones.
-/// Both never exceed |x| 2^u, so both give lower bounds of |A||B|.
+/// 7-bit lower bound of |x|, scaled so that the line maximum lands in [64, 128),
+/// truncated: keeps the dominant entries, drops those below max / 128. Never
+/// exceeds |x| 2^u, so the INT8 product is a lower bound of |A||B|.
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
 unsafe fn to_i7(h: &[f64], out: &mut [i8]) {
     for (o, &x) in out.iter_mut().zip(h) {
@@ -421,34 +482,29 @@ unsafe fn stats_col(col: &[f64]) -> (f64, f64, f64, i64, i64) {
 fn line_from(k: usize, sq: f64, n1: f64, mx: f64, esum: i64, cnt: i64) -> Line {
     let Some(c) = ozaki::norm_exp(sq) else { return Line::default() };
     // esum: sum of biased exponents of the nonzero entries (subnormals count as 0,
-    // which only shifts the second scaling; any scaling gives a valid bound).
+    // which only shifts the spread that selects the bound).
     let mean = (esum as f64 / cnt.max(1) as f64).round() as i32 - 1023;
-    let u = [6 - floor_log2(mx), 4 - mean];
+    let u = [6 - floor_log2(mx), -floor_log2(mx)];
     Line { c: Some(c), norm1: n1 * (1.0 + 2.0 * k as f64 * U), unscale: u.map(|v| ozaki::pow2(-v)), spread: floor_log2(mx) - mean }
 }
 
 /// min_ij L_ij / G_ij (see the module doc), rounded down; 0 if some L_ij = 0
 /// with G_ij > 0. Zero rows / columns are skipped (their products are exact).
 #[allow(clippy::too_many_arguments)]
-/// min(best, min_j L_ij / G_ij) over the 32 columns of one tile row, with
-/// row = (2^{c_i}, ||A_i||_1, unscale_0, unscale_1) and column arrays
-/// (||B_j||_1, 2^{d_j}, unscale_0, unscale_1) from column `j0` on.
-/// NaN ratios (zero or padding columns) are skipped: `vminpd` returns its second
-/// operand when either is NaN.
+/// min(best, min_j L_ij / G_ij) over the 32 columns of one INT8 tile row, with
+/// row = (2^{c_i}, ||A_i||_1, unscale_i) and column arrays (||B_j||_1, 2^{d_j},
+/// unscale_j) from column `j0` on. NaN ratios (zero or padding columns) are
+/// skipped: `vminpd` returns its second operand when either is NaN.
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-unsafe fn tile_row_min(t: [*const i32; 2], second: bool, row: [f64; 4], col: &[&[f64]; 4], j0: usize, best: f64) -> f64 {
+unsafe fn tile_row_min(t: *const i32, row: [f64; 3], col: &[&[f64]; 3], j0: usize, best: f64) -> f64 {
+    use std::arch::x86_64::*;
     unsafe {
-        use std::arch::x86_64::*;
-        let [x, wn, ua0, ua1] = row.map(|v| _mm512_set1_pd(v));
+        let [x, wn, ua] = row.map(|v| _mm512_set1_pd(v));
         let mut acc = _mm512_set1_pd(best);
         for q in 0..4 {
             let at = |c: usize| _mm512_loadu_pd(col[c].as_ptr().add(j0 + 8 * q));
-            let p0 = _mm512_cvtepi32_pd(_mm256_loadu_si256(t[0].add(8 * q) as *const __m256i));
-            let mut l = _mm512_mul_pd(_mm512_mul_pd(p0, ua0), at(2));
-            if second {
-                let p1 = _mm512_cvtepi32_pd(_mm256_loadu_si256(t[1].add(8 * q) as *const __m256i));
-                l = _mm512_max_pd(l, _mm512_mul_pd(_mm512_mul_pd(p1, ua1), at(3)));
-            }
+            let p = _mm512_cvtepi32_pd(_mm256_loadu_si256(t.add(8 * q) as *const __m256i));
+            let l = _mm512_mul_pd(_mm512_mul_pd(p, ua), at(2));
             let g = _mm512_fmadd_pd(x, at(0), _mm512_mul_pd(at(1), wn));
             acc = _mm512_min_pd(_mm512_div_pd(l, g), acc);
         }
@@ -456,12 +512,133 @@ unsafe fn tile_row_min(t: [*const i32; 2], second: bool, row: [f64; 4], col: &[&
     }
 }
 
+/// Whether some row of A or column of B has an exponent spread above
+/// `SPREAD_MAX` (then the BF16 bound is used).
+fn wide_range(ra: &[Line], rb: &[Line]) -> bool {
+    ra.iter().chain(rb).any(|l| l.c.is_some() && l.spread > SPREAD_MAX)
+}
+
+/// Rows of A sampled by `sample_ratio`.
+const SAMPLE_ROWS: usize = 32;
+
+/// An estimate of r from above: min (|A||B|)_ij / G_ij over a sample of rows
+/// (all columns), with |A||B| in plain FP64. Not rigorous (FP64 rounding, and a
+/// sample), and not needed to be: it only decides to skip the bound and go
+/// native. The sample takes the rows whose G is most dominated by one large
+/// entry (smallest ||A_i||_1 / 2^{c_i}), where the smallest ratios tend to be.
+/// Costs 32 / m of an FP64 GEMM, at about half the native rate (n = 2048, one
+/// thread: 8-10 ms; a standalone run of the kernel reaches 30-36 GFLOPS).
 #[allow(clippy::too_many_arguments)]
-fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, threads: usize, buf: &mut [Option<amx::Aligned<i8>>; 2]) -> Bound {
-    let t0 = Instant::now();
-    let (mp, np, kt) = (m.div_ceil(32), n.div_ceil(32), k.div_ceil(64));
-    // Two lower bounds (see `line`), packed one after the other.
-    let (asz, bsz) = (mp * kt * 2048, np * kt * 2048);
+fn sample_ratio(n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, threads: usize, ra: &[Line], rb: &[Line]) -> f64 {
+    let mut rows: Vec<(f64, usize)> = ra.iter().enumerate().filter_map(|(i, l)| l.c.map(|c| (l.norm1 / ozaki::pow2(c), i))).collect();
+    rows.sort_by(|x, y| x.0.total_cmp(&y.0));
+    rows.truncate(SAMPLE_ROWS);
+    if rows.is_empty() {
+        return f64::INFINITY;
+    }
+    // |A_i| of the sampled rows, row-major, padded to 4 rows.
+    let ns = rows.len().div_ceil(4) * 4;
+    let mut abs_rows = vec![0.0; ns * k];
+    // Column by column: row by row would touch every column's page 32 times
+    // over (TLB misses dominated: 13 ms at n = 2048).
+    for p in 0..k {
+        let col = &a[p * lda..];
+        for (s, &(_, i)) in rows.iter().enumerate() {
+            abs_rows[s * k + p] = col[i].abs();
+        }
+    }
+    let row_g: Vec<(f64, f64)> = rows.iter().map(|&(_, i)| (ozaki::pow2(ra[i].c.unwrap()), ra[i].norm1)).collect();
+    let np = n.div_ceil(32);
+    let mins: Vec<std::sync::Mutex<f64>> = (0..np).map(|_| std::sync::Mutex::new(f64::INFINITY)).collect();
+    par_for(threads, np, |cp| {
+        let mut best = f64::INFINITY;
+        // Sums for the task's 32 columns x the sampled rows, over k in chunks
+        // of KC so that the rows' chunk (32 x KC x 8 B = 64 KiB) stays near L1
+        // (whole rows from L2 made this L2-bandwidth bound). k is padded to a
+        // multiple of 8 with zero rows (`abs_rows`) and a scalar tail for B.
+        const KC: usize = 256;
+        let (j0, j1) = (cp * 32, (cp * 32 + 32).min(n));
+        let mut acc = vec![[[[0.0; 8]; 4]; 4]; 8 * (ns / 4)];
+        let mut cbuf = vec![0.0; 4 * KC];
+        let k8 = k / 8 * 8;
+        for p0 in (0..k8).step_by(KC) {
+            let len = KC.min(k8 - p0);
+            for (g, jq) in (j0..j1).step_by(4).enumerate() {
+                // Columns past n repeat the last one (their results are ignored).
+                // |B| of the 4 columns' chunk, once for all sampled rows.
+                for u in 0..4 {
+                    let src = &b[(jq + u).min(j1 - 1) * ldb + p0..][..len];
+                    for (d, x) in cbuf[u * KC..][..len].iter_mut().zip(src) {
+                        *d = x.abs();
+                    }
+                }
+                let cols: [&[f64]; 4] = std::array::from_fn(|u| &cbuf[u * KC..][..len]);
+                for s0 in (0..ns).step_by(4) {
+                    unsafe { dots4x4(&abs_rows[s0 * k + p0..], k, cols, &mut acc[g * (ns / 4) + s0 / 4]) };
+                }
+            }
+        }
+        for (g, jq) in (j0..j1).step_by(4).enumerate() {
+            for s0 in (0..ns).step_by(4) {
+                for (t, acc) in acc[g * (ns / 4) + s0 / 4].iter().enumerate().take(rows.len().saturating_sub(s0)) {
+                    let (x, w) = row_g[s0 + t];
+                    for (u, lanes) in acc.iter().enumerate().take(j1 - jq) {
+                        let j = jq + u;
+                        let Some(d) = rb[j].c else { continue };
+                        let tail: f64 = (k8..k).map(|p| abs_rows[(s0 + t) * k + p] * b[j * ldb + p].abs()).sum();
+                        let v = lanes.iter().sum::<f64>() + tail;
+                        let (y, z) = (rb[j].norm1, ozaki::pow2(d));
+                        best = best.min(v / (x * y + z * w));
+                    }
+                }
+            }
+        }
+        *mins[cp].lock().unwrap() = best;
+    });
+    mins.iter().map(|x| *x.lock().unwrap()).fold(f64::INFINITY, f64::min)
+}
+
+/// Lane-wise partial sums of `dots4x4`: acc[t][u] holds 8 lanes.
+type Acc4x4 = [[[f64; 8]; 4]; 4];
+
+/// acc[t][u] += rows[t ld + p] cols[u][p] over p < len = cols[u].len() (a
+/// multiple of 8), lane-wise, for 4 rows x 4 columns: 16 accumulators, each
+/// loaded vector feeds 4 FMAs. The lanes are summed once at the end (summing
+/// them per k chunk cost as much as the FMAs).
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn dots4x4(rows: &[f64], ld: usize, cols: [&[f64]; 4], acc: &mut Acc4x4) {
+    use std::arch::x86_64::*;
+    let len = cols[0].len();
+    debug_assert!(len % 8 == 0);
+    unsafe {
+        let mut v = [[_mm512_setzero_pd(); 4]; 4];
+        for t in 0..4 {
+            for u in 0..4 {
+                v[t][u] = _mm512_loadu_pd(acc[t][u].as_ptr());
+            }
+        }
+        for p in (0..len).step_by(8) {
+            let c = cols.map(|c| _mm512_loadu_pd(c.as_ptr().add(p)));
+            for (t, v) in v.iter_mut().enumerate() {
+                let r = _mm512_loadu_pd(rows.as_ptr().add(t * ld + p));
+                for u in 0..4 {
+                    v[u] = _mm512_fmadd_pd(r, c[u], v[u]);
+                }
+            }
+        }
+        for t in 0..4 {
+            for u in 0..4 {
+                _mm512_storeu_pd(acc[t][u].as_mut_ptr(), v[t][u]);
+            }
+        }
+    }
+}
+
+/// Pass 1 of the bound: per row of A / column of B, the norm exponent, the
+/// 1-norm, the scalings and the exponent spread.
+#[allow(clippy::too_many_arguments)]
+fn line_stats(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, threads: usize) -> (Vec<Line>, Vec<Line>) {
+    let np = n.div_ceil(32);
     let mut ra = vec![Line::default(); m];
     let mut rb = vec![Line::default(); n];
     // Pass 1: line statistics (norms for the exponents, 1-norms, scalings).
@@ -511,24 +688,35 @@ fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f
             }
         });
     }
-    let second = ra.iter().chain(&rb).any(|l| l.c.is_some() && l.spread > SPREAD_MAX);
-    let nbound = if second { 2 } else { 1 };
+    (ra, rb)
+}
+
+/// min_ij L_ij / G_ij (see the module doc), rounded down; 0 if some L_ij = 0
+/// with G_ij > 0. Zero rows / columns are skipped (their products are exact).
+/// The 7-bit INT8 bound for narrow exponent ranges, the BF16 bound otherwise.
+/// `t0`: start of the bound (for the time of its parts).
+#[allow(clippy::too_many_arguments)]
+fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, threads: usize, buf: &mut [Option<amx::Aligned<i8>>; 2], ra: Vec<Line>, rb: Vec<Line>, t0: Instant) -> Bound {
+    let (mp, np, kt) = (m.div_ceil(32), n.div_ceil(32), k.div_ceil(64));
+    let (asz, bsz) = (mp * kt * 2048, np * kt * 2048);
+    if wide_range(&ra, &rb) {
+        return bf16_bound(m, n, k, a, lda, b, ldb, threads, buf, &ra, &rb, t0);
+    }
     // Every block is written in full below, so stale contents do not matter.
     let [ap, bp] = buf;
-    let ap = ap.get_or_insert_with(|| amx::Aligned::zeroed(nbound * asz));
-    ap.ensure(nbound * asz);
-    let bp = bp.get_or_insert_with(|| amx::Aligned::zeroed(nbound * bsz));
-    bp.ensure(nbound * bsz);
+    let ap = ap.get_or_insert_with(|| amx::Aligned::zeroed(asz));
+    ap.ensure(asz);
+    let bp = bp.get_or_insert_with(|| amx::Aligned::zeroed(bsz));
+    bp.ensure(bsz);
     // Pass 2: each 32 x 64 block gathered scaled (Ozaki's vectorized layouts),
     // then |x| truncated to 7 bits.
     {
         let (app, bpp, ra, rb) = (SendPtr(ap.as_mut_ptr()), SendPtr(bp.as_mut_ptr()), &ra, &rb);
         let scales = |lines: &[Line]| {
-            let mut scale = [[0.0f64; 32]; 2];
+            let mut scale = [0.0f64; 32];
             for (r, l) in lines.iter().enumerate() {
                 if l.c.is_some() {
-                    scale[0][r] = 1.0 / l.unscale[0];
-                    scale[1][r] = 1.0 / l.unscale[1];
+                    scale[r] = 1.0 / l.unscale[0];
                 }
             }
             scale
@@ -542,22 +730,18 @@ fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f
                 for rp in 0..mp {
                     let lines = &ra[rp * 32..(rp * 32 + 32).min(m)];
                     let scale = scales(lines);
-                    for w in 0..nbound {
-                        ozaki::gather_block_a(a, lda, rp, t, lines.len(), k, &scale[w], &mut h);
-                        let dst = unsafe { std::slice::from_raw_parts_mut(app.get().add(w * asz + (rp * kt + t) * 2048), 2048) };
-                        unsafe { to_i7(&h, dst) };
-                    }
+                    ozaki::gather_block_a(a, lda, rp, t, lines.len(), k, &scale, &mut h);
+                    let dst = unsafe { std::slice::from_raw_parts_mut(app.get().add((rp * kt + t) * 2048), 2048) };
+                    unsafe { to_i7(&h, dst) };
                 }
             } else {
                 let cp = task - kt;
                 let lines = &rb[cp * 32..(cp * 32 + 32).min(n)];
                 let scale = scales(lines);
                 for t in 0..kt {
-                    for w in 0..nbound {
-                        ozaki::gather_block_b(b, ldb, cp, t, lines.len(), k, &scale[w], &mut h);
-                        let dst = unsafe { std::slice::from_raw_parts_mut(bpp.get().add(w * bsz + (cp * kt + t) * 2048), 2048) };
-                        unsafe { to_i7(&h, dst) };
-                    }
+                    ozaki::gather_block_b(b, ldb, cp, t, lines.len(), k, &scale, &mut h);
+                    let dst = unsafe { std::slice::from_raw_parts_mut(bpp.get().add((cp * kt + t) * 2048), 2048) };
+                    unsafe { to_i7(&h, dst) };
                 }
             }
         });
@@ -568,41 +752,39 @@ fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f
     // Padded to whole column pairs; padding and zero columns get 0 / 0 = NaN,
     // which the reduction ignores.
     let ncol = np * 32;
-    let (mut cy, mut cz, mut cu0, mut cu1) = (vec![0.0; ncol], vec![0.0; ncol], vec![0.0; ncol], vec![0.0; ncol]);
+    let (mut cy, mut cz, mut cu) = (vec![0.0; ncol], vec![0.0; ncol], vec![0.0; ncol]);
     for (j, l) in rb.iter().enumerate() {
         if let Some(c) = l.c {
-            (cy[j], cz[j], cu0[j], cu1[j]) = (l.norm1, ozaki::pow2(c), l.unscale[0], l.unscale[1]);
+            (cy[j], cz[j], cu[j]) = (l.norm1, ozaki::pow2(c), l.unscale[0]);
         }
     }
-    let colv = [cy.as_slice(), &cz, &cu0, &cu1];
-    // Row pairs per task: their nbound x MBP x kt x 2 KiB of packed A stay in L2
+    let colv = [cy.as_slice(), &cz, &cu];
+    // Row pairs per task: their mbp x kt x 2 KiB of packed A stay in L2
     // (1 MiB of the 2 MiB) while B streams past (2 MiB at k = 4096 with both
     // bounds and 8 pairs slowed the products down by 1.7x).
-    let mbp = (1 << 20) / (nbound * kt * 2048);
+    let mbp = (1 << 20) / (kt * 2048);
     let mbp = mbp.clamp(1, 8);
     const KCT: usize = 16;
     let tasks = mp.div_ceil(mbp);
     let mins: Vec<std::sync::Mutex<f64>> = (0..tasks).map(|_| std::sync::Mutex::new(f64::INFINITY)).collect();
     let (ap, bp, ra, colv) = (&*ap, &*bp, &ra, &colv);
     let work = |task: usize| {
-        let mut tile = amx::Aligned::<i32>::zeroed(2 * mbp * 1024);
+        let mut tile = amx::Aligned::<i32>::zeroed(mbp * 1024);
         let mut best = f64::INFINITY;
         let (rp0, nrp) = (task * mbp, mbp.min(mp - task * mbp));
         for cp in 0..np {
-            for w in 0..nbound {
-                for r in 0..nrp {
-                    for k0 in (0..kt).step_by(KCT) {
-                        unsafe {
-                            amx::kernel(
-                                ap.as_ptr().add(w * asz + ((rp0 + r) * kt + k0) * 2048),
-                                bp.as_ptr().add(w * bsz + (cp * kt + k0) * 2048),
-                                KCT.min(kt - k0),
-                                tile.as_mut_ptr().add((w * mbp + r) * 1024),
-                                128,
-                                k0 > 0,
-                            )
-                        };
-                    }
+            for r in 0..nrp {
+                for k0 in (0..kt).step_by(KCT) {
+                    unsafe {
+                        amx::kernel(
+                            ap.as_ptr().add(((rp0 + r) * kt + k0) * 2048),
+                            bp.as_ptr().add((cp * kt + k0) * 2048),
+                            KCT.min(kt - k0),
+                            tile.as_mut_ptr().add(r * 1024),
+                            128,
+                            k0 > 0,
+                        )
+                    };
                 }
             }
             for r in 0..nrp {
@@ -613,9 +795,8 @@ fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f
                     }
                     let la = ra[i];
                     let Some(ci) = la.c else { continue };
-                    let row = [ozaki::pow2(ci), la.norm1, la.unscale[0], la.unscale[1]];
-                    let t = [r * 1024 + il * 32, (mbp + r) * 1024 + il * 32].map(|o| unsafe { tile.as_ptr().add(o) });
-                    best = unsafe { tile_row_min(t, second, row, colv, cp * 32, best) };
+                    let row = [ozaki::pow2(ci), la.norm1, la.unscale[0]];
+                    best = unsafe { tile_row_min(tile.as_ptr().add(r * 1024 + il * 32), row, colv, cp * 32, best) };
                 }
             }
         }
@@ -631,5 +812,263 @@ fn lower_bound_ratio(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f
     // Margin for the roundings in G and in the division (infinite when all rows or
     // columns are zero: the product is exact).
     let r = if r.is_infinite() { r } else { r * (1.0 - 8.0 * U) };
-    Bound { r, parts, ea: ra.iter().map(|l| l.c).collect(), eb: rb.iter().map(|l| l.c).collect(), second }
+    Bound { r, parts, ea: ra.iter().map(|l| l.c).collect(), eb: rb.iter().map(|l| l.c).collect(), bf16: false }
+}
+
+// ---------------------------------------------------------------------------
+// BF16 lower bound for wide exponent ranges.
+//
+// Each row of |A| and column of |B| is scaled by a power of two so that its
+// maximum lands in [1, 2) and rounded toward zero to BF16 (8 significant bits,
+// FP32's exponent range): every entry keeps its leading 8 bits whatever its
+// exponent, instead of the 7 bits below the line maximum of the INT8 bound.
+// AMX `TDPBF16PS` multiplies exactly (8 x 8 bits fit FP32) and accumulates in
+// FP32 with round-to-nearest; all terms are nonnegative, so every rounding of a
+// partial sum s gives at most s (1 + u), u = 2^-24, and the computed sum is at
+// most S (1 + u)^k, S the exact sum of the BF16 products. Denormal inputs read
+// as zero and flushed results only shrink it. Hence
+//   (|A||B|)_ij >= S >= computed (1 - k u).
+//
+// Layout: the products are C^T = B^T A^T, so that both operands are packed from
+// contiguous columns: B^T as the row-major operand (column j of B is row j,
+// contiguous in k) and A^T as the VNNI operand (a pair of columns of A,
+// interleaved).
+// ---------------------------------------------------------------------------
+
+/// x >= 0 rounded toward zero to BF16 (as the upper half of FP32 bits).
+fn bf16_rtz(x: f64) -> u32 {
+    let mut f = x as f32;
+    if f as f64 > x {
+        f = f32::from_bits(f.to_bits() - 1);
+    }
+    f.to_bits() >> 16
+}
+
+/// FP32 bits of 8 scaled |x|, rounded toward zero.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn f32_rtz(p: *const f64, s: std::arch::x86_64::__m512d) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::*;
+    unsafe {
+        let x = _mm512_mul_pd(_mm512_abs_pd(_mm512_loadu_pd(p)), s);
+        _mm256_castps_si256(_mm512_cvt_roundpd_ps::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>(x))
+    }
+}
+
+/// Row-major 32 x 32 BF16 block of B^T: columns j0.. (cols of them) of B, k range
+/// p0..p0 + 32, scaled per column.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn pack_bt(b: &[f64], ldb: usize, j0: usize, cols: usize, p0: usize, k: usize, scale: &[f64; 32], dst: &mut [u16]) {
+    use std::arch::x86_64::*;
+    if p0 + 32 <= k {
+        for jl in 0..32 {
+            let o = &mut dst[jl * 32..][..32];
+            if jl >= cols {
+                o.fill(0);
+                continue;
+            }
+            unsafe {
+                let s = _mm512_set1_pd(scale[jl]);
+                let src = b.as_ptr().add((j0 + jl) * ldb + p0);
+                for q in 0..2 {
+                    let lo = f32_rtz(src.add(16 * q), s);
+                    let hi = f32_rtz(src.add(16 * q + 8), s);
+                    let v = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi);
+                    let h = _mm512_cvtepi32_epi16(_mm512_srli_epi32::<16>(v));
+                    _mm256_storeu_si256(o.as_mut_ptr().add(16 * q) as *mut __m256i, h);
+                }
+            }
+        }
+    } else {
+        for jl in 0..32 {
+            for kk in 0..32 {
+                let p = p0 + kk;
+                dst[jl * 32 + kk] = if jl < cols && p < k { bf16_rtz(b[(j0 + jl) * ldb + p].abs() * scale[jl]) as u16 } else { 0 };
+            }
+        }
+    }
+}
+
+/// VNNI 32 x 32 BF16 block of A^T: rows i0.. (rows of them) of A, k range
+/// p0..p0 + 32, scaled per row. Entry (k, i) of the half i / 16 sits at
+/// 512 (i / 16) + 32 (k / 2) + 2 (i % 16) + k % 2.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn pack_at(a: &[f64], lda: usize, i0: usize, rows: usize, p0: usize, k: usize, scale: &[f64; 32], dst: &mut [u16]) {
+    use std::arch::x86_64::*;
+    if rows == 32 && p0 + 32 <= k {
+        unsafe {
+            for h in 0..2 {
+                let (s0, s1) = (_mm512_loadu_pd(scale.as_ptr().add(16 * h)), _mm512_loadu_pd(scale.as_ptr().add(16 * h + 8)));
+                for kp in 0..16 {
+                    let col = |kk: usize| {
+                        let src = a.as_ptr().add(i0 + 16 * h + (p0 + kk) * lda);
+                        _mm512_inserti64x4::<1>(_mm512_castsi256_si512(f32_rtz(src, s0)), f32_rtz(src.add(8), s1))
+                    };
+                    let (e, o) = (col(2 * kp), col(2 * kp + 1));
+                    let v = _mm512_or_si512(_mm512_srli_epi32::<16>(e), _mm512_and_si512(o, _mm512_set1_epi32(0xffff0000u32 as i32)));
+                    _mm512_storeu_si512(dst.as_mut_ptr().add(512 * h + 32 * kp) as *mut _, v);
+                }
+            }
+        }
+    } else {
+        for kk in 0..32 {
+            for il in 0..32 {
+                let p = p0 + kk;
+                let v = if il < rows && p < k { bf16_rtz(a[i0 + il + p * lda].abs() * scale[il]) as u16 } else { 0 };
+                dst[512 * (il / 16) + 32 * (kk / 2) + 2 * (il % 16) + kk % 2] = v;
+            }
+        }
+    }
+}
+
+/// min(best, min_i L_ij / G_ij) over the 32 rows i of one row (column j of C)
+/// of a C^T tile: col = (||B_j||_1, 2^{d_j}, unscale_j * (1 - k u)), row arrays
+/// (2^{c_i}, ||A_i||_1, unscale_i) from row `i0` on. NaN (zero or padding rows)
+/// is skipped as in `tile_row_min`.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn tile_col_min(t: *const f32, col: [f64; 3], row: &[&[f64]; 3], i0: usize, best: f64) -> f64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let [y, z, ub] = col.map(|v| _mm512_set1_pd(v));
+        let mut acc = _mm512_set1_pd(best);
+        for q in 0..4 {
+            let at = |c: usize| _mm512_loadu_pd(row[c].as_ptr().add(i0 + 8 * q));
+            let p = _mm512_cvtps_pd(_mm256_loadu_ps(t.add(8 * q)));
+            let l = _mm512_mul_pd(_mm512_mul_pd(p, ub), at(2));
+            let g = _mm512_fmadd_pd(at(0), y, _mm512_mul_pd(z, at(1)));
+            acc = _mm512_min_pd(_mm512_div_pd(l, g), acc);
+        }
+        _mm512_reduce_min_pd(acc)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bf16_bound(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, threads: usize, buf: &mut [Option<amx::Aligned<i8>>; 2], ra: &[Line], rb: &[Line], t0: Instant) -> Bound {
+    let (mp, np, kt) = (m.div_ceil(32), n.div_ceil(32), k.div_ceil(32));
+    // 2 KiB blocks; bp holds B^T (np x kt), ap holds A^T (mp x kt).
+    let (asz, bsz) = (mp * kt * 2048, np * kt * 2048);
+    let [ap, bp] = buf;
+    let ap = ap.get_or_insert_with(|| amx::Aligned::zeroed(asz));
+    ap.ensure(asz);
+    let bp = bp.get_or_insert_with(|| amx::Aligned::zeroed(bsz));
+    bp.ensure(bsz);
+    let scales = |lines: &[Line]| {
+        let mut s = [0.0f64; 32];
+        for (r, l) in lines.iter().enumerate() {
+            if l.c.is_some() {
+                s[r] = 1.0 / l.unscale[1];
+            }
+        }
+        s
+    };
+    {
+        let (app, bpp) = (SendPtr(ap.as_mut_ptr() as *mut u16), SendPtr(bp.as_mut_ptr() as *mut u16));
+        // A^T: one task per k tile (32 whole columns of A); B^T: one per column pair.
+        par_for(threads, kt + np, |task| unsafe {
+            if task < kt {
+                for rp in 0..mp {
+                    let lines = &ra[rp * 32..(rp * 32 + 32).min(m)];
+                    let dst = std::slice::from_raw_parts_mut(app.get().add((rp * kt + task) * 1024), 1024);
+                    pack_at(a, lda, rp * 32, lines.len(), task * 32, k, &scales(lines), dst);
+                }
+            } else {
+                let cp = task - kt;
+                let lines = &rb[cp * 32..(cp * 32 + 32).min(n)];
+                let s = scales(lines);
+                for t in 0..kt {
+                    let dst = std::slice::from_raw_parts_mut(bpp.get().add((cp * kt + t) * 1024), 1024);
+                    pack_bt(b, ldb, cp * 32, lines.len(), t * 32, k, &s, dst);
+                }
+            }
+        });
+    }
+    let t_pack = t0.elapsed().as_secs_f64();
+    // Row arrays, padded to whole row pairs (zero rows: 0 / 0 = NaN, skipped).
+    let nrow = mp * 32;
+    let (mut rx, mut rw, mut ru) = (vec![0.0; nrow], vec![0.0; nrow], vec![0.0; nrow]);
+    for (i, l) in ra.iter().enumerate() {
+        if let Some(c) = l.c {
+            (rx[i], rw[i], ru[i]) = (ozaki::pow2(c), l.norm1, l.unscale[1]);
+        }
+    }
+    let rowv = [rx.as_slice(), &rw, &ru];
+    let kfac = 1.0 - (k + 2) as f64 * ozaki::pow2(-24);
+    // Column pairs per task: their packed B^T (kt x 2 KiB each) stays in L2.
+    // (8 pairs, 2 MiB at k = 4096, took twice as long as 2 or 4.)
+    let mbp = ((1 << 20) / (kt * 2048)).clamp(1, 8);
+    const KCT: usize = 16;
+    let tasks = np.div_ceil(mbp);
+    let mins: Vec<std::sync::Mutex<f64>> = (0..tasks).map(|_| std::sync::Mutex::new(f64::INFINITY)).collect();
+    let (ap, bp, rowv) = (&*ap, &*bp, &rowv);
+    let work = |task: usize| {
+        let mut tile = amx::Aligned::<f32>::zeroed(mbp * 1024);
+        let mut best = f64::INFINITY;
+        let (cp0, ncp) = (task * mbp, mbp.min(np - task * mbp));
+        for rp in 0..mp {
+            for c in 0..ncp {
+                for k0 in (0..kt).step_by(KCT) {
+                    unsafe {
+                        amx::kernel_bf16(
+                            (bp.as_ptr() as *const u16).add(((cp0 + c) * kt + k0) * 1024),
+                            (ap.as_ptr() as *const u16).add((rp * kt + k0) * 1024),
+                            KCT.min(kt - k0),
+                            tile.as_mut_ptr().add(c * 1024),
+                            128,
+                            k0 > 0,
+                        )
+                    };
+                }
+            }
+            for c in 0..ncp {
+                for jl in 0..32 {
+                    let j = (cp0 + c) * 32 + jl;
+                    if j >= n {
+                        break;
+                    }
+                    let lb = rb[j];
+                    let Some(dj) = lb.c else { continue };
+                    let col = [lb.norm1, ozaki::pow2(dj), lb.unscale[1] * kfac];
+                    best = unsafe { tile_col_min(tile.as_ptr().add(c * 1024 + jl * 32), col, rowv, rp * 32, best) };
+                }
+            }
+        }
+        *mins[task].lock().unwrap() = best;
+    };
+    par_for(threads, tasks, |t| {
+        amx::configure();
+        work(t);
+        amx::release();
+    });
+    let r = mins.iter().map(|x| *x.lock().unwrap()).fold(f64::INFINITY, f64::min);
+    let parts = [t_pack, t0.elapsed().as_secs_f64() - t_pack];
+    let r = if r.is_infinite() { r } else { r * (1.0 - 8.0 * U) };
+    Bound { r, parts, ea: ra.iter().map(|l| l.c).collect(), eb: rb.iter().map(|l| l.c).collect(), bf16: true }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sampled estimate is a minimum over a subset of entries, so it never
+    /// falls below the exact ratio (up to FP64 rounding), including edges
+    /// (fewer rows than the sample, k not a multiple of 8, leading dimensions).
+    #[test]
+    fn sampled_ratio_is_above_the_exact_one() {
+        let mut x = 0x2545f4914f6cdd1du64;
+        let mut rnd = |phi: f64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let u = (x >> 11) as f64 / (1u64 << 53) as f64;
+            (u - 0.5) * (phi * (8.0 * u - 4.0)).exp()
+        };
+        for &(m, n, k, phi) in &[(50, 37, 203, 2.0), (20, 64, 64, 3.0), (100, 9, 1000, 1.0)] {
+            let (lda, ldb) = (m + 1, k + 3);
+            let a: Vec<f64> = (0..lda * k).map(|_| rnd(phi)).collect();
+            let b: Vec<f64> = (0..ldb * n).map(|_| rnd(phi)).collect();
+            let (ra, rb) = line_stats(m, n, k, &a, lda, &b, ldb, 2);
+            let up = sample_ratio(n, k, &a, lda, &b, ldb, 2, &ra, &rb);
+            let exact = exact_ratio(m, n, k, &a, lda, &b, ldb);
+            assert!(up >= exact * (1.0 - 1e-12), "m={m} n={n} k={k}: sampled {up:e} < exact {exact:e}");
+        }
+    }
 }

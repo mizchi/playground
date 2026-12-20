@@ -185,6 +185,62 @@ pub unsafe fn kernel(a: *const i8, b: *const i8, kt: usize, c: *mut i32, ldc_byt
     }
 }
 
+/// 32x32 fp32 micro-kernel on BF16 (`TDPBF16PS`): C (+)= A_pair * B_pair over
+/// `kt` k-steps of 32. A pair: 32 rows x 32 bf16 (row-major); B pair: two
+/// 16 x 32 tiles of bf16 pairs (VNNI layout: row k/2, entry 2 j + k % 2).
+/// The hardware rounds to nearest even, treats denormal inputs as zero and
+/// flushes denormal results.
+///
+/// `a`, `b`: packed pair panels (2 KiB per k-step). `c`: fp32 tile with row
+/// stride `ldc_bytes`. With `accumulate`, C is loaded first, else zeroed.
+///
+/// # Safety
+/// `configure()` must have been called on this thread; pointers must cover
+/// `kt * 2048` bytes (a, b) and 32 rows of 128 bytes at stride `ldc_bytes` (c).
+#[inline]
+pub unsafe fn kernel_bf16(a: *const u16, b: *const u16, kt: usize, c: *mut f32, ldc_bytes: usize, accumulate: bool) {
+    debug_assert!(kt > 0);
+    unsafe {
+        let c1 = c.add(16);
+        let c2 = c.byte_add(16 * ldc_bytes);
+        let c3 = c2.add(16);
+        if accumulate {
+            asm!(
+                "tileloadd tmm0, [{c0} + {cs}*1]",
+                "tileloadd tmm1, [{c1} + {cs}*1]",
+                "tileloadd tmm2, [{c2} + {cs}*1]",
+                "tileloadd tmm3, [{c3} + {cs}*1]",
+                c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+                options(nostack, readonly),
+            );
+        } else {
+            asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", options(nostack, nomem));
+        }
+        asm!(
+            "2:",
+            "tileloadd tmm4, [{a} + {s}*1]",
+            "tileloadd tmm6, [{b} + {s}*1]",
+            "tdpbf16ps tmm0, tmm4, tmm6",
+            "tileloadd tmm7, [{b} + {s}*1 + 1024]",
+            "tdpbf16ps tmm1, tmm4, tmm7",
+            "tileloadd tmm5, [{a} + {s}*1 + 1024]",
+            "tdpbf16ps tmm2, tmm5, tmm6",
+            "tdpbf16ps tmm3, tmm5, tmm7",
+            "add {a}, 2048",
+            "add {b}, 2048",
+            "dec {n}",
+            "jnz 2b",
+            "tilestored [{c0} + {cs}*1], tmm0",
+            "tilestored [{c1} + {cs}*1], tmm1",
+            "tilestored [{c2} + {cs}*1], tmm2",
+            "tilestored [{c3} + {cs}*1], tmm3",
+            a = inout(reg) a => _, b = inout(reg) b => _, n = inout(reg) kt => _, s = in(reg) 64usize,
+            c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+            options(nostack),
+        );
+    }
+}
+
 /// Kernel variant (experiment): loads both A tiles first, then B0, so that
 /// the second B load overlaps the first two TDPBSSDs, and prefetches the
 /// next-but-`PF` k-step of A (from L2) into L1 with 32 `prefetcht0`s.

@@ -1,5 +1,5 @@
 use ozaki::amx;
-use ozaki::auto::{Auto, Path, Policy, Reason, Tol};
+use ozaki::auto::{exact_ratio, Auto, Path, Policy, Reason, Tol};
 use ozaki::reference::sampled_error;
 
 struct Rng(u64);
@@ -92,14 +92,30 @@ fn moduli_grow_with_exponent_range() {
         assert!(moduli >= last, "phi={phi}: {moduli} < {last}");
         last = moduli;
     }
-    // One huge entry per row makes the other entries invisible to the scaling.
-    let mut a = mat(m * k, 0.0, 8);
-    for i in 0..m {
-        a[i] = 1e12;
+    // One huge entry per row (column 0 of A) dominates the scaling. It also
+    // dominates |A||B| unless row 0 of B is zero: then the bound, relative to
+    // |A||B|, is out of reach; otherwise sixteen moduli or fewer meet gamma_k.
+    for (zero_row, ozaki) in [(false, true), (true, false)] {
+        let mut a = mat(m * k, 0.0, 8);
+        let mut b = mat(k * n, 0.0, 9);
+        for i in 0..m {
+            a[i] = 1e20;
+        }
+        if zero_row {
+            for j in 0..n {
+                b[j * k] = 0.0;
+            }
+        }
+        let mut c = vec![0.0; m * n];
+        let d = auto.dgemm(&Policy { tol: Tol::NativeBound, ..no_cost() }, m, n, k, &a, m, &b, k, &mut c, m);
+        if ozaki {
+            assert!(matches!(d.path, Path::Ozaki { .. }), "{d:?}");
+        } else {
+            assert_eq!((d.path, d.reason), (Path::Native, Reason::AccuracyOutOfReach), "{d:?}");
+        }
+        let (cw, _) = sampled_error(m, n, k, &a, &b, &c, m * n, 7);
+        assert!(cw <= d.guaranteed, "zero_row={zero_row}: {cw:e} > {:e}", d.guaranteed);
     }
-    let b = mat(k * n, 0.0, 9);
-    let d = auto.decide(&Policy { tol: Tol::NativeBound, ..no_cost() }, m, n, k, &a, m, &b, k);
-    assert_eq!((d.path, d.reason), (Path::Native, Reason::AccuracyOutOfReach), "{d:?}");
 }
 
 /// Small products go native without computing the bound; zero rows are exact.
@@ -140,5 +156,33 @@ fn reused_buffers_give_the_same_ratio() {
         let d2 = Auto::new().decide(&no_cost(), m, n, k, &a, m, &b, k);
         assert_eq!(d1.ratio, d2.ratio, "case {i}");
         assert!(d1.ratio.is_some());
+    }
+}
+
+/// The bound never exceeds the exact ratio (a packing or layout error would
+/// show up here), and it is close to it: within the 8-bit truncation for the
+/// BF16 bound (wide ranges), loosely for the 7-bit INT8 bound (narrow ranges).
+/// Edge sizes, k not a multiple of the tile depth, and leading dimensions.
+#[test]
+fn bound_is_below_and_near_the_exact_ratio() {
+    if !amx::available() {
+        return;
+    }
+    let mut auto = Auto::new();
+    for (s, &(m, n, k, phi)) in [(96, 64, 256, 0.0), (70, 45, 131, 0.5), (64, 96, 300, 2.0), (33, 70, 77, 3.0), (100, 40, 520, 4.0), (5, 3, 31, 2.0)].iter().enumerate() {
+        let (lda, ldb) = (m + 3, k + 5);
+        let mut a = vec![f64::NAN; lda * k];
+        let mut b = vec![f64::NAN; ldb * n];
+        let (av, bv) = (mat(m * k, phi, 60 + s as u64), mat(k * n, phi, 70 + s as u64));
+        for p in 0..k {
+            a[p * lda..][..m].copy_from_slice(&av[p * m..][..m]);
+        }
+        for j in 0..n {
+            b[j * ldb..][..k].copy_from_slice(&bv[j * k..][..k]);
+        }
+        let d = auto.decide(&no_cost(), m, n, k, &a, lda, &b, ldb);
+        let (r, exact) = (d.ratio.unwrap(), exact_ratio(m, n, k, &a, lda, &b, ldb));
+        let lo = if auto.bf16_bound { 0.97 } else { 0.5 };
+        assert!(r <= exact * (1.0 + 1e-12) && r >= lo * exact, "case {s} (phi={phi}, bf16={}): r={r:e} exact={exact:e}", auto.bf16_bound);
     }
 }
