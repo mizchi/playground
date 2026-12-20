@@ -107,7 +107,7 @@ Rust を選ぶ理由は次の 3 つ。
 
 ## 次の実験候補 (このコンテナ: Xeon、AVX-512 + AMX あり、GPU なし)
 
-1. **Rust による BLIS 流 DGEMM/SGEMM**。AVX-512 マイクロカーネル + packing を書き、OpenBLAS と faer に対して GFLOPS を比べる。 → [`dgemm/`](dgemm/README.md) で実施。1 スレッドでは n ≤ 2048 で faer・OpenBLAS とほぼ同等 (小行列は packing なし経路で上回る)。大きい n と、マルチスレッドの小〜中規模では OpenBLAS に 0.6〜0.9 倍。
+1. **Rust による BLIS 流 DGEMM/SGEMM**。AVX-512 マイクロカーネル + packing を書き、OpenBLAS と faer に対して GFLOPS を比べる。 → [`dgemm/`](dgemm/README.md) で実施。1 スレッドでは n ≤ 2048 で faer・OpenBLAS とほぼ同等 (小行列は packing なし経路で上回る)。大きい n では OpenBLAS に 0.8〜0.95 倍。マルチスレッドは専用スレッドプールに替えて、rayon 版の 1.2〜1.9 倍、OpenBLAS と同等 (中規模) 〜 0.85 倍 (大きい n)。
 2. **AMX BF16/INT8 GEMM マイクロカーネル**を Rust の intrinsics かインライン asm で書く。
 3. **CPU 版 Ozaki DGEMM**: AMX-INT8 で FP64 GEMM をエミュレートし、ネイティブ AVX-512 FP64 と速度・精度を比べる。GPU 論文の発想を CPU の行列ユニットで試す。
 4. **マイクロカーネル生成器**: タイル形状と ISA を入力に Rust コードを吐く小さな generator。1 の手書き版と性能を比べる。

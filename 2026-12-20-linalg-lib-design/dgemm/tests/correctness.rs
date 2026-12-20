@@ -1,4 +1,4 @@
-use dgemm::{Config, MatMut, MatRef, gemm, gemm_naive, kernels};
+use dgemm::{Backend, Config, MatMut, MatRef, gemm, gemm_naive, kernels};
 
 struct Rng(u64);
 impl Rng {
@@ -80,11 +80,32 @@ fn all_kernels_shapes_and_layouts() {
 #[test]
 fn parallel_matches() {
     let mut rng = Rng(7);
-    let cfg = Config::auto().threads(4);
-    for &(m, n, k) in &[(301, 257, 129), (1000, 77, 513), (3, 900, 40)] {
-        check(&cfg, m, n, k, 1.0, 0.5, 0, 0, 0, &mut rng);
-        check(&cfg, m, n, k, 1.0, 0.0, 1, 0, 2, &mut rng);
+    for backend in [Backend::Pool, Backend::Rayon] {
+        for threads in [2, 3, 4, 64] {
+            // Small blocking: many (jc, pc) iterations, i.e. many barrier phases.
+            let cfg = Config::auto().threads(threads).backend(backend).blocking(48, 64, 96);
+            for &(m, n, k) in &[(301, 257, 129), (1000, 77, 513), (3, 900, 40), (200, 200, 1)] {
+                check(&cfg, m, n, k, 1.0, 0.5, 0, 0, 0, &mut rng);
+                check(&cfg, m, n, k, 1.0, 0.0, 1, 0, 2, &mut rng);
+            }
+        }
     }
+}
+
+#[test]
+fn concurrent_callers_share_the_pool() {
+    // Only one caller can own the pool; the others must fall back to running alone.
+    std::thread::scope(|s| {
+        for seed in 0..6 {
+            s.spawn(move || {
+                let mut rng = Rng(100 + seed);
+                let cfg = Config::auto().threads(4);
+                for _ in 0..5 {
+                    check(&cfg, 257, 300, 270, 1.0, 0.5, 0, 0, 0, &mut rng);
+                }
+            });
+        }
+    });
 }
 
 #[test]

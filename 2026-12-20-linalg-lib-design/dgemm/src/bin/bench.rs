@@ -4,7 +4,7 @@
 //!   bench tune <kernel> [N]         sweep (mc, kc) for one kernel
 //!   bench compare [st|mt] [sizes..] ours vs faer vs OpenBLAS (with --features openblas)
 
-use dgemm::{Config, MatMut, MatRef, gemm, gemm_naive, kernels};
+use dgemm::{Backend, Config, MatMut, MatRef, gemm, gemm_naive, kernels};
 use std::time::Instant;
 
 #[cfg(feature = "openblas")]
@@ -155,11 +155,16 @@ fn tune(name: &str, n: usize) {
     }
 }
 
-/// Runs the implementations round-robin so that host noise (this is a shared VM)
-/// hits all of them alike. Reports best and median GFLOPS per implementation.
+/// Single thread: implementations run round-robin so that host noise (this is a
+/// shared VM) hits all of them alike.
+/// Multi thread: round-robin would be unfair, because a library that keeps its
+/// workers spinning after a call (OpenBLAS, our pool) steals CPU from the next
+/// one. So each implementation runs in its own block after an idle gap, and the
+/// blocks are repeated for several rounds. Reports best / median GFLOPS.
 fn compare(mt: bool, sizes: &[usize]) {
-    let nt = if mt { rayon::current_num_threads() } else { 1 };
-    let cfg = Config::auto().threads(nt);
+    let nt = if mt { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) } else { 1 };
+    let cfg = Config::auto().threads(nt).backend(Backend::Pool);
+    let cfg_rayon = cfg.backend(Backend::Rayon);
     let fpar = if mt { faer::Par::rayon(nt) } else { faer::Par::Seq };
     #[cfg(feature = "openblas")]
     {
@@ -167,14 +172,19 @@ fn compare(mt: bool, sizes: &[usize]) {
         eprintln!("OpenBLAS: {}", openblas::info());
     }
     eprintln!("ours: kernel={} blocking={:?} threads={nt}", cfg.kernel.name, cfg.blocking);
-    println!("GFLOPS, best / median of interleaved rounds ({nt} thread{})\n", if nt > 1 { "s" } else { "" });
-    println!("| n | naive | ours ({}) | faer | OpenBLAS | ours/OpenBLAS (median) | max rel diff vs faer |", cfg.kernel.name);
+    println!("GFLOPS, best / median ({nt} thread{})\n", if mt { "s, blocked runs with idle gaps" } else { ", interleaved rounds" });
+    if mt {
+        println!("| n | ours (pool) | ours (rayon) | faer | OpenBLAS | pool/OpenBLAS (median) | pool/rayon (median) |");
+    } else {
+        println!("| n | naive | ours ({}) | faer | OpenBLAS | ours/OpenBLAS (median) | max rel diff vs faer |", cfg.kernel.name);
+    }
     println!("|---|---|---|---|---|---|---|");
     for &n in sizes {
         let (a, b) = (rand_vec(n * n, 1), rand_vec(n * n, 2));
         let mut c1 = vec![0.0; n * n];
         let mut c2 = vec![0.0; n * n];
         let mut c3 = vec![0.0; n * n];
+        let mut c4 = vec![0.0; n * n];
         let naive = if n <= 512 && !mt {
             let mut c = vec![0.0; n * n];
             format!(
@@ -190,16 +200,38 @@ fn compare(mt: bool, sizes: &[usize]) {
         ];
         #[cfg(feature = "openblas")]
         impls.push(Box::new(|| openblas::dgemm(n, &a, &b, &mut c3)));
-        let mut times: Vec<Vec<f64>> = vec![Vec::new(); impls.len()];
-        for f in impls.iter_mut() {
-            f(); // warm-up
+        #[cfg(not(feature = "openblas"))]
+        let _ = &mut c3;
+        if mt {
+            impls.push(Box::new(|| ours(&cfg_rayon, n, &a, &b, &mut c4)));
         }
-        let start = Instant::now();
-        while times[0].len() < 5 || (start.elapsed().as_secs_f64() < 3.0 && times[0].len() < 300) {
-            for (f, t) in impls.iter_mut().zip(times.iter_mut()) {
-                let s = Instant::now();
+        let mut times: Vec<Vec<f64>> = vec![Vec::new(); impls.len()];
+        let time = |f: &mut Box<dyn FnMut() + '_>, t: &mut Vec<f64>| {
+            let s = Instant::now();
+            f();
+            t.push(s.elapsed().as_secs_f64());
+        };
+        if mt {
+            for _round in 0..3 {
+                for (f, t) in impls.iter_mut().zip(times.iter_mut()) {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    f(); // warm-up: wakes this library's threads
+                    let start = Instant::now();
+                    let first = t.len();
+                    while t.len() - first < 3 || (start.elapsed().as_secs_f64() < 0.4 && t.len() - first < 200) {
+                        time(f, t);
+                    }
+                }
+            }
+        } else {
+            for f in impls.iter_mut() {
                 f();
-                t.push(s.elapsed().as_secs_f64());
+            }
+            let start = Instant::now();
+            while times[0].len() < 5 || (start.elapsed().as_secs_f64() < 3.0 && times[0].len() < 300) {
+                for (f, t) in impls.iter_mut().zip(times.iter_mut()) {
+                    time(f, t);
+                }
             }
         }
         drop(impls);
@@ -210,9 +242,40 @@ fn compare(mt: bool, sizes: &[usize]) {
         };
         let s: Vec<(f64, f64)> = times.iter_mut().map(stat).collect();
         let fmt = |x: (f64, f64)| format!("{:.1} / {:.1}", x.0, x.1);
-        let (g_ob, ratio) = if s.len() > 2 { (fmt(s[2]), format!("{:.2}", s[0].1 / s[2].1)) } else { ("-".into(), "-".into()) };
-        let _ = &mut c3;
-        println!("| {n} | {naive} | {} | {} | {g_ob} | {ratio} | {:.1e} |", fmt(s[0]), fmt(s[1]), max_rel_diff(&c1, &c2));
+        let has_ob = cfg!(feature = "openblas");
+        let (g_ob, ratio) = if has_ob { (fmt(s[2]), format!("{:.2}", s[0].1 / s[2].1)) } else { ("-".into(), "-".into()) };
+        if mt {
+            let r = s[s.len() - 1];
+            println!("| {n} | {} | {} | {} | {g_ob} | {ratio} | {:.2} |", fmt(s[0]), fmt(r), fmt(s[1]), s[0].1 / r.1);
+            assert!(max_rel_diff(&c1, &c2) < 1e-12 && max_rel_diff(&c4, &c2) < 1e-12, "results differ");
+        } else {
+            println!("| {n} | {naive} | {} | {} | {g_ob} | {ratio} | {:.1e} |", fmt(s[0]), fmt(s[1]), max_rel_diff(&c1, &c2));
+        }
+    }
+}
+
+/// Round-trip latency of an empty parallel dispatch, back-to-back and after an
+/// idle gap (where sleeping workers must be woken up).
+fn forkjoin() {
+    let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    println!("| backend | back-to-back (median us) | after 10 ms idle (median us) |\n|---|---|---|");
+    for backend in [Backend::Pool, Backend::Rayon] {
+        let med = |gap: bool| {
+            let mut t: Vec<f64> = (0..if gap { 50 } else { 2000 })
+                .map(|_| {
+                    if gap {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    let s = Instant::now();
+                    assert!(dgemm::noop_dispatch(backend, nt));
+                    s.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            t.sort_by(f64::total_cmp);
+            t[t.len() / 2]
+        };
+        dgemm::noop_dispatch(backend, nt);
+        println!("| {backend:?} | {:.2} | {:.2} |", med(false), med(true));
     }
 }
 
@@ -221,6 +284,7 @@ fn main() {
     let nums = |from: usize| -> Vec<usize> { args.iter().skip(from).filter_map(|s| s.parse().ok()).collect() };
     match args.first().map(String::as_str) {
         Some("peak") => peak(),
+        Some("forkjoin") => forkjoin(),
         Some("kernels") => bench_kernels(nums(1).first().copied().unwrap_or(1024)),
         Some("one") => {
             // bench one <kernel> <mc> <kc> <n> <reps>: per-rep GFLOPS, to see run-to-run noise

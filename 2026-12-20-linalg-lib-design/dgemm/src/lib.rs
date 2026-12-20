@@ -7,10 +7,15 @@
 //!       for jr in 0..nc step NR   (B micro-panel -> L1)
 //!         for ir in 0..mc step MR micro-kernel
 //! ```
+//!
+//! Parallel backends: `Pool` (default; persistent spinning workers, one
+//! dispatch per call, phases separated by a spin barrier) or `Rayon`
+//! (two fork-joins per (jc, pc) iteration), kept for comparison.
 
 mod buf;
 pub mod kernels;
 mod pack;
+mod pool;
 
 use buf::AlignedBuf;
 use kernels::{KernelDesc, MAX_MR, MAX_NR};
@@ -18,6 +23,14 @@ use rayon::prelude::*;
 use std::cell::RefCell;
 
 pub const DEFAULT_SMALL_MAX: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// Persistent spinning thread pool (`src/pool.rs`).
+    Pool,
+    /// rayon global pool, fork-join per phase.
+    Rayon,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Blocking {
@@ -30,8 +43,9 @@ pub struct Blocking {
 pub struct Config {
     pub kernel: &'static KernelDesc,
     pub blocking: Blocking,
-    /// 1 = sequential. >1 = run on the rayon global pool (its size decides the split).
+    /// 1 = sequential. >1 = parallel with at most this many threads.
     pub threads: usize,
+    pub backend: Backend,
     /// Problems with max(m, n, k) <= small_max (and column-major A and C) skip
     /// packing and use the masked direct kernels. 0 disables the path.
     pub small_max: usize,
@@ -41,7 +55,11 @@ impl Config {
     pub fn new(kernel: &'static KernelDesc) -> Self {
         let (mc, kc, nc) = kernel.blocking;
         let small_max = std::env::var("DGEMM_SMALL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_SMALL_MAX);
-        Self { kernel, blocking: Blocking { mc, kc, nc }, threads: 1, small_max }
+        let backend = match std::env::var("DGEMM_BACKEND").as_deref() {
+            Ok("rayon") => Backend::Rayon,
+            _ => Backend::Pool,
+        };
+        Self { kernel, blocking: Blocking { mc, kc, nc }, threads: 1, small_max, backend }
     }
     /// Best available kernel, or the one named by `DGEMM_KERNEL`.
     pub fn auto() -> Self {
@@ -50,6 +68,10 @@ impl Config {
     }
     pub fn threads(mut self, t: usize) -> Self {
         self.threads = t.max(1);
+        self
+    }
+    pub fn backend(mut self, b: Backend) -> Self {
+        self.backend = b;
         self
     }
     pub fn small_max(mut self, v: usize) -> Self {
@@ -194,6 +216,28 @@ impl<T> Ptr<T> {
     }
 }
 
+/// Benchmark helper: one empty parallel dispatch (fork + one barrier + join)
+/// on the given backend. Returns false if the pool was busy.
+#[doc(hidden)]
+pub fn noop_dispatch(backend: Backend, threads: usize) -> bool {
+    match backend {
+        Backend::Rayon => {
+            (0..threads).into_par_iter().for_each(|i| {
+                std::hint::black_box(i);
+            });
+            true
+        }
+        Backend::Pool => match pool::global().lease(threads) {
+            Some(lease) => {
+                let barrier = pool::Barrier::new(lease.participants());
+                lease.run(|_, _| barrier.wait());
+                true
+            }
+            None => false,
+        },
+    }
+}
+
 thread_local! {
     static A_BUF: RefCell<AlignedBuf> = const { RefCell::new(AlignedBuf::new()) };
     static B_BUF: RefCell<AlignedBuf> = const { RefCell::new(AlignedBuf::new()) };
@@ -232,7 +276,12 @@ unsafe fn gemm_raw(
         }
         if rsa == 1 && rsc == 1 && m.max(n).max(k) <= cfg.small_max {
             if let Some(table) = kernels::direct_table() {
-                gemm_small(table, m, n, k, alpha, a, csa, b, rsb, csb, beta, c, csc);
+                let lease = if cfg.threads > 1 && cfg.backend == Backend::Pool && m * n * k >= SMALL_PAR_MIN_FLOPS / 2 {
+                    pool::global().lease(cfg.threads)
+                } else {
+                    None
+                };
+                gemm_small(table, lease, m, n, k, alpha, a, csa, b, rsb, csb, beta, c, csc);
                 return;
             }
         }
@@ -240,71 +289,136 @@ unsafe fn gemm_raw(
         let (mr, nr) = (kd.mr, kd.nr);
         let kc = cfg.blocking.kc.max(1);
         let nc = cfg.blocking.nc.next_multiple_of(nr);
-        let par = cfg.threads > 1;
-        let nthreads = if par { rayon::current_num_threads() } else { 1 };
-        let mc = if par {
-            cfg.blocking.mc.min(m.div_ceil(nthreads).next_multiple_of(mr))
-        } else {
-            cfg.blocking.mc
-        }
-        .next_multiple_of(mr);
+        let lease = if cfg.threads > 1 && cfg.backend == Backend::Pool { pool::global().lease(cfg.threads) } else { None };
+        let nthreads = match (cfg.threads > 1, cfg.backend) {
+            (false, _) => 1,
+            (true, Backend::Pool) => lease.as_ref().map_or(1, |l| l.participants()),
+            (true, Backend::Rayon) => cfg.threads.min(rayon::current_num_threads()),
+        };
+        let par = nthreads > 1;
+        let mc = if par { cfg.blocking.mc.min(m.div_ceil(nthreads).next_multiple_of(mr)) } else { cfg.blocking.mc }.next_multiple_of(mr);
+        let nblocks = m.div_ceil(mc);
 
         let (a, b, c) = (Ptr(a as *mut f64), Ptr(b as *mut f64), Ptr(c));
 
-        B_BUF.with_borrow_mut(|bbuf| {
-            let bp_cap = nc.min(n.next_multiple_of(nr)) * kc.min(k);
-            let bp = Ptr(bbuf.get(bp_cap));
-            for jc in (0..n).step_by(nc) {
-                let nb = nc.min(n - jc);
-                let npanels = nb.div_ceil(nr);
-                for pc in (0..k).step_by(kc) {
-                    let kb = kc.min(k - pc);
-                    let beta_eff = if pc == 0 { beta } else { 1.0 };
-                    let bsrc = Ptr(b.get().add(pc * rsb + jc * csb));
-                    let pack_panel = |q: usize| {
-                        pack::pack_b_panel(nr, nb, kb, q * nr, bsrc.get(), rsb, csb, bp.get().add(q * nr * kb));
-                    };
-                    if par {
-                        (0..npanels).into_par_iter().for_each(pack_panel);
-                    } else {
-                        (0..npanels).for_each(pack_panel);
-                    }
-
+        // Per-(jc, pc) iteration plan; every participant computes the same one.
+        #[derive(Clone, Copy)]
+        struct Step {
+            jc: usize,
+            pc: usize,
+            nb: usize,
+            kb: usize,
+            npanels: usize,
+            col_parts: usize,
+            panels_per_part: usize,
+            ntasks: usize,
+            beta: f64,
+        }
+        let steps = || {
+            (0..n).step_by(nc).flat_map(move |jc| {
+                (0..k).step_by(kc).map(move |pc| {
+                    let nb = nc.min(n - jc);
+                    let npanels = nb.div_ceil(nr);
                     // Tasks = (row block) x (column chunk). Splitting columns too gives
-                    // >= 4 tasks per thread so work-stealing can even out the load;
+                    // >= 4 tasks per thread so dynamic scheduling can even out the load;
                     // the price is packing the same A block once per column chunk.
-                    let nblocks = m.div_ceil(mc);
                     let col_parts = if par { (4 * nthreads).div_ceil(nblocks).clamp(1, npanels) } else { 1 };
                     let panels_per_part = npanels.div_ceil(col_parts);
                     let col_parts = npanels.div_ceil(panels_per_part);
-                    let do_task = |t: usize| {
-                        let (blk, part) = (t / col_parts, t % col_parts);
-                        let ic = blk * mc;
-                        let mb = mc.min(m - ic);
-                        let j0 = part * panels_per_part * nr;
-                        let nbp = (panels_per_part * nr).min(nb - j0);
-                        A_BUF.with_borrow_mut(|abuf| {
-                            let ap = abuf.get(mb.next_multiple_of(mr) * kb);
-                            pack::pack_a(mr, mb, kb, a.get().add(ic * rsa + pc * csa), rsa, csa, ap);
-                            macro_kernel(kd, mb, nbp, kb, alpha, ap, bp.get().add(j0 * kb), beta_eff, c.get().add(ic * rsc + (jc + j0) * csc), rsc, csc);
-                        });
-                    };
-                    let ntasks = nblocks * col_parts;
-                    if par {
-                        (0..ntasks).into_par_iter().for_each(do_task);
-                    } else {
-                        (0..ntasks).for_each(do_task);
+                    Step {
+                        jc,
+                        pc,
+                        nb,
+                        kb: kc.min(k - pc),
+                        npanels,
+                        col_parts,
+                        panels_per_part,
+                        ntasks: nblocks * col_parts,
+                        beta: if pc == 0 { beta } else { 1.0 },
                     }
+                })
+            })
+        };
+
+        B_BUF.with_borrow_mut(|bbuf| {
+            let bp = Ptr(bbuf.get(nc.min(n.next_multiple_of(nr)) * kc.min(k)));
+            let pack_panel = |s: &Step, q: usize| {
+                let bsrc = b.get().add(s.pc * rsb + s.jc * csb);
+                pack::pack_b_panel(nr, s.nb, s.kb, q * nr, bsrc, rsb, csb, bp.get().add(q * nr * s.kb));
+            };
+            let do_task = |s: &Step, t: usize| {
+                let (blk, part) = (t / s.col_parts, t % s.col_parts);
+                let ic = blk * mc;
+                let mb = mc.min(m - ic);
+                let j0 = part * s.panels_per_part * nr;
+                let nbp = (s.panels_per_part * nr).min(s.nb - j0);
+                A_BUF.with_borrow_mut(|abuf| {
+                    let ap = abuf.get(mb.next_multiple_of(mr) * s.kb);
+                    pack::pack_a(mr, mb, s.kb, a.get().add(ic * rsa + s.pc * csa), rsa, csa, ap);
+                    macro_kernel(kd, mb, nbp, s.kb, alpha, ap, bp.get().add(j0 * s.kb), s.beta, c.get().add(ic * rsc + (s.jc + j0) * csc), rsc, csc);
+                });
+            };
+
+            if !par {
+                for s in steps() {
+                    (0..s.npanels).for_each(|q| pack_panel(&s, q));
+                    (0..s.ntasks).for_each(|t| do_task(&s, t));
                 }
+            } else if cfg.backend == Backend::Rayon {
+                for s in steps() {
+                    (0..s.npanels).into_par_iter().for_each(|q| pack_panel(&s, q));
+                    (0..s.ntasks).into_par_iter().for_each(|t| do_task(&s, t));
+                }
+            } else {
+                use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+                let lease = lease.expect("par with Pool backend implies a lease");
+                let barrier = pool::Barrier::new(nthreads);
+                let (next_panel, next_task) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                lease.run(|tid, np| {
+                    debug_assert_eq!(np, nthreads);
+                    for s in steps() {
+                        // Phase 1: pack B (panels claimed dynamically).
+                        loop {
+                            let q = next_panel.fetch_add(1, Relaxed);
+                            if q >= s.npanels {
+                                break;
+                            }
+                            pack_panel(&s, q);
+                        }
+                        barrier.wait();
+                        // Nobody touches next_panel again before the next barrier.
+                        if tid == 0 {
+                            next_panel.store(0, Relaxed);
+                        }
+                        // Phase 2: pack A + compute.
+                        loop {
+                            let t = next_task.fetch_add(1, Relaxed);
+                            if t >= s.ntasks {
+                                break;
+                            }
+                            do_task(&s, t);
+                        }
+                        // Everyone must be done with the packed B before it is overwritten.
+                        barrier.wait();
+                        if tid == 0 {
+                            next_task.store(0, Relaxed);
+                        }
+                    }
+                });
             }
         });
     }
 }
 
+/// The direct path goes parallel (pool backend only) from this many flops on.
+pub const SMALL_PAR_MIN_FLOPS: usize = 2 * 96 * 96 * 96;
+
 /// Small problems: no packing, 24x8 tiles straight from the column-major inputs.
+/// With a lease, tiles are claimed dynamically by the pool's participants.
 #[allow(clippy::too_many_arguments)]
 unsafe fn gemm_small(
     table: &[[kernels::DirectFn; 8]; 3],
+    lease: Option<pool::Lease<'_>>,
     m: usize,
     n: usize,
     k: usize,
@@ -318,14 +432,29 @@ unsafe fn gemm_small(
     c: *mut f64,
     ldc: usize,
 ) {
-    unsafe {
-        for jr in (0..n).step_by(8) {
-            let nrb = 8.min(n - jr);
-            for ir in (0..m).step_by(24) {
-                let rows = 24.min(m - ir);
-                let f = table[rows.div_ceil(8) - 1][nrb - 1];
-                f(k, alpha, a.add(ir), lda, b.add(jr * csb), rsb, csb, beta, c.add(ir + jr * ldc), ldc, rows);
-            }
+    let (a, b, c) = (Ptr(a as *mut f64), Ptr(b as *mut f64), Ptr(c));
+    let row_tiles = m.div_ceil(24);
+    let ntiles = row_tiles * n.div_ceil(8);
+    let tile = |t: usize| unsafe {
+        let (ir, jr) = ((t % row_tiles) * 24, (t / row_tiles) * 8);
+        let (rows, nrb) = (24.min(m - ir), 8.min(n - jr));
+        let f = table[rows.div_ceil(8) - 1][nrb - 1];
+        f(k, alpha, a.get().add(ir), lda, b.get().add(jr * csb), rsb, csb, beta, c.get().add(ir + jr * ldc), ldc, rows);
+    };
+    match lease {
+        None => (0..ntiles).for_each(tile),
+        Some(lease) => {
+            use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+            let next = AtomicUsize::new(0);
+            lease.run(|_, _| {
+                loop {
+                    let t = next.fetch_add(1, Relaxed);
+                    if t >= ntiles {
+                        break;
+                    }
+                    tile(t);
+                }
+            });
         }
     }
 }
