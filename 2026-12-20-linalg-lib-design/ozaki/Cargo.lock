@@ -694,6 +694,7 @@ name = "ozaki"
 version = "0.1.0"
 dependencies = [
  "dgemm",
+ "faer",
 ]
 
 [[package]]

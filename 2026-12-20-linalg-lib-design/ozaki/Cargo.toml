@@ -11,6 +11,8 @@ openblas = []
 [dependencies]
 # Native FP64 baseline from the sibling crate of the same experiment.
 dgemm = { path = "../dgemm" }
+# Comparison only (src/bin/libs.rs); the same version dgemm already depends on.
+faer = "0.24.4"
 
 [profile.release]
 codegen-units = 1
