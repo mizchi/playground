@@ -2,5 +2,6 @@
 
 pub mod amx;
 pub mod auto;
+pub mod cblas;
 pub mod ozaki;
 pub mod reference;

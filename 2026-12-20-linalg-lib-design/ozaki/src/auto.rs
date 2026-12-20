@@ -29,8 +29,32 @@
 
 use crate::amx;
 use crate::ozaki::{self, Config, Crt, Ozaki, MAX_MODULI};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
+
+/// The native FP64 path: C = A * B, column-major with leading dimensions.
+/// `DgemmCrate` by default; `crate::cblas::Cblas` plugs in MKL, OpenBLAS or BLIS.
+pub trait NativeGemm: Send + Sync {
+    fn name(&self) -> String;
+    #[allow(clippy::too_many_arguments)]
+    fn gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize);
+}
+
+/// The dgemm crate of this experiment.
+pub struct DgemmCrate;
+
+impl NativeGemm for DgemmCrate {
+    fn name(&self) -> String {
+        "dgemm crate".into()
+    }
+    fn gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        use dgemm::{Config as DConfig, MatMut, MatRef, gemm};
+        if m > 0 && n > 0 {
+            gemm(&DConfig::auto().threads(threads), 1.0, MatRef::col_major(a, m, k, lda), MatRef::col_major(b, k, n, ldb), 0.0, MatMut::col_major(c, m, n, ldc));
+        }
+    }
+}
 
 const U: f64 = f64::EPSILON / 2.0; // 2^-53
 
@@ -115,9 +139,13 @@ pub struct Decision {
 
 /// Machine-specific time model (seconds), fitted to the measurements in README
 /// (Xeon with AMX, shared VM). Per thread; `parallel_eff` for several threads.
+/// The native figures are those of the dgemm crate; `Auto::calibrate_native`
+/// measures them for another native path.
 #[derive(Clone, Copy, Debug)]
 pub struct CostModel {
+    /// Native FP64 GFLOPS on one thread, and its parallel efficiency.
     pub native_gflops: f64,
+    pub native_parallel_eff: f64,
     /// Effective INT8 rate inside the Ozaki main loop (tera ops per second).
     /// With the strip blocking it no longer falls with k (k is split into
     /// outer blocks whose B panels fit L2).
@@ -136,7 +164,7 @@ pub struct CostModel {
 
 impl Default for CostModel {
     fn default() -> Self {
-        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (1.3, 0.15), crt_ns: (0.8, 0.25), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
+        Self { native_gflops: 70.0, native_parallel_eff: 0.9, int8_tops: 2.6, prep_ns: (1.3, 0.15), crt_ns: (0.8, 0.25), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
     }
 }
 
@@ -146,7 +174,8 @@ impl CostModel {
     }
 
     pub fn native(&self, m: usize, n: usize, k: usize, threads: usize) -> f64 {
-        2.0 * (m * n * k) as f64 / (self.native_gflops * 1e9) / self.par(threads)
+        let par = if threads <= 1 { 1.0 } else { threads as f64 * self.native_parallel_eff };
+        2.0 * (m * n * k) as f64 / (self.native_gflops * 1e9) / par
     }
 
     pub fn ozaki(&self, nm: usize, m: usize, n: usize, k: usize, threads: usize) -> f64 {
@@ -162,9 +191,11 @@ impl CostModel {
     }
 }
 
-/// e(N) for N = 1..=16 (index N - 1).
+/// e(N) for N = 1..=16 (index N - 1). Computed once: building the 16 CRT
+/// tables on every `decide` cost about 14 us, 12% of a 4-thread n = 256 product.
 fn exponents() -> [i32; MAX_MODULI] {
-    std::array::from_fn(|i| Crt::new(i + 1).e)
+    static E: std::sync::OnceLock<[i32; MAX_MODULI]> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::array::from_fn(|i| Crt::new(i + 1).e))
 }
 
 /// The exact ratio min_ij (|A||B|)_ij / G_ij (|A||B| by plain FP64 dot products,
@@ -213,6 +244,8 @@ fn required_moduli(tol: f64, r: f64) -> Option<usize> {
 pub struct Auto {
     oz: Ozaki,
     pub model: CostModel,
+    /// The native path; None is `DgemmCrate`.
+    native: Option<Arc<dyn NativeGemm>>,
     /// Exponents from the last bound, handed to Ozaki.
     exps: Option<(Vec<Option<i32>>, Vec<Option<i32>>)>,
     /// Whether the last bound was the BF16 one (wide exponent range).
@@ -225,6 +258,60 @@ pub struct Auto {
 impl Auto {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Uses `f` for the native path. The cost model keeps its figures: call
+    /// `calibrate_native` (or set `model`) so that the choice compares against `f`.
+    pub fn set_native(&mut self, f: Arc<dyn NativeGemm>) {
+        self.native = Some(f);
+    }
+
+    pub fn native_name(&self) -> String {
+        self.native.as_ref().map_or_else(|| DgemmCrate.name(), |f| f.name())
+    }
+
+    /// Runs the native path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn native_gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        match &self.native {
+            Some(f) => f.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc),
+            None => DgemmCrate.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc),
+        }
+    }
+
+    /// Measures the native path at n = 1024 on 1 and on `threads` threads (best
+    /// time over at least 0.2 s after a warm-up, about 0.5 s in all) and sets
+    /// `model.native_gflops` and `model.native_parallel_eff`. Returns the two
+    /// GFLOPS figures. Three runs (20 ms on 4 threads) were too few on a shared
+    /// VM: the 4-thread figure came out anywhere between 240 and 295 GFLOPS.
+    pub fn calibrate_native(&mut self, threads: usize) -> (f64, f64) {
+        const N: usize = 1024;
+        let mut x = 0x9e3779b97f4a7c15u64;
+        let mut next = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let a: Vec<f64> = (0..N * N).map(|_| next()).collect();
+        let b: Vec<f64> = (0..N * N).map(|_| next()).collect();
+        let mut c = vec![0.0; N * N];
+        let mut rate = |t: usize| {
+            self.native_gemm(t, N, N, N, &a, N, &b, N, &mut c, N);
+            let (start, mut best, mut reps) = (Instant::now(), f64::INFINITY, 0);
+            while reps < 3 || start.elapsed().as_secs_f64() < 0.2 {
+                let s = Instant::now();
+                self.native_gemm(t, N, N, N, &a, N, &b, N, &mut c, N);
+                best = best.min(s.elapsed().as_secs_f64());
+                reps += 1;
+            }
+            2.0 * (N * N * N) as f64 / best / 1e9
+        };
+        let g1 = rate(1);
+        let gt = if threads > 1 { rate(threads) } else { g1 };
+        self.model.native_gflops = g1;
+        if threads > 1 {
+            self.model.native_parallel_eff = gt / (g1 * threads as f64);
+        }
+        (g1, gt)
     }
 
     /// Chooses the path for C = A * B (column-major) without computing C.
@@ -322,12 +409,7 @@ impl Auto {
                 let exps = self.exps.as_ref().map(|(ea, eb)| (&ea[..], &eb[..]));
                 self.oz.dgemm_exps(&cfg, m, n, k, a, lda, b, ldb, c, ldc, exps);
             }
-            Path::Native => {
-                use dgemm::{Config as DConfig, MatMut, MatRef, gemm};
-                if m > 0 && n > 0 {
-                    gemm(&DConfig::auto().threads(threads), 1.0, MatRef::col_major(a, m, k, lda), MatRef::col_major(b, k, n, ldb), 0.0, MatMut::col_major(c, m, n, ldc));
-                }
-            }
+            Path::Native => self.native_gemm(threads, m, n, k, a, lda, b, ldb, c, ldc),
         }
         d
     }

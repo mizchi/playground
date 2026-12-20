@@ -186,3 +186,45 @@ fn bound_is_below_and_near_the_exact_ratio() {
         assert!(r <= exact * (1.0 + 1e-12) && r >= lo * exact, "case {s} (phi={phi}, bf16={}): r={r:e} exact={exact:e}", auto.bf16_bound);
     }
 }
+
+/// A native path that counts its calls and computes with the dgemm crate.
+struct Counting(std::sync::atomic::AtomicUsize);
+impl ozaki::auto::NativeGemm for Counting {
+    fn name(&self) -> String {
+        "counting".into()
+    }
+    fn gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ozaki::auto::DgemmCrate.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc);
+    }
+}
+
+/// `set_native` replaces the native path (with leading dimensions passed through),
+/// and `calibrate_native` sets the cost model's native figures from it.
+#[test]
+fn native_path_can_be_replaced() {
+    use ozaki::auto::NativeGemm;
+    use std::sync::Arc;
+    let f = Arc::new(Counting(Default::default()));
+    let mut auto = Auto::new();
+    assert_eq!(auto.native_name(), "dgemm crate");
+    auto.set_native(f.clone());
+    assert_eq!(auto.native_name(), "counting");
+    let (m, n, k, lda, ldb, ldc) = (37, 29, 41, 40, 45, 39);
+    let a = mat(lda * k, 0.0, 1);
+    let b = mat(ldb * n, 0.0, 2);
+    let mut c = vec![f64::NAN; ldc * n];
+    let d = auto.dgemm(&Policy::default(), m, n, k, &a, lda, &b, ldb, &mut c, ldc);
+    assert_eq!(d.path, Path::Native);
+    assert_eq!(f.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let mut r = vec![f64::NAN; ldc * n];
+    ozaki::auto::DgemmCrate.gemm(1, m, n, k, &a, lda, &b, ldb, &mut r, ldc);
+    for j in 0..n {
+        assert_eq!(c[j * ldc..j * ldc + m], r[j * ldc..j * ldc + m]);
+        assert!(c[j * ldc + m..(j + 1) * ldc].iter().all(|x| x.is_nan()), "wrote past m rows");
+    }
+    let (g1, g2) = auto.calibrate_native(2);
+    assert!(g1 > 0.0 && g2 > 0.0);
+    assert_eq!(auto.model.native_gflops, g1);
+    assert!((auto.model.native_parallel_eff - g2 / (2.0 * g1)).abs() < 1e-12);
+}

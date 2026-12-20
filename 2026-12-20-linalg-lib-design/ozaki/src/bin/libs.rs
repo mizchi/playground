@@ -5,140 +5,22 @@
 //!
 //! CBLAS libraries come from the LIBS environment variable, a comma-separated list of
 //! `kind:path` where kind is openblas, openblas64 (numpy's scipy-openblas, ILP64 with
-//! prefixed symbols), mkl (libmkl_rt) or blis. Without LIBS, the system OpenBLAS and
-//! BLIS are used when present. Each library is opened with RTLD_DEEPBIND so its CBLAS
-//! wrapper calls its own BLAS, not another library's symbols of the same name.
+//! prefixed symbols), mkl (libmkl_rt) or blis (see `ozaki::cblas`). Without LIBS, the
+//! system OpenBLAS and BLIS are used when present.
+//!
+//! The automatic path runs twice: with its default native path (the dgemm crate) and
+//! with one of the loaded libraries as the native path (NATIVE: a library name such as
+//! MKL; by default MKL if loaded, else the first library), its cost model calibrated
+//! to that library (`Auto::calibrate_native`).
 //!
 //! The backends run one after another per size, in R rounds; the table keeps each
 //! backend's best time. Inputs are column-major m = n = k matrices.
 
-// Symbols from dlsym become function pointers whose types the target fields give.
-#![allow(clippy::missing_transmute_annotations)]
-
-use ozaki::auto::{Auto, Policy, Tol};
+use ozaki::auto::{Auto, Path, Policy, Tol};
+use ozaki::cblas::Cblas;
 use ozaki::ozaki::{Config, Ozaki};
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-const RTLD_NOW: c_int = 2;
-const RTLD_DEEPBIND: c_int = 8;
-unsafe extern "C" {
-    fn dlopen(file: *const c_char, flags: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-    fn dlerror() -> *const c_char;
-}
-
-type Dgemm32 = unsafe extern "C" fn(c_int, c_int, c_int, i32, i32, i32, f64, *const f64, i32, *const f64, i32, f64, *mut f64, i32);
-type Dgemm64 = unsafe extern "C" fn(c_int, c_int, c_int, i64, i64, i64, f64, *const f64, i64, *const f64, i64, f64, *mut f64, i64);
-
-enum Call {
-    Lp64(Dgemm32),
-    Ilp64(Dgemm64),
-}
-
-struct Cblas {
-    name: String,
-    info: String,
-    call: Call,
-    set_threads: Box<dyn Fn(usize)>,
-}
-
-struct Lib(*mut c_void);
-impl Lib {
-    fn open(path: &str) -> Lib {
-        let p = CString::new(path).unwrap();
-        let h = unsafe { dlopen(p.as_ptr(), RTLD_NOW | RTLD_DEEPBIND) };
-        if h.is_null() {
-            panic!("dlopen {path}: {}", unsafe { CStr::from_ptr(dlerror()) }.to_string_lossy());
-        }
-        Lib(h)
-    }
-    fn sym(&self, names: &[&str]) -> Option<*mut c_void> {
-        names.iter().find_map(|n| {
-            let s = CString::new(*n).unwrap();
-            let p = unsafe { dlsym(self.0, s.as_ptr()) };
-            (!p.is_null()).then_some(p)
-        })
-    }
-    fn need(&self, names: &[&str]) -> *mut c_void {
-        self.sym(names).unwrap_or_else(|| panic!("symbol {names:?} not found"))
-    }
-    fn string(&self, names: &[&str]) -> String {
-        match self.sym(names) {
-            Some(f) => {
-                let f: unsafe extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(f) };
-                unsafe { CStr::from_ptr(f()) }.to_string_lossy().trim().to_string()
-            }
-            None => "?".into(),
-        }
-    }
-}
-
-fn load(kind: &str, path: &str) -> Cblas {
-    match kind {
-        "openblas" | "openblas64" => {
-            // numpy's scipy-openblas prefixes every symbol with scipy_ and suffixes 64_.
-            let (pre, suf) = if kind == "openblas" { ("", "") } else { ("scipy_", "64_") };
-            let s = |base: &str| format!("{pre}{base}{suf}");
-            let lib = Lib::open(path);
-            let f = lib.need(&[&s("cblas_dgemm")]);
-            let call = if kind == "openblas" { Call::Lp64(unsafe { std::mem::transmute(f) }) } else { Call::Ilp64(unsafe { std::mem::transmute(f) }) };
-            let st: unsafe extern "C" fn(c_int) = unsafe { std::mem::transmute(lib.need(&[&s("openblas_set_num_threads")])) };
-            let info = format!("{} ({})", lib.string(&[&s("openblas_get_config")]), lib.string(&[&s("openblas_get_corename")]));
-            Cblas { name: if kind == "openblas" { "OpenBLAS".into() } else { "OpenBLAS (numpy)".into() }, info, call, set_threads: Box::new(move |n| unsafe { st(n as c_int) }) }
-        }
-        "mkl" => {
-            // The GNU OpenMP layer: Intel's libiomp5 is not installed. The variable is read
-            // when libmkl_rt picks its threading layer, so it must be set before dlopen.
-            if std::env::var_os("MKL_THREADING_LAYER").is_none() {
-                unsafe { std::env::set_var("MKL_THREADING_LAYER", "GNU") };
-            }
-            let lib = Lib::open(path);
-            let call = Call::Lp64(unsafe { std::mem::transmute(lib.need(&["cblas_dgemm"])) });
-            let st: unsafe extern "C" fn(c_int) = unsafe { std::mem::transmute(lib.need(&["MKL_Set_Num_Threads"])) };
-            let ver: unsafe extern "C" fn(*mut c_char, c_int) = unsafe { std::mem::transmute(lib.need(&["mkl_get_version_string"])) };
-            let mut buf = [0 as c_char; 256];
-            unsafe { ver(buf.as_mut_ptr(), buf.len() as c_int) };
-            let info = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().trim().to_string();
-            let layer = std::env::var("MKL_THREADING_LAYER").unwrap();
-            Cblas { name: "MKL".into(), info: format!("{info}, threading {layer}"), call, set_threads: Box::new(move |n| unsafe { st(n as c_int) }) }
-        }
-        "blis" => {
-            let lib = Lib::open(path);
-            let call = Call::Lp64(unsafe { std::mem::transmute(lib.need(&["cblas_dgemm"])) });
-            let st: unsafe extern "C" fn(i64) = unsafe { std::mem::transmute(lib.need(&["bli_thread_set_num_threads"])) };
-            let arch = match (lib.sym(&["bli_arch_query_id"]), lib.sym(&["bli_arch_string"])) {
-                (Some(q), Some(s)) => {
-                    let q: unsafe extern "C" fn() -> c_int = unsafe { std::mem::transmute(q) };
-                    let s: unsafe extern "C" fn(c_int) -> *const c_char = unsafe { std::mem::transmute(s) };
-                    unsafe { CStr::from_ptr(s(q())) }.to_string_lossy().to_string()
-                }
-                _ => "?".into(),
-            };
-            let info = format!("{} (arch {arch})", lib.string(&["bli_info_get_version_str"]));
-            Cblas { name: "BLIS".into(), info, call, set_threads: Box::new(move |n| unsafe { st(n as i64) }) }
-        }
-        _ => panic!("unknown library kind {kind} (openblas, openblas64, mkl, blis)"),
-    }
-}
-
-impl Cblas {
-    fn dgemm(&self, n: usize, a: &[f64], b: &[f64], c: &mut [f64]) {
-        // 102 = CblasColMajor, 111 = CblasNoTrans.
-        unsafe {
-            match self.call {
-                Call::Lp64(f) => {
-                    let n = n as i32;
-                    f(102, 111, 111, n, n, n, 1.0, a.as_ptr(), n, b.as_ptr(), n, 0.0, c.as_mut_ptr(), n)
-                }
-                Call::Ilp64(f) => {
-                    let n = n as i64;
-                    f(102, 111, 111, n, n, n, 1.0, a.as_ptr(), n, b.as_ptr(), n, 0.0, c.as_mut_ptr(), n)
-                }
-            }
-        }
-    }
-}
 
 struct Rng(u64);
 impl Rng {
@@ -184,6 +66,13 @@ fn err(n: usize, a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> f64 {
     d / (row * col)
 }
 
+fn path_str(p: Path) -> String {
+    match p {
+        Path::Native => "native".into(),
+        Path::Ozaki { moduli } => format!("N={moduli}"),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut nums = vec![];
@@ -209,27 +98,41 @@ fn main() {
             .collect::<Vec<_>>()
             .join(",")
     });
-    let libs: Vec<Cblas> = spec.split(',').filter(|s| !s.is_empty()).map(|s| {
-        let (k, p) = s.split_once(':').expect("LIBS entries are kind:path");
-        load(k, p)
-    }).collect();
+    let libs: Vec<Arc<Cblas>> = Cblas::load_list(&spec).unwrap_or_else(|e| panic!("{e}")).into_iter().map(Arc::new).collect();
     for l in &libs {
-        (l.set_threads)(threads);
+        l.set_threads(threads);
         println!("- {}: {}", l.name, l.info);
     }
     println!("- faer 0.24 (Par::{}), dgemm crate (this experiment), Ozaki-II N=14 and the automatic path (tol = gamma_k)", if threads > 1 { "rayon" } else { "Seq" });
+
+    let mut auto = Auto::new();
+    let mut auto_lib = Auto::new();
+    let want = std::env::var("NATIVE").ok();
+    let native_lib = match &want {
+        Some(w) => libs.iter().find(|l| l.name.eq_ignore_ascii_case(w)).unwrap_or_else(|| panic!("NATIVE={w}: no such library loaded")),
+        None => libs.iter().find(|l| l.name == "MKL").or(libs.first()).expect("no library loaded for the native path"),
+    }
+    .clone();
+    auto_lib.set_native(native_lib.clone());
+    let (g1, gt) = auto_lib.calibrate_native(threads);
+    println!(
+        "- cost model of \"Ozaki auto + {}\": native {g1:.1} GFLOPS on 1 thread, {gt:.1} on {threads} (parallel efficiency {:.2}); default (dgemm crate) {:.1} x {:.2}",
+        native_lib.name, auto_lib.model.native_parallel_eff, auto.model.native_gflops, auto.model.native_parallel_eff
+    );
     println!("\nFP64 GEMM GFLOPS (2n^3 / best time), {threads} thread(s), phi = {phi}, best of {rounds} round(s) x {budget} s.");
     println!("Error: max |C - C_dgemm| / (max row 1-norm of A x max column 1-norm of B).\n");
 
     let fpar = if threads > 1 { faer::Par::rayon(threads) } else { faer::Par::Seq };
+    let nlib = libs.len() + 2; // the libraries, faer and the dgemm crate
     let mut names: Vec<String> = libs.iter().map(|l| l.name.clone()).collect();
+    let auto_name = format!("Ozaki auto + {}", native_lib.name);
     names.extend(["faer", "dgemm crate", "Ozaki N=14", "Ozaki auto"].map(String::from));
-    println!("| n | {} | best library | Ozaki auto path | Ozaki auto vs best library |", names.join(" | "));
+    names.push(auto_name.clone());
+    println!("| n | {} | best library | auto paths | {auto_name} vs best library |", names.join(" | "));
     println!("|---|{}---|---|---|", "---|".repeat(names.len()));
     let mut errs: Vec<(usize, Vec<f64>)> = vec![];
 
     let mut oz = Ozaki::new();
-    let mut auto = Auto::new();
     for &n in &sizes {
         let (a, b) = (mat(n * n, phi, 1), mat(n * n, phi, 2));
         let mut r = vec![0.0; n * n];
@@ -238,10 +141,11 @@ fn main() {
         native(&mut r);
         let ocfg = Config { moduli: 14, threads, ..Default::default() };
         let policy = Policy { tol: Tol::NativeBound, threads, cost_model: true };
-        let path = match auto.decide(&policy, n, n, n, &a, n, &b, n).path {
-            ozaki::auto::Path::Native => "native".to_string(),
-            ozaki::auto::Path::Ozaki { moduli } => format!("N={moduli}"),
-        };
+        let paths = format!(
+            "{} / {}",
+            path_str(auto.decide(&policy, n, n, n, &a, n, &b, n).path),
+            path_str(auto_lib.decide(&policy, n, n, n, &a, n, &b, n).path)
+        );
         let nb = names.len();
         let mut best = vec![f64::INFINITY; nb];
         let mut e = vec![0.0; nb];
@@ -253,7 +157,7 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(300));
                 c.fill(f64::NAN);
                 let dt = if j < libs.len() {
-                    best_of(budget, || libs[j].dgemm(n, &a, &b, &mut c))
+                    best_of(budget, || libs[j].dgemm(n, n, n, &a, n, &b, n, &mut c, n))
                 } else {
                     match j - libs.len() {
                         0 => best_of(budget, || {
@@ -266,8 +170,11 @@ fn main() {
                         2 => best_of(budget, || {
                             oz.dgemm(&ocfg, n, n, n, &a, n, &b, n, &mut c, n);
                         }),
-                        _ => best_of(budget, || {
+                        3 => best_of(budget, || {
                             auto.dgemm(&policy, n, n, n, &a, n, &b, n, &mut c, n);
+                        }),
+                        _ => best_of(budget, || {
+                            auto_lib.dgemm(&policy, n, n, n, &a, n, &b, n, &mut c, n);
                         }),
                     }
                 };
@@ -276,9 +183,9 @@ fn main() {
             }
         }
         let gf: Vec<f64> = best.iter().map(|t| flops / t).collect();
-        let (bi, bg) = gf[..libs.len() + 2].iter().enumerate().fold((0, 0.0), |m, (i, &g)| if g > m.1 { (i, g) } else { m });
+        let (bi, bg) = gf[..nlib].iter().enumerate().fold((0, 0.0), |m, (i, &g)| if g > m.1 { (i, g) } else { m });
         println!(
-            "| {n} | {} | {} | {path} | {:.2}x |",
+            "| {n} | {} | {} | {paths} | {:.2}x |",
             gf.iter().map(|g| format!("{g:.1}")).collect::<Vec<_>>().join(" | "),
             names[bi],
             gf[nb - 1] / bg
