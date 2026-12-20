@@ -136,7 +136,7 @@ pub struct CostModel {
 
 impl Default for CostModel {
     fn default() -> Self {
-        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.5), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
+        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (1.3, 0.15), crt_ns: (1.0, 0.5), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
     }
 }
 
@@ -251,15 +251,17 @@ impl Auto {
             return native;
         }
         // r <= 1/2 always (L <= ||A_i||_2 ||B_j||_2 <= G / 2), so r = 1/2 gives the
-        // fewest moduli that could possibly meet tol: if even that is slower than
-        // native, skip the bound.
+        // fewest moduli that could possibly meet tol: if even that (with the bound)
+        // is not faster than `margin` x native, skip the bound. Without the margin,
+        // near ties (n = 1024 here) paid for line statistics and sampling only to
+        // pick native in the end (9-30% slower than native alone).
         let t_bound_pred = self.model.bound(m, n, k, threads);
         if policy.cost_model {
             match required_moduli(tol, 0.5) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..native },
                 Some(nmin) => {
                     let t = self.model.ozaki(nmin, m, n, k, threads);
-                    if t + t_bound_pred >= native.predicted_native {
+                    if t + t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::TooSmall, required_moduli: None, predicted_ozaki: Some(t), ..native };
                     }
                 }

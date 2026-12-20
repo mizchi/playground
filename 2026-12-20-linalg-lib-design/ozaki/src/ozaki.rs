@@ -139,13 +139,34 @@ struct ModC {
     m32: f32,
     inv32: f32,
     r20: f32,
+    /// For `residues`: the symmetric residues of 2^0, 2^8, .., 2^24 (`rlo`) and
+    /// 2^32, .., 2^56 (`rhi`) as packed signed bytes, and -(2^62 mod m).
+    rlo: i32,
+    rhi: i32,
+    c62: i32,
 }
 
 impl ModC {
     fn new(m: u64) -> Self {
         let r20 = ((1u64 << 20) % m) as i64;
         let r20 = if 2 * r20 > m as i64 { r20 - m as i64 } else { r20 };
-        Self { m: m as f64, inv: 1.0 / m as f64, c31: ((1u64 << 31) % m) as f64, m32: m as f32, inv32: 1.0 / m as f32, r20: r20 as f32 }
+        // |sym(2^8j mod m)| <= 127 for odd m <= 255; for m = 256 they are 1, 0, .., 0.
+        let sym = |e: u32| {
+            let r = ((1u128 << e) % m as u128) as i64;
+            if 2 * r > m as i64 { r - m as i64 } else { r }
+        };
+        let pack = |j0: u32| (0..4).fold(0u32, |acc, j| acc | ((sym(8 * (j0 + j)) as i8 as u8 as u32) << (8 * j))) as i32;
+        Self {
+            m: m as f64,
+            inv: 1.0 / m as f64,
+            c31: ((1u64 << 31) % m) as f64,
+            m32: m as f32,
+            inv32: 1.0 / m as f32,
+            r20: r20 as f32,
+            rlo: pack(0),
+            rhi: pack(4),
+            c62: -(((1u64 << 62) % m) as i32),
+        }
     }
 }
 
@@ -160,9 +181,105 @@ fn sym_mod(x: f64, mc: &ModC) -> f64 {
     x - (x * mc.inv).round_ties_even() * mc.m
 }
 
+/// Symmetric int8 residues of the integers u - 2^62, u = hi * 2^32 + lo (see
+/// `split_u`), for a block of 16k values.
+///
+/// u mod m = sum_j byte_j(u) (2^8j mod m): two VNNI `vpdpbusd` (unsigned bytes
+/// of u times the signed residues of 2^8j, four products per lane) give
+/// t = -(2^62 mod m) + sum_j byte_j r_j, an integer with |t| < 2^18, congruent to
+/// u - 2^62. Then r = t - round(t / m) m in f32, with the magic constant
+/// M = 1.5 * 2^23 (float spacing 1 in [2^23, 2^24)) in place of conversions:
+/// - the accumulator starts at bits(M) - (2^62 mod m), so the integer sum
+///   reinterpreted as f32 is M + t exactly (|t| < 2^22);
+/// - fma(t, 1/m, M) rounds t / m to the nearest integer (ties to even) and adds
+///   M; the computed quotient is off by at most |t/m| 2^-24 < 2^-6 / m from the
+///   exact one, below the 1/(2m) margin for odd m (exact for m = 256);
+/// - M + t - q m = M + r is exact, and the low byte of its bits is r mod 256.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl,avx512vnni")]
+unsafe fn residues(lo: &[u32], hi: &[u32], mc: &ModC, out: &mut [i8]) {
+    use std::arch::x86_64::*;
+    assert!(lo.len().is_multiple_of(16) && hi.len() >= lo.len() && out.len() >= lo.len());
+    const MAGIC: f32 = 12582912.0; // 1.5 * 2^23
+    let (rlo, rhi) = (_mm512_set1_epi32(mc.rlo), _mm512_set1_epi32(mc.rhi));
+    let c = _mm512_set1_epi32(MAGIC.to_bits() as i32 + mc.c62);
+    let (m, inv, magic) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32), _mm512_set1_ps(MAGIC));
+    for i in (0..lo.len()).step_by(16) {
+        unsafe {
+            let a = _mm512_loadu_si512(lo.as_ptr().add(i).cast());
+            let b = _mm512_loadu_si512(hi.as_ptr().add(i).cast());
+            let xm = _mm512_castsi512_ps(_mm512_dpbusd_epi32(_mm512_dpbusd_epi32(c, a, rlo), b, rhi)); // M + t
+            let qm = _mm512_fmadd_ps(_mm512_sub_ps(xm, magic), inv, magic); // M + q
+            let rm = _mm512_fnmadd_ps(_mm512_sub_ps(qm, magic), m, xm); // M + r
+            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm512_cvtepi32_epi8(_mm512_castps_si512(rm)));
+        }
+    }
+}
+
+/// `residues` with conversions and `vrndscaleps` (the first version), for `bench_residues`.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl,avx512vnni")]
+unsafe fn residues_cvt(lo: &[u32], hi: &[u32], mc: &ModC, out: &mut [i8]) {
+    use std::arch::x86_64::*;
+    let (rlo, rhi, c) = (_mm512_set1_epi32(mc.rlo), _mm512_set1_epi32(mc.rhi), _mm512_set1_epi32(mc.c62));
+    let (m, inv) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32));
+    for i in (0..lo.len()).step_by(16) {
+        unsafe {
+            let a = _mm512_loadu_si512(lo.as_ptr().add(i).cast());
+            let b = _mm512_loadu_si512(hi.as_ptr().add(i).cast());
+            let x = _mm512_cvtepi32_ps(_mm512_dpbusd_epi32(_mm512_dpbusd_epi32(c, a, rlo), b, rhi));
+            let q = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm512_mul_ps(x, inv));
+            let r = _mm512_cvttps_epi32(_mm512_fnmadd_ps(q, m, x));
+            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm512_cvtepi32_epi8(r));
+        }
+    }
+}
+
+/// ns per element and modulus of the residue step on L1-resident data (one
+/// 32 x 64 block, `nm` moduli): 0 = f64 (h * 2^31 + l), 1 = VNNI with
+/// conversions, 2 = VNNI with the magic constant (used).
+pub fn bench_residues(nm: usize, variant: usize) -> f64 {
+    let crt = Crt::new(nm);
+    let mods: Vec<ModC> = crt.m.iter().map(|&x| ModC::new(x)).collect();
+    let x: Vec<f64> = (0..2048).map(|i| ((i as f64 * 0.618034).fract() - 0.5) * 2f64.powi(50)).collect();
+    let (mut h, mut l) = (x.clone(), vec![0.0; 2048]);
+    let (mut lo, mut hi) = (vec![0u32; 2048], vec![0u32; 2048]);
+    unsafe {
+        split(&mut h, &mut l);
+        split_u(&x, &mut lo, &mut hi);
+    }
+    let mut out = vec![0i8; 2048 * nm];
+    let reps = 20000;
+    let mut best = f64::INFINITY;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..reps {
+            for (mi, mc) in mods.iter().enumerate() {
+                let o = &mut out[mi * 2048..][..2048];
+                unsafe {
+                    match variant {
+                        0 => residues_f64(&h, &l, mc, o),
+                        1 => residues_cvt(&lo, &hi, mc, o),
+                        _ => residues(&lo, &hi, mc, o),
+                    }
+                }
+            }
+            std::hint::black_box(&mut out);
+        }
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    best * 1e9 / (reps * 2048 * nm) as f64
+}
+
+/// x -> u = trunc(x) + 2^62 as lo = u mod 2^32, hi = u >> 32 (0 <= u <= 2^63).
+/// Requires finite |x| <= 2^62 (guaranteed by the scaling).
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn split_u(x: &[f64], lo: &mut [u32], hi: &mut [u32]) {
+    assert!(x.len().is_multiple_of(8) && lo.len() >= x.len() && hi.len() >= x.len());
+    unsafe { split_u8(x.as_ptr(), 1.0, lo.as_mut_ptr(), hi.as_mut_ptr(), x.len()) };
+}
+
 /// Symmetric int8 residues of x = h * 2^31 + l for a block of values.
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-unsafe fn residues(h: &[f64], l: &[f64], mc: &ModC, out: &mut [i8]) {
+unsafe fn residues_f64(h: &[f64], l: &[f64], mc: &ModC, out: &mut [i8]) {
     for ((o, &h), &l) in out.iter_mut().zip(h).zip(l) {
         let r = sym_mod(h * mc.c31 + l, mc); // |h * c31 + l| < 2^40: exact
         // The unchecked conversion vectorizes (cvttpd2dq + vpmovdb), `as` did not.
@@ -212,16 +329,17 @@ unsafe fn row_sq_avx512(a: &[f64], lda: usize, i0: usize, rows: usize, k: usize)
     nrm
 }
 
-/// Sum of squares with 8 independent partial sums (a plain `.sum()` is one serial
-/// dependency chain: ~4 cycles per element).
+/// Sum of squares with 32 independent partial sums: four vector accumulators,
+/// since one (8 lanes) is a chain of dependent FMAs (4 cycles per 8 elements).
+/// A plain `.sum()` is one serial chain: ~4 cycles per element.
 pub(crate) fn sum_sq(x: &[f64]) -> f64 {
     unsafe { sum_sq_avx512(x) }
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
 unsafe fn sum_sq_avx512(x: &[f64]) -> f64 {
-    let mut acc = [0.0f64; 8];
-    let mut it = x.chunks_exact(8);
+    let mut acc = [0.0f64; 32];
+    let mut it = x.chunks_exact(32);
     for c in &mut it {
         for (s, &v) in acc.iter_mut().zip(c) {
             *s += v * v;
@@ -266,6 +384,71 @@ unsafe fn gather_a(a: &[f64], lda: usize, scale: &[f64; 32], h: &mut [f64]) {
                     _mm512_storeu_pd(hp.add((i0 + e + 4) * 64 + kk0), _mm512_permutex2var_pd(p, hi4, q));
                 }
             }
+        }
+    }
+}
+
+/// `gather_a` without scaling (h[i * 64 + kk] = a[i + kk * lda]), adding the
+/// squares of each row to nrm[i] in the order of kk, as `row_sq` does (`*v += x * x`,
+/// not fused), so a strip's norms come out of the same pass as its transpose.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn gather_a_nrm(a: &[f64], lda: usize, h: &mut [f64], nrm: &mut [f64; 32]) {
+    use std::arch::x86_64::*;
+    assert!(a.len() >= 63 * lda + 32 && h.len() >= 2048);
+    let (ap, hp) = (a.as_ptr(), h.as_mut_ptr());
+    let lo2 = _mm512_setr_epi64(0, 1, 8, 9, 4, 5, 12, 13);
+    let hi2 = _mm512_setr_epi64(2, 3, 10, 11, 6, 7, 14, 15);
+    let lo4 = _mm512_setr_epi64(0, 1, 2, 3, 8, 9, 10, 11);
+    let hi4 = _mm512_setr_epi64(4, 5, 6, 7, 12, 13, 14, 15);
+    for i0 in (0..32).step_by(8) {
+        let mut acc = unsafe { _mm512_loadu_pd(nrm.as_ptr().add(i0)) };
+        for kk0 in (0..64).step_by(8) {
+            let r: [__m512d; 8] = std::array::from_fn(|c| unsafe { _mm512_loadu_pd(ap.add(i0 + (kk0 + c) * lda)) });
+            for x in &r {
+                acc = _mm512_add_pd(acc, _mm512_mul_pd(*x, *x));
+            }
+            let t: [__m512d; 8] = std::array::from_fn(|x| {
+                let (p, q) = (r[x & !1], r[x | 1]);
+                if x % 2 == 0 { _mm512_unpacklo_pd(p, q) } else { _mm512_unpackhi_pd(p, q) }
+            });
+            let u: [__m512d; 8] = std::array::from_fn(|x| {
+                let g = (x / 4) * 4;
+                let e = x % 4;
+                let (p, q) = (t[g + (e & 1)], t[g + 2 + (e & 1)]);
+                if e < 2 { _mm512_permutex2var_pd(p, lo2, q) } else { _mm512_permutex2var_pd(p, hi2, q) }
+            });
+            for e in 0..4 {
+                let (p, q) = (u[e], u[4 + e]);
+                unsafe {
+                    _mm512_storeu_pd(hp.add((i0 + e) * 64 + kk0), _mm512_permutex2var_pd(p, lo4, q));
+                    _mm512_storeu_pd(hp.add((i0 + e + 4) * 64 + kk0), _mm512_permutex2var_pd(p, hi4, q));
+                }
+            }
+        }
+        unsafe { _mm512_storeu_pd(nrm.as_mut_ptr().add(i0), acc) };
+    }
+}
+
+/// `split_u` of a 32 x 64 A block (h[i * 64 + kk]) scaled per row: x = h * scale[i].
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn split_u_rows(h: &[f64], scale: &[f64; 32], lo: &mut [u32], hi: &mut [u32]) {
+    assert!(h.len() >= 2048 && lo.len() >= 2048 && hi.len() >= 2048);
+    for (i, &s) in scale.iter().enumerate() {
+        unsafe { split_u8(h.as_ptr().add(i * 64), s, lo.as_mut_ptr().add(i * 64), hi.as_mut_ptr().add(i * 64), 64) };
+    }
+}
+
+/// u = trunc(x * s) + 2^62 split into 32-bit halves, n a multiple of 8.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+#[inline]
+unsafe fn split_u8(x: *const f64, s: f64, lo: *mut u32, hi: *mut u32, n: usize) {
+    use std::arch::x86_64::*;
+    let (sc, off) = (_mm512_set1_pd(s), _mm512_set1_epi64(1 << 62));
+    for j in (0..n).step_by(8) {
+        unsafe {
+            let u = _mm512_add_epi64(_mm512_cvttpd_epi64(_mm512_mul_pd(_mm512_loadu_pd(x.add(j)), sc)), off);
+            _mm256_storeu_si256(lo.add(j).cast(), _mm512_cvtepi64_epi32(u));
+            _mm256_storeu_si256(hi.add(j).cast(), _mm512_cvtepi64_epi32(_mm512_srli_epi64::<32>(u)));
         }
     }
 }
@@ -408,6 +591,8 @@ impl Ozaki {
             assert!(ea.len() >= m && eb.len() >= n);
         }
         assert!(amx::available(), "AMX not available");
+        // The residue step uses AVX512-VNNI (every AMX processor has it).
+        assert!(std::is_x86_feature_detected!("avx512vnni"), "AVX512-VNNI not available");
         assert!(k < (1 << 17), "int32 accumulation is exact only for k < 2^17");
         assert!(cfg.mb % 32 == 0 && cfg.nb % 32 == 0 && cfg.kc % 64 == 0 && cfg.mb > 0 && cfg.nb > 0 && cfg.kc > 0);
         if m == 0 || n == 0 {
@@ -435,13 +620,43 @@ impl Ozaki {
             let next = AtomicUsize::new(0);
             on_threads(threads, || {
                 let mut h = vec![0.0f64; 2048];
-                let mut l = vec![0.0f64; 2048];
+                let (mut ulo, mut uhi) = (vec![0u32; 2048], vec![0u32; 2048]);
+                // A strip transposed (unscaled), for the one-pass path.
+                let mut hs = vec![0.0f64; if m >= 32 && k.is_multiple_of(64) { kt * 2048 } else { 0 }];
                 loop {
                     let task = next.fetch_add(1, Relaxed);
                     if task >= mp + np {
                         break;
                     }
-                    if task < mp {
+                    if task < mp && m - task * 32 >= 32 && k.is_multiple_of(64) {
+                        // A rows 32*rp .. (a full strip): one strided pass over A that
+                        // transposes the strip's blocks into `hs` and sums the row
+                        // squares; then scale (powers of 2, exact) and residues from
+                        // `hs`. Reading the strip twice (norms, then gather) touched a
+                        // new 4 KiB page per column twice.
+                        let rp = task;
+                        let mut nrm = [0.0f64; 32];
+                        for t in 0..kt {
+                            unsafe { gather_a_nrm(&a[rp * 32 + t * 64 * lda..], lda, &mut hs[t * 2048..][..2048], &mut nrm) };
+                        }
+                        let mut scale = [0.0f64; 32];
+                        for i in 0..32 {
+                            let ce = match exps {
+                                Some((ea, _)) => ea[rp * 32 + i],
+                                None => norm_exp(nrm[i]),
+                            };
+                            let s = ce.map_or(0, |c| crt.e - c);
+                            scale[i] = pow2(s);
+                            unsafe { *sa.get().add(rp * 32 + i) = pow2(-s) };
+                        }
+                        for t in 0..kt {
+                            unsafe { split_u_rows(&hs[t * 2048..][..2048], &scale, &mut ulo, &mut uhi) };
+                            for (mi, mc) in mods.iter().enumerate() {
+                                let dst = unsafe { std::slice::from_raw_parts_mut(ap.get().add(mi * a_mod + (rp * kt + t) * 2048), 2048) };
+                                unsafe { residues(&ulo, &uhi, mc, dst) };
+                            }
+                        }
+                    } else if task < mp {
                         // A rows 32*rp .. : row norms, scale, then each 32x64 block.
                         let rp = task;
                         let rows = 32.min(m - rp * 32);
@@ -462,10 +677,10 @@ impl Ozaki {
                             } else {
                                 gather_a_edge(a, lda, rp, t, rows, k, &scale, &mut h);
                             }
-                            unsafe { split(&mut h, &mut l) };
+                            unsafe { split_u(&h, &mut ulo, &mut uhi) };
                             for (mi, mc) in mods.iter().enumerate() {
                                 let dst = unsafe { std::slice::from_raw_parts_mut(ap.get().add(mi * a_mod + (rp * kt + t) * 2048), 2048) };
-                                unsafe { residues(&h, &l, mc, dst) };
+                                unsafe { residues(&ulo, &uhi, mc, dst) };
                             }
                         }
                     } else {
@@ -489,10 +704,10 @@ impl Ozaki {
                             } else {
                                 gather_b_edge(b, ldb, cp, t, cols, k, &scale, &mut h);
                             }
-                            unsafe { split(&mut h, &mut l) };
+                            unsafe { split_u(&h, &mut ulo, &mut uhi) };
                             for (mi, mc) in mods.iter().enumerate() {
                                 let dst = unsafe { std::slice::from_raw_parts_mut(bp.get().add(mi * b_mod + (cp * kt + t) * 2048), 2048) };
-                                unsafe { residues(&h, &l, mc, dst) };
+                                unsafe { residues(&ulo, &uhi, mc, dst) };
                             }
                         }
                     }
@@ -635,13 +850,15 @@ impl Ozaki {
 /// In f32, 16 lanes (twice the f64 width): y = hi 2^20 + lo with |hi| <= 2^11
 /// and 0 <= lo < 2^20, so x = hi r20 + lo (+ out) is an integer below 2^20.3
 /// in magnitude, exact in f32 and congruent to Y. The computed x / m is off by
-/// at most |x/m| 2^-23 < 2^-2.7 / m, less than the 1/(2m) distance of x / m
+/// at most |x/m| 2^-24 < 2^-3.7 / m, less than the 1/(2m) distance of x / m
 /// from a half-integer for odd m (for m = 256, 1/m and the product are exact).
+/// The rounding is fma(x, 1/m, M) - M with M = 1.5 * 2^23 (see `residues`).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
 unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8], add: bool) {
     use std::arch::x86_64::*;
     let n = acc.len().min(out.len());
     let (m, inv, r20) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32), _mm512_set1_ps(mc.r20));
+    let magic = _mm512_set1_ps(12582912.0); // 1.5 * 2^23
     let mask = _mm512_set1_epi32((1 << 20) - 1);
     let mut i = 0;
     while i + 16 <= n {
@@ -654,7 +871,7 @@ unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8], add: bool) {
                 let prev = _mm_loadu_si128(out.as_ptr().add(i).cast());
                 x = _mm512_add_ps(x, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(prev)));
             }
-            let q = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm512_mul_ps(x, inv));
+            let q = _mm512_sub_ps(_mm512_fmadd_ps(x, inv, magic), magic);
             let r = _mm512_cvttps_epi32(_mm512_fnmadd_ps(q, m, x));
             _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm512_cvtepi32_epi8(r));
         }
@@ -810,6 +1027,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn residues_are_exact_up_to_2_62() {
+        if !(std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512vnni")) {
+            return;
+        }
+        let p62 = 2f64.powi(62);
+        let mut x: Vec<f64> = vec![p62, -p62, p62 - 1024.0, -p62 + 1024.0, 0.0, 1.0, -1.0, 127.0, -128.0, 255.0, -256.0, 2f64.powi(32), -2f64.powi(32) - 1.0];
+        let mut s = 0x243f6a8885a308d3u64;
+        while x.len() < 2048 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let e = (s % 63) as i32;
+            x.push(((s >> 11) as f64 / 2f64.powi(53) - 0.5) * 2f64.powi(e + 1));
+        }
+        let scale = [1.0f64; 32];
+        let (mut lo, mut hi) = (vec![0u32; 2048], vec![0u32; 2048]);
+        let (mut lo2, mut hi2) = (vec![0u32; 2048], vec![0u32; 2048]);
+        unsafe {
+            split_u(&x, &mut lo, &mut hi);
+            split_u_rows(&x, &scale, &mut lo2, &mut hi2);
+        }
+        assert_eq!((&lo, &hi), (&lo2, &hi2));
+        for &m in &Crt::new(MAX_MODULI).m {
+            let mc = ModC::new(m);
+            let mut out = vec![0i8; 2048];
+            unsafe { residues(&lo, &hi, &mc, &mut out) };
+            for (i, &v) in x.iter().enumerate() {
+                let want = v.trunc() as i128;
+                let r = out[i] as i128;
+                assert_eq!((r - want).rem_euclid(m as i128), 0, "m={m} x={v}");
+                assert!(r.abs() <= m as i128 / 2, "m={m} r={r}");
+            }
+        }
+    }
+
+    #[test]
     fn reduce_is_exact_over_i32() {
         if !(std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw")) {
             return;
@@ -821,7 +1074,7 @@ mod tests {
             x ^= x >> 7;
             x ^= x << 17;
             // Mix full-range values with small ones (near the half-integer cases).
-            acc.push(if acc.len() % 2 == 0 { x as i32 } else { (x as i32) >> 20 });
+            acc.push(if acc.len().is_multiple_of(2) { x as i32 } else { (x as i32) >> 20 });
         }
         for &m in &Crt::new(MAX_MODULI).m {
             let mc = ModC::new(m);

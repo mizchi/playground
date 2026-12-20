@@ -677,6 +677,13 @@ fn main() {
                 println!("N={nm}: {a:.2} ns/element (stride 64 KiB), {b:.2} ns/element (stride padded by 256 B)");
             }
         }
+        Some("residues") => {
+            // bench residues: the per-modulus residue step on L1-resident data.
+            for _ in 0..3 {
+                let v: Vec<String> = (0..3).map(|k| format!("{:.3}", ozaki::ozaki::bench_residues(14, k))).collect();
+                println!("ns per element and modulus: f64 {} / VNNI + conversions {} / VNNI + magic constant {}", v[0], v[1], v[2]);
+            }
+        }
         Some("prep") => {
             // bench prep <n>: prep wall time (1 thread) against the number of moduli,
             // to separate the per-modulus residue cost from scaling and gathering.
