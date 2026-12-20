@@ -263,56 +263,180 @@ pub fn search_bench(n: u64, queries: u64) -> (r: u64)
 }
 
 // ---------------------------------------------------------------------------
-// 5. Lean の Array.qsort と同じ手順の quicksort (安全性と停止性のみ)
+// 5. Lean の Array.qsort と同じ手順の quicksort。
+//    結果が整列していて、元の列の並べ替え (多重集合が同じ) であることまで証明する。
 
-fn swap(a: &mut Vec<u64>, i: usize, j: usize)
-    requires
-        i < old(a).len(),
-        j < old(a).len(),
+/// s[lo..=hi] が整列している。
+pub open spec fn sorted_between(s: Seq<u64>, lo: int, hi: int) -> bool {
+    forall|i: int, j: int| lo <= i <= j <= hi ==> #[trigger] s[i] <= #[trigger] s[j]
+}
+
+/// 値 v が s[lo..=hi] のどこかにある。
+pub open spec fn occurs_in(s: Seq<u64>, v: u64, lo: int, hi: int) -> bool {
+    exists|j: int| lo <= j <= hi && #[trigger] s[j] == v
+}
+
+/// s2 は s1 の [lo, hi] の中だけを並べ替えたもの。
+/// 多重集合が同じで、範囲の外は変わらず、範囲の中の値はどれも元の範囲の中にあった。
+pub open spec fn rearranged(s1: Seq<u64>, s2: Seq<u64>, lo: int, hi: int) -> bool {
+    &&& s2.len() == s1.len()
+    &&& s2.to_multiset() == s1.to_multiset()
+    &&& forall|t: int| 0 <= t < s1.len() && !(lo <= t <= hi) ==> #[trigger] s2[t] == s1[t]
+    &&& forall|t: int| lo <= t <= hi ==> occurs_in(s1, #[trigger] s2[t], lo, hi)
+}
+
+proof fn lemma_rearranged_refl(s: Seq<u64>, lo: int, hi: int)
     ensures
-        final(a).len() == old(a).len(),
+        rearranged(s, s, lo, hi),
 {
+    assert forall|t: int| lo <= t <= hi implies occurs_in(s, #[trigger] s[t], lo, hi) by {
+        assert(s[t] == s[t]);
+    }
+}
+
+proof fn lemma_rearranged_trans(s1: Seq<u64>, s2: Seq<u64>, s3: Seq<u64>, lo: int, hi: int)
+    requires
+        rearranged(s1, s2, lo, hi),
+        rearranged(s2, s3, lo, hi),
+    ensures
+        rearranged(s1, s3, lo, hi),
+{
+    assert forall|t: int| lo <= t <= hi implies occurs_in(s1, #[trigger] s3[t], lo, hi) by {
+        let j = choose|j: int| lo <= j <= hi && #[trigger] s2[j] == s3[t];
+        assert(occurs_in(s1, s2[j], lo, hi));
+    }
+}
+
+/// 狭い範囲での並べ替えは、それを含む広い範囲での並べ替えでもある。
+proof fn lemma_rearranged_widen(s1: Seq<u64>, s2: Seq<u64>, lo: int, hi: int, lo2: int, hi2: int)
+    requires
+        rearranged(s1, s2, lo, hi),
+        0 <= lo2 <= lo,
+        hi <= hi2 < s1.len(),
+    ensures
+        rearranged(s1, s2, lo2, hi2),
+{
+    assert forall|t: int| lo2 <= t <= hi2 implies occurs_in(s1, #[trigger] s2[t], lo2, hi2) by {
+        if lo <= t <= hi {
+            let j = choose|j: int| lo <= j <= hi && #[trigger] s1[j] == s2[t];
+            assert(s1[j] == s2[t]);
+        } else {
+            assert(s1[t] == s2[t]);
+        }
+    }
+}
+
+proof fn lemma_swap_rearranged(s: Seq<u64>, i: int, j: int, lo: int, hi: int)
+    requires
+        0 <= lo <= i <= hi,
+        lo <= j <= hi,
+        hi < s.len(),
+    ensures
+        rearranged(s, s.update(i, s[j]).update(j, s[i]), lo, hi),
+{
+    broadcast use vstd::seq_lib::to_multiset_update, vstd::multiset::group_multiset_properties;
+
+    let s1 = s.update(i, s[j]);
+    let s2 = s1.update(j, s[i]);
+    s.to_multiset_ensures();
+    assert(s.contains(s[i]));
+    assert(s1.to_multiset() == s.to_multiset().insert(s[j]).remove(s[i]));
+    assert(s2.to_multiset() == s1.to_multiset().insert(s[i]).remove(s1[j]));
+    assert(s2.to_multiset() =~= s.to_multiset());
+    assert forall|t: int| lo <= t <= hi implies occurs_in(s, #[trigger] s2[t], lo, hi) by {
+        if t == j {
+            assert(s[i] == s2[t]);
+        } else if t == i {
+            assert(s[j] == s2[t]);
+        } else {
+            assert(s[t] == s2[t]);
+        }
+    }
+}
+
+/// a[i] と a[j] を入れ替える。`s0` / `lo` / `hi` は証明のためだけの引数で、実行時には消える。
+fn swap(
+    a: &mut Vec<u64>,
+    i: usize,
+    j: usize,
+    Ghost(s0): Ghost<Seq<u64>>,
+    Ghost(lo): Ghost<int>,
+    Ghost(hi): Ghost<int>,
+)
+    requires
+        0 <= lo <= i <= hi,
+        lo <= j <= hi,
+        hi < old(a).len(),
+        rearranged(s0, old(a)@, lo, hi),
+    ensures
+        final(a)@ == old(a)@.update(i as int, old(a)@[j as int]).update(j as int, old(a)@[i as int]),
+        rearranged(s0, final(a)@, lo, hi),
+{
+    let ghost before = a@;
     let t = a[i];
     let u = a[j];
     a.set(i, u);
     a.set(j, t);
+    proof {
+        lemma_swap_rearranged(before, i as int, j as int, lo, hi);
+        lemma_rearranged_trans(s0, before, a@, lo, hi);
+    }
 }
 
-/// 軸を a[hi] に置いて分割し、軸の最終位置を返す。
+/// 3 つの中央値を軸として a[hi] に置き、分割して、軸の最終位置 m を返す。
+/// m < hi になる (a[mid] は軸以上なので、軸より小さい側が [lo, hi) 全体になることはない)。
 fn partition(a: &mut Vec<u64>, lo: usize, hi: usize) -> (m: usize)
     requires
         lo < hi < old(a).len(),
     ensures
-        final(a).len() == old(a).len(),
-        lo <= m <= hi,
+        rearranged(old(a)@, final(a)@, lo as int, hi as int),
+        lo <= m < hi,
+        forall|t: int| lo <= t < m ==> #[trigger] final(a)@[t] < final(a)@[m as int],
+        forall|t: int| m < t <= hi ==> #[trigger] final(a)@[t] >= final(a)@[m as int],
 {
+    let ghost s0 = a@;
+    let ghost l = lo as int;
+    let ghost h = hi as int;
+    proof {
+        lemma_rearranged_refl(s0, l, h);
+    }
     let mid = lo + (hi - lo) / 2;
     if a[mid] < a[lo] {
-        swap(a, lo, mid);
+        swap(a, lo, mid, Ghost(s0), Ghost(l), Ghost(h));
     }
     if a[hi] < a[lo] {
-        swap(a, lo, hi);
+        swap(a, lo, hi, Ghost(s0), Ghost(l), Ghost(h));
     }
     if a[mid] < a[hi] {
-        swap(a, mid, hi);
+        swap(a, mid, hi, Ghost(s0), Ghost(l), Ghost(h));
     }
+    let ghost s1 = a@;
     let pivot = a[hi];
     let mut i = lo;
     let mut k = lo;
     while k < hi
         invariant
             lo <= i <= k <= hi,
+            lo <= mid < hi,
             hi < a.len(),
-            a.len() == old(a).len(),
+            l == lo,
+            h == hi,
+            rearranged(s0, a@, l, h),
+            a@[hi as int] == pivot,
+            s1[mid as int] >= pivot,
+            forall|t: int| k <= t < hi ==> #[trigger] a@[t] == s1[t],
+            k > mid ==> i < k,
+            forall|t: int| lo <= t < i ==> #[trigger] a@[t] < pivot,
+            forall|t: int| i <= t < k ==> #[trigger] a@[t] >= pivot,
         decreases hi - k,
     {
         if a[k] < pivot {
-            swap(a, i, k);
+            swap(a, i, k, Ghost(s0), Ghost(l), Ghost(h));
             i = i + 1;
         }
         k = k + 1;
     }
-    swap(a, i, hi);
+    swap(a, i, hi, Ghost(s0), Ghost(l), Ghost(h));
     i
 }
 
@@ -320,18 +444,67 @@ fn qsort(a: &mut Vec<u64>, lo: usize, hi: usize)
     requires
         lo <= hi < old(a).len(),
     ensures
-        final(a).len() == old(a).len(),
+        rearranged(old(a)@, final(a)@, lo as int, hi as int),
+        sorted_between(final(a)@, lo as int, hi as int),
     decreases hi - lo,
 {
+    let ghost s0 = a@;
     if lo >= hi {
+        proof {
+            lemma_rearranged_refl(s0, lo as int, hi as int);
+        }
         return;
     }
     let m = partition(a, lo, hi);
+    let ghost s1 = a@;
     if m >= hi {
+        // partition は m < hi を保証するので、ここには来ない。Lean の qsort と同じ形にするために残す。
         return;
     }
     qsort(a, lo, m);
+    let ghost s2 = a@;
     qsort(a, m + 1, hi);
+    let ghost s3 = a@;
+    proof {
+        let p = s1[m as int];
+        // 左半分 [lo, m] の値はどれも軸以下。
+        assert forall|t: int| lo <= t <= m implies #[trigger] s2[t] <= p by {
+            let j = choose|j: int| lo <= j <= m && #[trigger] s1[j] == s2[t];
+            assert(s1[j] == s2[t]);
+        }
+        // 右半分 [m + 1, hi] の値はどれも軸以上。
+        assert forall|t: int| m + 1 <= t <= hi implies #[trigger] s3[t] >= p by {
+            let j = choose|j: int| m + 1 <= j <= hi && #[trigger] s2[j] == s3[t];
+            assert(s2[j] == s3[t]);
+            assert(s2[j] == s1[j]);
+        }
+        assert forall|i: int, j: int| lo <= i <= j <= hi implies #[trigger] s3[i] <= #[trigger] s3[j] by {
+            if j <= m {
+                assert(s3[i] == s2[i] && s3[j] == s2[j]);
+            } else if i > m {
+            } else {
+                assert(s3[i] == s2[i]);
+                assert(s2[i] <= p);
+            }
+        }
+        lemma_rearranged_widen(s1, s2, lo as int, m as int, lo as int, hi as int);
+        lemma_rearranged_widen(s2, s3, m + 1, hi as int, lo as int, hi as int);
+        lemma_rearranged_trans(s0, s1, s2, lo as int, hi as int);
+        lemma_rearranged_trans(s0, s2, s3, lo as int, hi as int);
+    }
+}
+
+/// 整列し、元の列の並べ替えであることを保証する。
+fn quicksort(a: &mut Vec<u64>)
+    ensures
+        sorted(final(a)@),
+        final(a)@.to_multiset() == old(a)@.to_multiset(),
+{
+    if a.len() == 0 {
+        return;
+    }
+    let hi = a.len() - 1;
+    qsort(a, 0, hi);
 }
 
 pub fn sort_bench(n: u64) -> (r: u64)
@@ -351,8 +524,7 @@ pub fn sort_bench(n: u64) -> (r: u64)
         a.push(x);
         i = i + 1;
     }
-    let hi = a.len() - 1;
-    qsort(&mut a, 0, hi);
+    quicksort(&mut a);
     let mut acc: u64 = 0;
     let mut k: usize = 0;
     while k < a.len()
