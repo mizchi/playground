@@ -108,8 +108,8 @@ Rust を選ぶ理由は次の 3 つ。
 ## 次の実験候補 (このコンテナ: Xeon、AVX-512 + AMX あり、GPU なし)
 
 1. **Rust による BLIS 流 DGEMM/SGEMM**。AVX-512 マイクロカーネル + packing を書き、OpenBLAS と faer に対して GFLOPS を比べる。 → [`dgemm/`](dgemm/README.md) で実施。1 スレッドでは n ≤ 2048 で faer・OpenBLAS とほぼ同等 (小行列は packing なし経路で上回る)。大きい n では OpenBLAS に 0.8〜0.95 倍。マルチスレッドは専用スレッドプールに替えて、rayon 版の 1.2〜1.9 倍、OpenBLAS と同等 (中規模) 〜 0.85 倍 (大きい n)。
-2. **AMX BF16/INT8 GEMM マイクロカーネル**を Rust の intrinsics かインライン asm で書く。
-3. **CPU 版 Ozaki DGEMM**: AMX-INT8 で FP64 GEMM をエミュレートし、ネイティブ AVX-512 FP64 と速度・精度を比べる。GPU 論文の発想を CPU の行列ユニットで試す。
+2. **AMX BF16/INT8 GEMM マイクロカーネル**を Rust の intrinsics かインライン asm で書く。 → INT8 版を [`ozaki/`](ozaki/README.md) の `src/amx.rs` で実施 (stable のインライン asm)。L1 に載るとピークの 82%、L2 からは 55% 前後。
+3. **CPU 版 Ozaki DGEMM**: AMX-INT8 で FP64 GEMM をエミュレートし、ネイティブ AVX-512 FP64 と速度・精度を比べる。GPU 論文の発想を CPU の行列ユニットで試す。 → [`ozaki/`](ozaki/README.md) で実施。4 スレッド、n=4096 で N=14 (log2 M = 110) がネイティブの 1.2 倍。小さい n や 1 スレッドでは前処理と後処理が重く、0.3〜0.7 倍。精度は指数の幅が狭い入力なら N=15 でネイティブ並みだが、幅が広い入力 (phi=4) では N=16 でも 3 桁悪い。
 4. **マイクロカーネル生成器**: タイル形状と ISA を入力に Rust コードを吐く小さな generator。1 の手書き版と性能を比べる。
 5. (GPU 環境が使えれば) cutile-rs の GEMM と cuBLAS を比べる。cuda-oxide では pivot 探索などの補助カーネルを書く。
 

@@ -1,0 +1,18 @@
+[package]
+name = "ozaki"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Link the system OpenBLAS (libopenblas-dev) as a second native-FP64 baseline.
+openblas = []
+
+[dependencies]
+# Native FP64 baseline from the sibling crate of the same experiment.
+dgemm = { path = "../dgemm" }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+debug = 1
