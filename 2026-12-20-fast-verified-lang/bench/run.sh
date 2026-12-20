@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 3 つの実装をビルドして走らせ、Markdown の表を results.md に書く。
+# 4 つの実装をビルドして走らせ、Markdown の表を results.md に書く。
 # 使い方: ./run.sh [scale]   (scale は問題の大きさの倍率。既定 1)
+# Verus は VERUS (verus の実行ファイル) が指すものを使う。見つからなければ Verus は飛ばす。
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.elan/bin:$PATH"
@@ -8,12 +9,17 @@ scale="${1:-1}"
 
 (cd lean-native && lake build -q)
 (cd rust && cargo build -q --release)
+VERUS="${VERUS:-$(command -v verus || true)}"
+if [ -n "$VERUS" ]; then
+  ./verus/build.sh "$VERUS"
+fi
 
 raw=$(mktemp)
 {
   ./lean-native/.lake/build/bin/bench "$scale"
   ./rust/target/release/inlean "$scale"
   ./rust/target/release/hand "$scale"
+  if [ -n "$VERUS" ]; then ./verus/target/bench "$scale"; fi
 } | tee "$raw"
 
 python3 - "$raw" "$scale" > results.md <<'PY'
@@ -23,7 +29,7 @@ ms, val, names = {}, {}, []
 for impl, name, t, r in rows:
     ms[impl, name] = int(t); val.setdefault(name, set()).add(r)
     if name not in names: names.append(name)
-impls = ["lean-native", "inlean", "rust-hand"]
+impls = ["lean-native", "inlean", "verus", "rust-hand"]
 cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), platform.processor())
 print(f"scale = {sys.argv[2]}、10 回のうち最速 (ミリ秒)。括弧内は rust-hand (変種は元の題材の rust-hand) との比。CPU: {cpu}\n")
 print("| 題材 | " + " | ".join(impls) + " | 結果が一致 |")

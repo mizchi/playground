@@ -1,0 +1,171 @@
+# ベンチマーク: Lean 直接・inlean・Verus・手書き Rust
+
+## 目的
+
+同じ題材を 4 通りで書いて、速さと証明の手間を比べる。
+
+| 実装 | 中身 |
+|---|---|
+| `lean-native` | `lean/Bench.lean` を Lean 4.36.0 でそのままコンパイルしたもの (`lake build`) |
+| `inlean` | 同じ `lean/Bench.lean` を [inlean](https://docs.rs/inlean/latest/inlean/) 0.2.1 の `inlean::lean_file!` で Rust に変換したもの |
+| `verus` | 同じアルゴリズムを [Verus](https://github.com/verus-lang/verus) で書き、仕様と証明を付けたもの (`verus/bench.rs`) |
+| `rust-hand` | 同じアルゴリズムを、手で普通の Rust に書いたもの (基準) |
+
+問いは 2 つある。
+
+- inlean で Lean を Rust に変換すると、「Lean の出力は遅い」が解決するか。
+- Verus で証明を付けた Rust は、手書きの Rust と同じ速さか。証明にどれくらい手間がかかるか。
+
+## 題材
+
+すべての関数は仕事を最後までして、検算用の値を 1 つ返す。計測側との境界を越えるのは 1 回だけにしている。
+
+| 題材 | 内容 | 見たいもの |
+|---|---|---|
+| collatz | 1〜100 万の Collatz の手数の合計。64 ビット整数だけを使う | スカラーだけのコード |
+| sieve | 1000 万までのエラトステネスのふるい (Lean は `Array Bool`、Rust は `Vec<bool>`) | 配列の破壊的更新 |
+| sieve-bytes | 同じふるいを Lean の `ByteArray` で書いたもの | 要素を詰めた配列 |
+| sieve-vec | 同じふるいを inlean の `Vec UInt8` (Rust の `Vec`) で書いたもの。inlean のみ | Rust のコレクションを Lean から使う |
+| tree | 深さ 20 の二分木を作って合計し、捨てる。10 回 | ヒープ上の小さなオブジェクト |
+| search | 100 万要素の配列に 300 万回の二分探索 | 配列の読み出し |
+| search-vec | 同じ探索を inlean の `Vec UInt64` で書いたもの。inlean のみ | 箱に入れない配列 |
+| sort | 100 万個の乱数を、Lean の `Array.qsort` と同じ手順の quicksort で整列 | クロージャと多相 (Lean)、in-place 更新 |
+| sort-std | Rust の `sort_unstable`。rust-hand のみ | 参考 |
+
+## 各実装が証明していること
+
+| | Lean (lean-native と inlean で共通) | Verus |
+|---|---|---|
+| 停止性 | collatz の 2 つの関数 (`termination_by` と手で書いた証明)。そのほかは構造的再帰か、`for` で自明 | すべてのループと再帰 (`decreases`) |
+| 桁あふれ | 中点 `lo + (hi - lo) / 2` が `lo` 以上 `hi` 以下であることを `grind` で証明。ほかの `UInt64` の演算は剰余算として定義されているので、証明の対象にならない | **すべての算術が桁あふれしないこと** (既定で必須)。wrap させたいところは `wrapping_*` と明示した。collatz では、和が `1000 * n` 以下であることまで証明した |
+| 添字 | `a[i]!` は範囲外なら既定値を返すので、証明の対象にならない | すべての添字が範囲内であること (既定で必須) |
+| 関数の正しさ | なし | 二分探索の結果が lower bound であること (左はすべて `key` より小さく、右はすべて `key` 以上) |
+| 証明していないこと | ふるいの結果、ソートの結果、木の合計 | ふるいが素数を数えること、ソートの結果が整列した置換であること、木の合計の値 |
+
+Verus の `main` と計測部分は `verus!` の外にあり、検証しない。題材の関数の事前条件 (`n` の範囲など) も、`main` から呼ぶ所では確かめていない。
+
+## 動かし方
+
+Lean 4.36.0 (elan) と Rust 1.88 以上が要る。
+
+```bash
+elan toolchain install leanprover/lean4:v4.36.0
+```
+
+```bash
+./run.sh        # ビルドして走らせ、results.md に表を書く
+```
+
+```bash
+./run.sh 2      # 問題の大きさを 2 倍にする
+```
+
+Verus は、環境変数 `VERUS` が `verus` の実行ファイルを指していれば使う。指していなければ飛ばす。Z3 は `PATH` に置くか、`VERUS_Z3_PATH` で指す。
+
+```bash
+VERUS=/path/to/verus VERUS_Z3_PATH=/path/to/z3 ./run.sh
+```
+
+この環境では github.com のリリースをダウンロードできなかったので、Verus をソースからビルドした (2026-12-20 の main、`7c69201`)。手順は次のとおり。
+
+- Rust 1.100.1: `rust-toolchain.toml` が指定している。`rustup toolchain install` で入れる。
+- Z3 4.16.0: PyPI の `z3-solver==4.16.0.0` に入っている `z3` を `source/z3` に置く。
+- ビルド: `cargo install cargo-make` のあと、`source/` で `cargo make build` を実行する。vstd の検証を含めて約 7 分かかった。
+
+## 結果
+
+計測条件:
+
+- 4 コアの共有 VM (Intel Xeon 2.30GHz)
+- Rust 1.97 (`--release`, `codegen-units = 1`)
+- Verus は検証後に rustc 1.100.1 で `-C opt-level=3 -C codegen-units=1` を付けてコンパイルした
+- Lean 4.36.0 (`lake build` の既定)
+
+計測の方法:
+
+- 各題材を 10 回呼んだうちの最速値を取った。
+- `run.sh` を 6 回走らせた (Verus を入れる前に 3 回、入れた後に 3 回。Verus の列は後の 3 回だけ)。
+- 表には、rust-hand との時間の比の幅を示す。
+- 共有 VM なので、同じ題材でも回によって最大 2 倍ほどぶれた。
+- 結果の値は、すべての実装で一致した。
+
+| 題材 | lean-native | inlean | verus | rust-hand (ms) |
+|---|---:|---:|---:|---:|
+| collatz | 1.0〜1.1x | 1.0〜1.1x | 1.0〜1.1x | 138〜149 |
+| sieve | 3.5〜6.6x | 4.7〜7.3x | 0.9x | 31〜56 |
+| sieve-bytes | 1.3〜2.6x | 1.9〜3.6x | — | (sieve と比べた) |
+| sieve-vec | — | 6.2〜11.4x | — | (sieve と比べた) |
+| tree | 0.4〜0.5x | 0.5〜0.6x | 0.9〜1.0x | 503〜580 |
+| search | 1.9〜2.7x | 2.7〜4.0x | 0.9〜1.1x | 509〜636 |
+| search-vec | — | 1.2〜1.6x | — | (search と比べた) |
+| sort | 2.5〜2.8x | 3.2〜3.9x | 1.0x | 76〜79 |
+| sort-std | — | — | — | 0.2x (16〜19 ms) |
+
+最後に 1 回走らせたときの生の表は [results.md](results.md) にある。
+
+### 証明の手間 (Verus)
+
+- `verus!` の中は空行とコメントを除いて 321 行。そのうち 124 行が仕様と証明 (`requires` / `ensures` / `invariant` / `decreases` / `assert` / `spec fn`)。
+  - 同じ題材の手書き Rust は 136 行 (`main` を除く)。
+  - Verus 版は、反復子 (`map`, `fold`) の代わりに `while` で書いたので、実行部分も長くなっている。
+- 検証にかかる時間は約 1.2 秒 (28 項目)。
+- 最初に検証したときは 5 件のエラーが出た。どれも、手書きの Rust では黙って通っていた桁あふれと停止性の問題だった。
+  - collatz: 和の上界を示すには、不変条件に `i <= n + 1` が要った。
+  - ふるい: `j + step` と `i * i` が桁あふれしうる。`step` と `n` に上界を付け、`i * i` には非線形算術の補題 (`by (nonlinear_arith)`) を足した。
+  - ふるい: `n as usize` は、usize が 64 ビットだと宣言する (`global size_of usize == 8;`) まで、値が保たれることを示せなかった。
+  - ふるい: 内側のループの `decreases` は、`j` が `n` を飛び越える分を考えて `n + step - j` にした。
+- 二分探索の lower bound の証明は、整列の性質を 2 か所で使う `assert forall ... by` を足すだけで通った。
+
+## 分かったこと
+
+1. **スカラーだけのコードは、4 つとも同じ速さになる。**
+   - `UInt64` と、燃料つきの構造的再帰で書いた collatz は、どれも 1.0x だった。
+   - inlean が出す Rust は、`u64` の `loop` に `continue` を回す形になる。末尾再帰もループに直っている (`cargo rustc -- -Zunpretty=expanded` で確認した。要 `RUSTC_BOOTSTRAP=1`)。
+   - Lean 自身の C 出力も、この部分では十分に速い。つまり「Lean が遅い」のはスカラーのコードではない。
+2. **Verus は、すべての題材で手書きの Rust と同じ速さ (0.9〜1.1x)。**
+   - 仕様と証明はコンパイル時に消え、残るのは普通の Rust で、rustc がコンパイルする。
+   - 証明を付けても、実行時のコストは増えない。逆に、添字の範囲を証明しても境界検査が消えるわけではない。Verus は生成するコードを変えないので、`a[i]` の検査を残すか消すかは、手書きの Rust と同じく rustc 次第になる。
+3. **`Nat` と `Array` が絡むと、inlean は Lean と同じか、それより遅い。**
+   - inlean は Lean の中間表現を忠実に翻訳する。そのため、`Array` の要素は箱に入ったオブジェクト (`rt::Obj`) のままで、参照カウントの増減も `Nat` の演算も残る。
+   - `Array UInt64` の要素は 1 つずつ箱に入っているので、読むたびに箱を開ける (`rt::unbox_uint64`)。
+   - Lean のランタイムを C から Rust に移しただけなので、速さは Lean と同程度になる。lean-native と比べると、多くは 1.3〜1.9 倍の時間だった。
+4. **速さを決めるのは、コンパイラよりもデータの表現。**
+   - `Array Bool` を `ByteArray` に替えると、Lean では 2.5〜3 倍、inlean では 1.6〜2.6 倍速くなった。
+   - `Array UInt64` を inlean の `Vec UInt64` (Rust の `Vec<u64>` そのもの) に替えると、Rust の 1.2〜1.6 倍まで近づいた。
+   - ただし `Vec UInt8` のふるいは速くならなかった。添字が `Nat` なので、1 回の書き込みごとに `Nat` の比較・加算・参照カウント、さらに信頼する Rust 関数の呼び出しが入るからだ。
+5. **小さなオブジェクトをたくさん作るなら、Lean の方式が素朴な Rust に勝つ。**
+   - tree では、`Box` で書いた Rust と Verus より、Lean が約 2〜2.5 倍、inlean が 1.7〜2 倍速かった。
+   - Lean と inlean のランタイムは、スレッドごと・大きさごとに解放済みのブロックをつないだリストを持っている (inlean-runtime の `object.rs`)。Rust の `Box` は、毎回 glibc の `malloc` / `free` を呼ぶ。
+   - アリーナや別のアロケータを使った Rust は試していない。
+6. **Lean の多相の標準ライブラリ (`Array.qsort`) は 2.5〜3.9 倍遅い。**
+   - 同じ手順の Rust と比べた数字。
+   - Rust の `sort_unstable` は、その手書きの quicksort よりさらに 4〜5 倍速い。
+7. **桁あふれの扱いが、Lean と Verus で正反対。**
+   - Lean の `UInt64` は剰余算として定義されているので、wrap は仕様どおりの振る舞いになる。桁あふれを防ぎたければ、自分で定理を書く必要がある (中点の定理がその例)。
+   - Verus では、桁あふれしないことが既定の証明責務になる。wrap させたいところは、`wrapping_*` と書いて明示する。
+   - 「速いコードに証明を付ける」用途では、Verus の既定のほうが見落としが少ない。
+
+## 結論
+
+- **Verus は「Rust の速さのまま証明する」をそのまま満たした。** 速さは手書きの Rust と同じで、桁あふれ・添字・停止性は既定で証明させられる。関数の正しさ (ここでは二分探索) も、少ない注釈で示せた。
+  - 代償は注釈の量で、今回は実行コードの 6 割ほど。
+  - もう 1 つの代償は書き方の制約で、反復子より `while` と不変条件を使うことになった。
+- **inlean で速くなるのは、Lean の中で低水準のスタイルで書いた部分だけ。** 具体的には、スカラーを `UInt64` で扱い、配列には `ByteArray` か inlean の `Vec` を使うコードだ。
+  - そう書けば、Rust と同じか 1.5 倍程度に収まり、証明も同じブロックに書ける。
+  - これは F\* の Low\* と同じ考え方で、証明できる言語の中に低水準のサブセットを作ることに当たる。
+  - 普通の Lean (`Nat`、`Array`、帰納型、多相) で書いたコードは、inlean を通しても Lean と同程度で、Rust 並みにはならない。
+  - inlean の価値は速さではなく、配りやすさにある。Lean の証明を `cargo build` に組み込め、利用する側は Lean も C のツールチェーンも要らない。
+- 次に試すなら、次の 2 つが考えられる。
+  - 添字を `Nat` から固定幅の整数に替えた、inlean 向けの `Vec` の API。今の inlean の `Vec` は添字に `Nat` を取るので、ここが残りの差の主な原因だと考えられる (推測)。
+  - Verus で、ふるいとソートの関数の正しさまで証明し、注釈がどれだけ増えるかを測る。
+
+## ファイル
+
+- `lean/Bench.lean`: 題材 (Lean)。lean-native と inlean が共有する。停止性の証明と、中点の定理を含む
+- `lean-native/`: Lake のプロジェクト (`Main.lean` が計測する)
+- `rust/src/bin/inlean.rs`: inlean の版。`Vec` を使う変種もここに書いた
+- `rust/src/bin/hand.rs`: 手で書いた Rust
+- `rust/src/lib.rs`: 計測の共通部分 (inlean と hand)
+- `verus/bench.rs`: Verus の版。計測部分は `verus!` の外
+- `verus/build.sh`: Verus で検証してコンパイルする
+- `run.sh`: ビルド・実行・表の生成

@@ -9,19 +9,19 @@ Lean と Rocq の出力は遅い。そこで Idris2、F\*、Agda、MoonBit prove
 ## 中身
 
 - [CANDIDATES.md](CANDIDATES.md): 候補の比較、速さを決める条件、Rattle 型の言語を自作する場合の順序
-- [bench-inlean/](bench-inlean/): 同じ Lean のコードを、Lean で直接コンパイルしたもの・inlean で Rust に変換したもの・手書きの Rust で比べたベンチマーク
+- [bench/](bench/): 同じ題材を、Lean で直接コンパイルしたもの・inlean で Rust に変換したもの・Verus・手書きの Rust で比べたベンチマーク
 
 ## 動かし方
 
-inlean のベンチマークは `bench-inlean/run.sh` で動く (Lean 4.36.0 と Rust が要る)。詳しくは [bench-inlean/README.md](bench-inlean/README.md)。
+ベンチマークは `bench/run.sh` で動く。Lean 4.36.0 と Rust が要る。Verus は、あれば使う。詳しくは [bench/README.md](bench/README.md)。
 
-ほかの候補 (Verus、F\* など) のベンチマークはまだない (CANDIDATES.md §6)。
+F\*、Aeneas、Dafny など、ほかの候補のベンチマークはまだない (CANDIDATES.md §6)。
 
 ## 結果 (2026-12-20 時点)
 
 残った候補:
 
-- **Verus:** Rust の速さのまま、SMT で証明する
+- **Verus:** Rust の速さのまま、SMT で証明する。計測でも、5 つの題材すべてで手書きの Rust と同じ速さ (0.9〜1.1x) だった。注釈は実行コードの 6 割ほど
 - **F\* + Pulse:** 依存型で証明し、C か Rust に抽出する
 - **Rust + Aeneas + Lean:** Rust で書き、Lean で証明する
 - **SPARK:** Ada。産業で使える
