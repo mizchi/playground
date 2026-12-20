@@ -6,6 +6,7 @@
 //!   bench tune <n> <threads>           sweep (mb, nb, kc) of the Ozaki driver
 
 use ozaki::amx;
+use ozaki::auto::{Auto, Path, Policy, Tol};
 use ozaki::ozaki::{Config, Crt, Ozaki};
 use ozaki::reference::sampled_error;
 use std::time::Instant;
@@ -186,6 +187,85 @@ fn compare(threads: usize, sizes: &[usize]) {
     }
 }
 
+fn path_str(p: Path) -> String {
+    match p {
+        Path::Native => "native".into(),
+        Path::Ozaki { moduli } => format!("N={moduli}"),
+    }
+}
+
+/// Selection without the cost model: chosen path, guaranteed and measured errors,
+/// and the oracle N (fewest moduli whose measured error meets tol).
+fn auto_accuracy(n: usize) {
+    let (m, k) = (n, n);
+    let mut auto = Auto::new();
+    let mut oz = Ozaki::new();
+    let tols = [Tol::NativeBound, Tol::Value(1e-12), Tol::Value(1e-14), Tol::Value(1e-15)];
+    println!("m = n = k = {n}, 1 thread, no cost model. Errors: max over 3000 sampled entries of |C - exact| / (|A||B|).");
+    println!("Cell: chosen path (oracle N) / guaranteed bound / measured error. gamma_k = {:.1e}.\n", Tol::NativeBound.value(k));
+    println!("| phi | ratio r | bound time | tol = gamma_k | tol = 1e-12 | tol = 1e-14 | tol = 1e-15 |\n|---|---|---|---|---|---|---|");
+    for (s, phi) in [0.0, 0.5, 1.0, 2.0, 4.0].into_iter().enumerate() {
+        let a = mat(m * k, phi, 100 + s as u64);
+        let b = mat(k * n, phi, 200 + s as u64);
+        let mut c = vec![0.0; m * n];
+        // Measured error of every N (for the oracle).
+        let errs: Vec<f64> = (1..=16)
+            .map(|nm| {
+                oz.dgemm(&Config { moduli: nm, ..Default::default() }, m, n, k, &a, m, &b, k, &mut c, m);
+                sampled_error(m, n, k, &a, &b, &c, 3000, 9).0
+            })
+            .collect();
+        let mut line = String::new();
+        let mut head = String::new();
+        for tol in tols {
+            let policy = Policy { tol, threads: 1, cost_model: false };
+            let d = auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+            let err = sampled_error(m, n, k, &a, &b, &c, 3000, 9).0;
+            let oracle = errs.iter().position(|&e| e <= d.tol).map_or("-".to_string(), |i| (i + 1).to_string());
+            line += &format!(" {} ({oracle}) / {:.1e} / {:.1e} |", path_str(d.path), d.guaranteed, err);
+            if head.is_empty() {
+                head = format!("{} | {:.1} ms", d.ratio.map_or("-".into(), |r| format!("{r:.1e}")), d.t_bound * 1e3);
+            }
+        }
+        println!("| {phi} | {head} |{line}");
+    }
+}
+
+/// With the cost model: decision, time of the automatic call (bound included)
+/// against native, for well-scaled (phi = 0) and wide-range (phi = 2) inputs.
+fn auto_speed(threads: usize, sizes: &[usize]) {
+    println!("{threads} thread(s), tol = gamma_k. Time ratio = native time / automatic time (bound included); > 1 is faster.\n");
+    println!("| n | phi | decision | reason | bound time (pack + products) | auto GFLOPS | native GFLOPS | ratio | predicted native / Ozaki (ms) |\n|---|---|---|---|---|---|---|---|---|");
+    let mut auto = Auto::new();
+    for &n in sizes {
+        for phi in [0.0, 2.0] {
+            let a = mat(n * n, phi, 1);
+            let b = mat(n * n, phi, 2);
+            let mut c = vec![0.0; n * n];
+            let flops = 2.0 * (n as f64).powi(3) / 1e9;
+            let policy = Policy { tol: Tol::NativeBound, threads, cost_model: true };
+            let mut d = auto.decide(&policy, n, n, n, &a, n, &b, n);
+            let t_auto = best_of(3.0, || {
+                d = auto.dgemm(&policy, n, n, n, &a, n, &b, n, &mut c, n);
+            });
+            let t_nat = best_of(3.0, || native(threads, n, n, n, &a, &b, &mut c));
+            println!(
+                "| {n} | {phi} | {} | {:?} | {:.1} ms ({:.1} + {:.1}) | {:.1} | {:.1} | {:.2}x | {:.1} / {} |",
+                path_str(d.path),
+                d.reason,
+                d.t_bound * 1e3,
+                d.t_bound_parts[0] * 1e3,
+                d.t_bound_parts[1] * 1e3,
+                flops / t_auto,
+                flops / t_nat,
+                t_nat / t_auto,
+                d.predicted_native * 1e3,
+                d.predicted_ozaki.map_or("-".into(), |t| format!("{:.1}", t * 1e3))
+            );
+        }
+    }
+}
+
 fn tune(n: usize, threads: usize) {
     let a = mat(n * n, 0.0, 1);
     let b = mat(n * n, 0.0, 2);
@@ -253,6 +333,16 @@ fn main() {
             let threads = v.first().copied().unwrap_or(1);
             let sizes = if v.len() > 1 { v[1..].to_vec() } else { vec![512, 1024, 2048, 4096] };
             compare(threads, &sizes);
+        }
+        Some("auto") => {
+            let v = nums(1);
+            auto_accuracy(v.first().copied().unwrap_or(1024));
+        }
+        Some("auto-speed") => {
+            let v = nums(1);
+            let threads = v.first().copied().unwrap_or(1);
+            let sizes = if v.len() > 1 { v[1..].to_vec() } else { vec![512, 1024, 2048, 4096] };
+            auto_speed(threads, &sizes);
         }
         Some("crt") => {
             // bench crt: ns per output element of the CRT combination alone (block 256 x 256).
@@ -341,6 +431,6 @@ fn main() {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | crt"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | crt | auto [n] | auto-speed <threads> [sizes]"),
     }
 }

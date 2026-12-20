@@ -161,7 +161,7 @@ unsafe fn residues(h: &[f64], l: &[f64], mc: &ModC, out: &mut [i8]) {
 }
 
 /// ceil(log2(x)) for finite x > 0, with a small safety margin for rounding in x.
-fn ceil_log2(x: f64) -> i32 {
+pub(crate) fn ceil_log2(x: f64) -> i32 {
     let x = x * (1.0 + f64::EPSILON * 64.0);
     let bits = x.to_bits();
     let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
@@ -170,14 +170,46 @@ fn ceil_log2(x: f64) -> i32 {
     if mant == 0 { exp } else { exp + 1 }
 }
 
-fn pow2(e: i32) -> f64 {
+pub(crate) fn pow2(e: i32) -> f64 {
     assert!((-1022..=1023).contains(&e), "scale out of range");
     f64::from_bits(((e + 1023) as u64) << 52)
 }
 
+/// Exponent c with ||x||_2 <= 2^c (with a small margin) from the sum of squares,
+/// or None for a zero vector. The row / column scale is 2^{e - c}. Shared with the
+/// error bound in `auto`, which must use exactly the same exponents.
+pub(crate) fn norm_exp(sq: f64) -> Option<i32> {
+    let r = sq.sqrt();
+    if r == 0.0 { None } else { Some(ceil_log2(r)) }
+}
+
+/// Sums of squares of rows i0 .. i0 + rows of a column-major A (k columns).
+/// (Vectorized across rows; the order of each row's sum is fixed, so the result
+/// does not depend on the vector width.)
+pub(crate) fn row_sq(a: &[f64], lda: usize, i0: usize, rows: usize, k: usize) -> [f64; 32] {
+    unsafe { row_sq_avx512(a, lda, i0, rows, k) }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn row_sq_avx512(a: &[f64], lda: usize, i0: usize, rows: usize, k: usize) -> [f64; 32] {
+    let mut nrm = [0.0f64; 32];
+    for p in 0..k {
+        // Independent accumulators over i: vectorizes.
+        for (v, &x) in nrm.iter_mut().zip(&a[i0 + p * lda..][..rows]) {
+            *v += x * x;
+        }
+    }
+    nrm
+}
+
 /// Sum of squares with 8 independent partial sums (a plain `.sum()` is one serial
 /// dependency chain: ~4 cycles per element).
-fn sum_sq(x: &[f64]) -> f64 {
+pub(crate) fn sum_sq(x: &[f64]) -> f64 {
+    unsafe { sum_sq_avx512(x) }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn sum_sq_avx512(x: &[f64]) -> f64 {
     let mut acc = [0.0f64; 8];
     let mut it = x.chunks_exact(8);
     for c in &mut it {
@@ -279,6 +311,28 @@ fn gather_b_edge(b: &[f64], ldb: usize, cp: usize, t: usize, cols: usize, k: usi
     }
 }
 
+/// One 32 x 64 block of A (row pair rp, k tile t) scaled per row, in the AMX
+/// A-tile layout h[i * 64 + kk] (zero padded at the edges).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gather_block_a(a: &[f64], lda: usize, rp: usize, t: usize, rows: usize, k: usize, scale: &[f64; 32], h: &mut [f64]) {
+    if rows == 32 && (t + 1) * 64 <= k {
+        unsafe { gather_a(&a[rp * 32 + t * 64 * lda..], lda, scale, h) };
+    } else {
+        gather_a_edge(a, lda, rp, t, rows, k, scale, h);
+    }
+}
+
+/// One 64 x 32 block of B (column pair cp, k tile t) scaled per column, in the
+/// AMX VNNI B-tile layout (zero padded at the edges).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gather_block_b(b: &[f64], ldb: usize, cp: usize, t: usize, cols: usize, k: usize, scale: &[f64; 32], h: &mut [f64]) {
+    if cols == 32 && (t + 1) * 64 <= k {
+        unsafe { gather_b(&b[cp * 32 * ldb + t * 64..], ldb, scale, h) };
+    } else {
+        gather_b_edge(b, ldb, cp, t, cols, k, scale, h);
+    }
+}
+
 /// In place: x -> h, and l, with trunc(x) = h * 2^31 + l, 0 <= l < 2^31.
 /// Requires finite |x| < 2^63 (guaranteed by the scaling, |x| <= 2^62).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
@@ -318,6 +372,31 @@ impl Ozaki {
     /// C (m x n, column-major, ldc) = A (m x k, col-major, lda) * B (k x n, col-major, ldb).
     #[allow(clippy::too_many_arguments)]
     pub fn dgemm(&mut self, cfg: &Config, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) -> Stats {
+        self.dgemm_exps(cfg, m, n, k, a, lda, b, ldb, c, ldc, None)
+    }
+
+    /// `dgemm` with precomputed row / column exponents (`norm_exp` of the sums of
+    /// squares; None for a zero line). The automatic path computes them for its
+    /// error bound and hands them over, so the bound and the scaling agree by
+    /// construction and the norm pass is not repeated.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dgemm_exps(
+        &mut self,
+        cfg: &Config,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: &[f64],
+        lda: usize,
+        b: &[f64],
+        ldb: usize,
+        c: &mut [f64],
+        ldc: usize,
+        exps: Option<(&[Option<i32>], &[Option<i32>])>,
+    ) -> Stats {
+        if let Some((ea, eb)) = exps {
+            assert!(ea.len() >= m && eb.len() >= n);
+        }
         assert!(amx::available(), "AMX not available");
         assert!(k < (1 << 17), "int32 accumulation is exact only for k < 2^17");
         assert!(cfg.mb % 32 == 0 && cfg.nb % 32 == 0 && cfg.kc % 64 == 0 && cfg.mb > 0 && cfg.nb > 0 && cfg.kc > 0);
@@ -356,17 +435,14 @@ impl Ozaki {
                         // A rows 32*rp .. : row norms, scale, then each 32x64 block.
                         let rp = task;
                         let rows = 32.min(m - rp * 32);
-                        let mut nrm = [0.0f64; 32];
-                        for p in 0..k {
-                            // Independent accumulators over i: vectorizes.
-                            for (v, &x) in nrm.iter_mut().zip(&a[rp * 32 + p * lda..][..rows]) {
-                                *v += x * x;
-                            }
-                        }
+                        let nrm = if exps.is_none() { row_sq(a, lda, rp * 32, rows, k) } else { [0.0; 32] };
                         let mut scale = [0.0f64; 32];
                         for i in 0..rows {
-                            let r = nrm[i].sqrt();
-                            let s = if r == 0.0 { 0 } else { crt.e - ceil_log2(r) };
+                            let ce = match exps {
+                                Some((ea, _)) => ea[rp * 32 + i],
+                                None => norm_exp(nrm[i]),
+                            };
+                            let s = ce.map_or(0, |c| crt.e - c);
                             scale[i] = pow2(s);
                             unsafe { *sa.get().add(rp * 32 + i) = pow2(-s) };
                         }
@@ -389,8 +465,11 @@ impl Ozaki {
                         let mut scale = [0.0f64; 32];
                         for j in 0..cols {
                             let col = &b[(cp * 32 + j) * ldb..][..k];
-                            let r = sum_sq(col).sqrt();
-                            let s = if r == 0.0 { 0 } else { crt.e - ceil_log2(r) };
+                            let ce = match exps {
+                                Some((_, eb)) => eb[cp * 32 + j],
+                                None => norm_exp(sum_sq(col)),
+                            };
+                            let s = ce.map_or(0, |c| crt.e - c);
                             scale[j] = pow2(s);
                             unsafe { *sb.get().add(cp * 32 + j) = pow2(-s) };
                         }
