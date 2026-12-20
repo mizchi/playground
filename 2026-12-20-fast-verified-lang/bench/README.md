@@ -1,20 +1,22 @@
-# ベンチマーク: Lean 直接・inlean・Verus・手書き Rust
+# ベンチマーク: Lean 直接・inlean・Verus・MoonBit・手書き Rust
 
 ## 目的
 
-同じ題材を 4 通りで書いて、速さと証明の手間を比べる。
+同じ題材を 5 通りで書いて、速さと証明の手間を比べる。
 
 | 実装 | 中身 |
 |---|---|
 | `lean-native` | `lean/Bench.lean` を Lean 4.36.0 でそのままコンパイルしたもの (`lake build`) |
 | `inlean` | 同じ `lean/Bench.lean` を [inlean](https://docs.rs/inlean/latest/inlean/) 0.2.1 の `inlean::lean_file!` で Rust に変換したもの |
 | `verus` | 同じアルゴリズムを [Verus](https://github.com/verus-lang/verus) で書き、仕様と証明を付けたもの (`verus/bench.rs`) |
+| `moonbit` | 同じアルゴリズムを MoonBit で書き、`moon prove` で証明を付けたもの (`moonbit/`)。ネイティブ出力 (C 経由) |
 | `rust-hand` | 同じアルゴリズムを、手で普通の Rust に書いたもの (基準) |
 
-問いは 2 つある。
+問いは 3 つある。
 
 - inlean で Lean を Rust に変換すると、「Lean の出力は遅い」が解決するか。
 - Verus で証明を付けた Rust は、手書きの Rust と同じ速さか。証明にどれくらい手間がかかるか。
+- MoonBit prove はどこまで証明でき、どれくらい速いか (まとめは [../MOONBIT.md](../MOONBIT.md))。
 
 ## 題材
 
@@ -31,18 +33,19 @@
 | search-vec | 同じ探索を inlean の `Vec UInt64` で書いたもの。inlean のみ | 箱に入れない配列 |
 | sort | 100 万個の乱数を、Lean の `Array.qsort` と同じ手順の quicksort で整列 | クロージャと多相 (Lean)、in-place 更新 |
 | sort-std | Rust の `sort_unstable`。rust-hand のみ | 参考 |
+| collatz-u64 | collatz を、他の実装と同じ `UInt64` で書いた MoonBit 版。証明なし。moonbit のみ | 証明のための型の変更 (`Int64`) が速さに効くか |
 
 ## 各実装が証明していること
 
-| | Lean (lean-native と inlean で共通) | Verus |
-|---|---|---|
-| 停止性 | collatz の 2 つの関数 (`termination_by` と手で書いた証明)。そのほかは構造的再帰か、`for` で自明 | すべてのループと再帰 (`decreases`) |
-| 桁あふれ | 中点 `lo + (hi - lo) / 2` が `lo` 以上 `hi` 以下であることを `grind` で証明。ほかの `UInt64` の演算は剰余算として定義されているので、証明の対象にならない | **すべての算術が桁あふれしないこと** (既定で必須)。wrap させたいところは `wrapping_*` と明示した。collatz では、和が `1000 * n` 以下であることまで証明した |
-| 添字 | `a[i]!` は範囲外なら既定値を返すので、証明の対象にならない | すべての添字が範囲内であること (既定で必須) |
-| 関数の正しさ | なし | 二分探索の結果が lower bound であること (左はすべて `key` より小さく、右はすべて `key` 以上)。quicksort の結果が整列していて、元の列の並べ替え (多重集合が同じ) であること |
-| 証明していないこと | ふるいの結果、ソートの結果、木の合計 | ふるいが素数を数えること、木の合計の値 |
+| | Lean (lean-native と inlean で共通) | Verus | MoonBit |
+|---|---|---|---|
+| 停止性 | collatz の 2 つの関数 (`termination_by` と手で書いた証明)。そのほかは構造的再帰か、`for` で自明 | すべてのループと再帰 (`decreases`) | 契約を付けた関数のループと再帰 (ループの尺度は自動、再帰は `proof_decrease`)。木の再帰は検査していない |
+| 桁あふれ | 中点 `lo + (hi - lo) / 2` が `lo` 以上 `hi` 以下であることを `grind` で証明。ほかの `UInt64` の演算は剰余算として定義されているので、証明の対象にならない | **すべての算術が桁あふれしないこと** (既定で必須)。wrap させたいところは `wrapping_*` と明示した。collatz では、和が `1000 * n` 以下であることまで証明した | 証明の対象外 (整数を数学の整数として扱う)。collatz の和が `1000 * n` 以下であることは証明したが、32 ビットに収まることは示していない |
+| 添字 | `a[i]!` は範囲外なら既定値を返すので、証明の対象にならない | すべての添字が範囲内であること (既定で必須) | 契約を付けた関数の中の添字 (既定で必須) |
+| 関数の正しさ | なし | 二分探索の結果が lower bound であること (左はすべて `key` より小さく、右はすべて `key` 以上)。quicksort の結果が整列していて、元の列の並べ替え (多重集合が同じ) であること | 二分探索の結果が lower bound であること。作った配列が整列していること |
+| 証明していないこと | ふるいの結果、ソートの結果、木の合計 | ふるいが素数を数えること、木の合計の値 | ソートの結果 (仕様に書けない)、木、`search_bench` (型変換を証明の中で使えない)、`xorshift` (ビット演算。契約を仮定にした) |
 
-Verus の `main` と計測部分は `verus!` の外にあり、検証しない。題材の関数の事前条件 (`n` の範囲など) も、`main` から呼ぶ所では確かめていない。
+Verus の `main` と計測部分は `verus!` の外にあり、検証しない。MoonBit の計測部分 (`moonbit/main/`) も、`moon prove` を有効にしていないパッケージなので検証しない。題材の関数の事前条件 (`n` の範囲など) も、`main` から呼ぶ所では確かめていない。
 
 ## 動かし方
 
@@ -66,6 +69,14 @@ Verus は、環境変数 `VERUS` が `verus` の実行ファイルを指して�
 VERUS=/path/to/verus VERUS_Z3_PATH=/path/to/z3 ./run.sh
 ```
 
+MoonBit は、環境変数 `MOON` が `moon` を指していれば使う。指していなければ `PATH` の `moon` を使い、それも無ければ飛ばす。証明は `moonbit/` で `moon prove kernels` を実行する。ソルバ (Z3 など) が `PATH` に無ければ、`Z3PATH` で指す。
+
+```bash
+cd moonbit && Z3PATH=/path/to/z3 moon prove kernels
+```
+
+今回は moon 0.1.20261207 (moonc v1.0.0-rc2+ca74ebe6d) を使った。
+
 この環境では github.com のリリースをダウンロードできなかったので、Verus をソースからビルドした (2026-12-20 の main、`7c69201`)。手順は次のとおり。
 
 - Rust 1.100.1: `rust-toolchain.toml` が指定している。`rustup toolchain install` で入れる。
@@ -84,22 +95,23 @@ VERUS=/path/to/verus VERUS_Z3_PATH=/path/to/z3 ./run.sh
 計測の方法:
 
 - 各題材を 10 回呼んだうちの最速値を取った。
-- `run.sh` を 6 回走らせた (Verus を入れる前に 3 回、入れた後に 3 回。Verus の列は後の 3 回だけ)。
+- `run.sh` を 6 回走らせた (Verus を入れる前に 3 回、入れた後に 3 回。Verus の列は後の 3 回だけ)。MoonBit の列は、MoonBit を入れた後にさらに 3 回走らせたときのもの。
 - 表には、rust-hand との時間の比の幅を示す。
 - 共有 VM なので、同じ題材でも回によって最大 2 倍ほどぶれた。
 - 結果の値は、すべての実装で一致した。
 
-| 題材 | lean-native | inlean | verus | rust-hand (ms) |
-|---|---:|---:|---:|---:|
-| collatz | 1.0〜1.1x | 1.0〜1.1x | 1.0〜1.1x | 138〜149 |
-| sieve | 3.5〜6.6x | 4.7〜7.3x | 0.9x | 31〜56 |
-| sieve-bytes | 1.3〜2.6x | 1.9〜3.6x | — | (sieve と比べた) |
-| sieve-vec | — | 6.2〜11.4x | — | (sieve と比べた) |
-| tree | 0.4〜0.5x | 0.5〜0.6x | 0.9〜1.0x | 503〜580 |
-| search | 1.9〜2.7x | 2.7〜4.0x | 0.9〜1.1x | 509〜636 |
-| search-vec | — | 1.2〜1.6x | — | (search と比べた) |
-| sort | 2.5〜2.8x | 3.2〜3.9x | 1.0x | 76〜79 |
-| sort-std | — | — | — | 0.2x (16〜19 ms) |
+| 題材 | lean-native | inlean | verus | moonbit | rust-hand (ms) |
+|---|---:|---:|---:|---:|---:|
+| collatz | 1.0〜1.1x | 1.0〜1.1x | 1.0〜1.1x | 1.4x | 138〜149 |
+| collatz-u64 | — | — | — | 1.3〜1.4x | (collatz と比べた) |
+| sieve | 3.5〜6.6x | 4.7〜7.3x | 0.9x | 1.4〜1.9x | 30〜56 |
+| sieve-bytes | 1.3〜2.6x | 1.9〜3.6x | — | — | (sieve と比べた) |
+| sieve-vec | — | 6.2〜11.4x | — | — | (sieve と比べた) |
+| tree | 0.4〜0.5x | 0.5〜0.6x | 0.9〜1.0x | 0.5〜0.7x | 409〜580 |
+| search | 1.9〜2.7x | 2.7〜4.0x | 0.9〜1.1x | 0.9x | 497〜636 |
+| search-vec | — | 1.2〜1.6x | — | — | (search と比べた) |
+| sort | 2.5〜2.8x | 3.2〜3.9x | 1.0x | 1.1〜1.2x | 75〜79 |
+| sort-std | — | — | — | — | 0.2x (16〜19 ms) |
 
 最後に 1 回走らせたときの生の表は [results.md](results.md) にある。
 
@@ -145,6 +157,15 @@ VERUS=/path/to/verus VERUS_Z3_PATH=/path/to/z3 ./run.sh
 - **最初の検証でのエラーは 1 件だけだった。** 範囲を広げる補題に、新しい範囲が列の中に収まるという前提が抜けていた。
 - `assume` や `external_body` のような、検証を省く抜け道は使っていない。
 
+### 証明の手間 (MoonBit)
+
+- 実行コード 171 行に対して、`.mbt` の中の契約と不変条件が 64 行、`.mbtp` の述語が 23 行。
+- 9 つの関数 (9 ゴール) が約 1.4 秒で通った。
+- 証明を通すまでに、型やループの書き方を何度も変えた。詳しくは [../MOONBIT.md](../MOONBIT.md)。
+  - collatz を `UInt64` から `Int64` にした (`UInt64` の割り算が証明できない)。
+  - ループの条件を `&&` や `i * i < m` で書かず、`continue m` で抜けるようにした (停止性の尺度が自動で作られない)。
+  - ふるいの内側のループを関数に分けた。
+
 ## 分かったこと
 
 1. **スカラーだけのコードは、4 つとも同じ速さになる。**
@@ -169,7 +190,11 @@ VERUS=/path/to/verus VERUS_Z3_PATH=/path/to/z3 ./run.sh
 6. **Lean の多相の標準ライブラリ (`Array.qsort`) は 2.5〜3.9 倍遅い。**
    - 同じ手順の Rust と比べた数字。
    - Rust の `sort_unstable` は、その手書きの quicksort よりさらに 4〜5 倍速い。
-7. **桁あふれの扱いが、Lean と Verus で正反対。**
+7. **MoonBit は、速さは Rust に近いが、証明はまだ浅い。**
+   - 配列を使う search と sort は Rust と同じか 1.2 倍以内。tree は Lean と同じく Rust の `Box` より速い。collatz だけ 1.4 倍遅く、証明しない `UInt64` 版も同じなので、コード生成の差と考えられる。
+   - 証明できたのは、添字の範囲、ループの事後条件、二分探索の正しさまで。quicksort の正しさは、書き換え前の状態を仕様に書けないので証明できなかった。
+   - 整数は数学の整数として扱われ、`x + 1 > x` のような事後条件が「証明済み」のまま実行時に破れる。
+8. **桁あふれの扱いが、Lean と Verus で正反対。**
    - Lean の `UInt64` は剰余算として定義されているので、wrap は仕様どおりの振る舞いになる。桁あふれを防ぎたければ、自分で定理を書く必要がある (中点の定理がその例)。
    - Verus では、桁あふれしないことが既定の証明責務になる。wrap させたいところは、`wrapping_*` と書いて明示する。
    - 「速いコードに証明を付ける」用途では、Verus の既定のほうが見落としが少ない。
@@ -198,5 +223,7 @@ VERUS=/path/to/verus VERUS_Z3_PATH=/path/to/z3 ./run.sh
 - `rust/src/lib.rs`: 計測の共通部分 (inlean と hand)
 - `verus/bench.rs`: Verus の版。計測部分は `verus!` の外
 - `verus/build.sh`: Verus で検証してコンパイルする
+- `moonbit/kernels/`: MoonBit の版の題材 (`kernels.mbt`) と述語 (`kernels.mbtp`)。`moon prove` を有効にしている
+- `moonbit/main/`: MoonBit の計測部分 (検証しない)
 - `verus/count_lines.py`: Verus のソースの行を、実行されるコードと仕様・証明に分けて数える
 - `run.sh`: ビルド・実行・表の生成

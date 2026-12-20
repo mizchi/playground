@@ -1,0 +1,36 @@
+/// 添字 i が配列の範囲内にある。
+predicate in_bounds(a : FixedArray[Int], i : Int) {
+  (0 <= i) && (i < a.length())
+}
+
+/// UInt64 の配列版。
+predicate in_bounds_u(a : FixedArray[UInt64], i : Int) {
+  (0 <= i) && (i < a.length())
+}
+
+/// 配列全体が昇順に並んでいる。
+predicate sorted(a : FixedArray[Int]) {
+  ∀ i : Int, ∀ j : Int,
+    ((0 <= i) && (i <= j) && (j < a.length())) → a[i] <= a[j]
+}
+
+/// lo より前はすべて key より小さい。
+predicate all_less_before(a : FixedArray[Int], key : Int, lo : Int) {
+  ∀ i : Int, ((0 <= i) && (i < lo)) → a[i] < key
+}
+
+/// hi から後はすべて key 以上。
+predicate all_geq_from(a : FixedArray[Int], key : Int, hi : Int) {
+  ∀ i : Int, ((hi <= i) && (i < a.length())) → key <= a[i]
+}
+
+/// r は key の lower bound (key 以上の最初の位置)。
+predicate lower_bound_ok(a : FixedArray[Int], key : Int, r : Int) {
+  (0 <= r) && (r <= a.length()) &&
+  all_less_before(a, key, r) && all_geq_from(a, key, r)
+}
+
+/// qsort の停止性の尺度。
+fn span(lo : Int, hi : Int) -> Int {
+  hi - lo
+}

@@ -1,0 +1,7 @@
+import {
+  "fastverified/bench/kernels" @k,
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+}
+
+pkgtype(kind: "executable")
