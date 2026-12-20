@@ -91,15 +91,19 @@ impl Crt {
 pub struct Config {
     pub moduli: usize,
     pub threads: usize,
-    /// Output block (multiples of 32) and k-chunk (multiple of 64).
+    /// Rows per task and the most columns per block (multiples of 32), and the
+    /// k chunk (multiple of 64) whose A strip piece stays in L1.
     pub mb: usize,
     pub nb: usize,
     pub kc: usize,
+    /// Bytes of packed B (one modulus) kept in L2 while A streams past: the
+    /// block's columns are min(nb, b_bytes / k); for larger k, k is split.
+    pub b_bytes: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { moduli: 14, threads: 1, mb: 512, nb: 512, kc: 512 }
+        Self { moduli: 14, threads: 1, mb: 2048, nb: 512, kc: 512, b_bytes: 1 << 20 }
     }
 }
 
@@ -492,24 +496,24 @@ impl Ozaki {
         let t_prep = t_start.elapsed().as_secs_f64();
 
         // ---- 2b-4. per output block: all moduli (AMX + fold), then finalize.
-        // Output blocks: large, because every block streams its A and B panels of every
-        // modulus from memory, and tile loads that miss L2 stall the AMX pipeline
-        // instead of overlapping with it (software prefetch did not help). The INT8
-        // rate is then ~1 / (1/P + 1/(I * BW)) with reuse I = 2 mb nb / (mb + nb).
-        // The block accumulator (mb * nb * 4 bytes) must stay in L2. Halve blocks
-        // while there are fewer than two per thread.
-        let (mut mb, mut nb) = (cfg.mb, cfg.nb);
-        while threads > 1 && m.div_ceil(mb) * n.div_ceil(nb) < 2 * threads && mb.max(nb) > 128 {
-            if mb >= nb && (mb / 2) % 32 == 0 {
-                mb /= 2;
-            } else if (nb / 2) % 32 == 0 {
-                nb /= 2;
-            } else {
-                break;
-            }
+        // Blocking (GotoBLAS-like): per modulus, the block's B panels over k (at
+        // most b_bytes) stay in L2 while the A panels stream through 32-row
+        // strips; per strip, k chunks of kct k-steps keep the A piece in L1, and
+        // the int32 accumulators cover only the strip (32 x block columns). An
+        // earlier version kept int32 accumulators for a whole 512 x 512 block in
+        // L2 (1 MiB): the streaming panels evicted them, and the panels of every
+        // block came from memory (2x slower).
+        let kct = cfg.kc / 64;
+        let max_cp = (cfg.nb / 32).max(1);
+        let fit = cfg.b_bytes / (kt * 2048); // column pairs whose whole-k panels fit
+        let ncp_blk = fit.clamp(8.min(max_cp), max_cp);
+        // k-steps per outer k block (all of k unless the B block would not fit).
+        let ko = if ncp_blk * kt * 2048 <= cfg.b_bytes { kt } else { (cfg.b_bytes / (ncp_blk * 2048) / kct * kct).max(kct) };
+        let mut mbp = (cfg.mb / 32).max(1);
+        while threads > 1 && mp.div_ceil(mbp) * np.div_ceil(ncp_blk) < 2 * threads && mbp > 1 {
+            mbp /= 2;
         }
-        let (mbp, nbp, kct) = (mb / 32, nb / 32, cfg.kc / 64);
-        let (nbi, nbj) = (mp.div_ceil(mbp), np.div_ceil(nbp));
+        let (nbi, nbj) = (mp.div_ceil(mbp), np.div_ceil(ncp_blk));
         let next = AtomicUsize::new(0);
         let cptr = SendPtr(c.as_mut_ptr());
         let (ap, bp, sa, sb) = (&self.ap, &self.bp, &self.sa, &self.sb);
@@ -518,13 +522,13 @@ impl Ozaki {
         let tab = CrtTab::new(&crt);
         let per_thread = on_threads(threads, || {
             amx::configure();
-            let (bm, bn) = (mb, nb);
-            let mut acc = amx::Aligned::<i32>::zeroed(bm * bn);
+            let bn = ncp_blk * 32;
+            let mut acc = amx::Aligned::<i32>::zeroed(32 * bn);
             // Residues (Y_l mod m_l) of every modulus for the block, 1 byte each:
             // the CRT combination runs once per block, after the last modulus.
             // Per-modulus stride padded by 256 bytes: with a power-of-two stride the 14-16
             // residue streams of `crt_row` all map to one L1 set (12 ways).
-            let mut res = vec![0i8; nm * (bm * bn + 256)];
+            let mut res = vec![0i8; nm * (mbp * 32 * bn + 256)];
             let mut out_rows = vec![0.0f64; 8 * bn];
             let (mut tg, mut tf, mut tz) = (0.0, 0.0, 0.0);
             loop {
@@ -533,38 +537,52 @@ impl Ozaki {
                     break;
                 }
                 let (bi, bj) = (blk % nbi, blk / nbi);
-                let (rp0, cp0) = (bi * mbp, bj * nbp);
-                let (nrp, ncp) = (mbp.min(mp - rp0), nbp.min(np - cp0));
-                let ldacc = ncp * 32; // row stride of the block accumulator
+                let (rp0, cp0) = (bi * mbp, bj * ncp_blk);
+                let (nrp, ncp) = (mbp.min(mp - rp0), ncp_blk.min(np - cp0));
+                let ldacc = ncp * 32; // row stride of the accumulators and residues
                 let len = nrp * 32 * ldacc;
                 let rstride = len + 256;
                 for (mi, mc) in mods.iter().enumerate() {
-                    let t0 = Instant::now();
                     let (am, bmod) = (&ap[mi * a_mod..], &bp[mi * b_mod..]);
-                    // k chunk outermost: the A pair panel (kct x 2 KiB) stays in L1 over
-                    // the column pairs, the B chunk of the block (ncp x kct x 2 KiB) in L2.
-                    for k0 in (0..kt).step_by(kct) {
-                        let kc = kct.min(kt - k0);
+                    for o0 in (0..kt).step_by(ko) {
+                        let oe = (o0 + ko).min(kt);
                         for rpl in 0..nrp {
-                            let aptr = am[((rp0 + rpl) * kt + k0) * 2048..].as_ptr();
-                            for cpl in 0..ncp {
-                                unsafe {
-                                    amx::kernel(
-                                        aptr,
-                                        bmod[((cp0 + cpl) * kt + k0) * 2048..].as_ptr(),
-                                        kc,
-                                        acc.as_mut_ptr().add(rpl * 32 * ldacc + cpl * 32),
-                                        ldacc * 4,
-                                        k0 > 0,
-                                    )
+                            let t0 = Instant::now();
+                            let strip = (rp0 + rpl) * kt;
+                            for k0 in (o0..oe).step_by(kct) {
+                                let kc = kct.min(oe - k0);
+                                let aptr = am[(strip + k0) * 2048..].as_ptr();
+                                // The next A piece (this strip's next chunk, or the next
+                                // strip's first), prefetched into L2 inside the kernels:
+                                // call cpl covers kc x 256 bytes of it.
+                                let nxt = if k0 + kct < oe {
+                                    aptr.wrapping_add(kct * 2048)
+                                } else if rpl + 1 < nrp {
+                                    am[(strip + kt + o0) * 2048..].as_ptr()
+                                } else {
+                                    aptr
                                 };
+                                for cpl in 0..ncp {
+                                    unsafe {
+                                        amx::kernel_pf(
+                                            aptr,
+                                            bmod[((cp0 + cpl) * kt + k0) * 2048..].as_ptr(),
+                                            kc,
+                                            acc.as_mut_ptr().add(cpl * 32),
+                                            ldacc * 4,
+                                            k0 > o0,
+                                            nxt.wrapping_add((cpl * kc * 256) % (kc * 2048)),
+                                        )
+                                    };
+                                }
                             }
+                            let t1 = Instant::now();
+                            let out = &mut res[mi * rstride + rpl * 32 * ldacc..][..32 * ldacc];
+                            unsafe { reduce(&acc[..32 * ldacc], mc, out, o0 > 0) };
+                            tg += (t1 - t0).as_secs_f64();
+                            tf += t1.elapsed().as_secs_f64();
                         }
                     }
-                    let t1 = Instant::now();
-                    unsafe { reduce(&acc[..len], mc, &mut res[mi * rstride..][..len]) };
-                    tg += (t1 - t0).as_secs_f64();
-                    tf += t1.elapsed().as_secs_f64();
                 }
                 // CRT combination and conversion, one block row at a time; 8 rows are
                 // buffered so that every write to (column-major) C fills a cache line.
@@ -605,9 +623,16 @@ impl Ozaki {
     }
 }
 
-/// out = symmetric residue of Y mod m as i8 (see `sym_mod`).
+/// out = symmetric residue of Y mod m as i8 (see `sym_mod`); with `add`, of
+/// Y + out (a partial sum over a further k block: residues add).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8]) {
+unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8], add: bool) {
+    if add {
+        for (o, &y) in out.iter_mut().zip(acc) {
+            *o = unsafe { sym_mod(y as f64 + *o as f64, mc).to_int_unchecked::<i32>() } as i8;
+        }
+        return;
+    }
     for (o, &y) in out.iter_mut().zip(acc) {
         *o = unsafe { sym_mod(y as f64, mc).to_int_unchecked::<i32>() } as i8;
     }

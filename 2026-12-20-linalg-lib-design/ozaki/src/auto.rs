@@ -118,9 +118,9 @@ pub struct Decision {
 #[derive(Clone, Copy, Debug)]
 pub struct CostModel {
     pub native_gflops: f64,
-    /// Effective INT8 rate inside the Ozaki blocks (tera ops per second) for
-    /// k <= 2048; scaled by sqrt(2048 / k) above (an empirical fit: 1.3-1.4x
-    /// slower at k = 4096, where a block's residue panels no longer fit L2).
+    /// Effective INT8 rate inside the Ozaki main loop (tera ops per second).
+    /// With the strip blocking it no longer falls with k (k is split into
+    /// outer blocks whose B panels fit L2).
     pub int8_tops: f64,
     /// Prep per input element (m k + k n): fixed + per modulus (ns).
     pub prep_ns: (f64, f64),
@@ -136,7 +136,7 @@ pub struct CostModel {
 
 impl Default for CostModel {
     fn default() -> Self {
-        Self { native_gflops: 70.0, int8_tops: 2.0, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.75), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
+        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.75), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
     }
 }
 
@@ -152,8 +152,7 @@ impl CostModel {
     pub fn ozaki(&self, nm: usize, m: usize, n: usize, k: usize, threads: usize) -> f64 {
         let (inp, out, ops) = ((m * k + k * n) as f64, (m * n) as f64, 2.0 * (m * n * k) as f64);
         let nm = nm as f64;
-        let tops = self.int8_tops * (2048.0 / k as f64).sqrt().min(1.0);
-        let t = inp * (self.prep_ns.0 + self.prep_ns.1 * nm) * 1e-9 + nm * ops / (tops * 1e12) + out * (self.crt_ns.0 + self.crt_ns.1 * nm) * 1e-9;
+        let t = inp * (self.prep_ns.0 + self.prep_ns.1 * nm) * 1e-9 + nm * ops / (self.int8_tops * 1e12) + out * (self.crt_ns.0 + self.crt_ns.1 * nm) * 1e-9;
         t / self.par(threads)
     }
 

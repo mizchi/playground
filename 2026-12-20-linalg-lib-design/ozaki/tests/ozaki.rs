@@ -41,7 +41,8 @@ fn amx_int8_gemm_exact() {
         return;
     }
     let mut rng = Rng(1);
-    for &(m, n, k) in &[(1, 1, 1), (32, 32, 64), (33, 17, 65), (100, 70, 300), (130, 129, 1000)] {
+    // (40, 300, 4160): k is split into outer blocks (B block over 1 MiB).
+    for &(m, n, k) in &[(1, 1, 1), (32, 32, 64), (33, 17, 65), (100, 70, 300), (130, 129, 1000), (40, 300, 4160)] {
         let a: Vec<i8> = (0..m * k).map(|_| (rng.u() * 256.0) as i32 as i8).collect(); // row-major m x k
         let b: Vec<i8> = (0..k * n).map(|_| (rng.u() * 256.0) as i32 as i8).collect(); // col-major k x n
         let (ap, bp) = (amx::pack_a(m, k, &a, k), amx::pack_b(k, n, &b, k));
@@ -74,13 +75,20 @@ fn integer_inputs_are_exact() {
     for &(m, n, k) in &[(1, 1, 1), (37, 45, 70), (64, 96, 257)] {
         let a: Vec<f64> = (0..m * k).map(|_| (rng.uniform() * 1000.0).trunc()).collect();
         let b: Vec<f64> = (0..k * n).map(|_| (rng.uniform() * 1000.0).trunc()).collect();
-        for moduli in [8, 12, 16] {
-            let cfg = Config { moduli, threads: 2, mb: 64, nb: 32, kc: 128, ..Default::default() };
+        // Configs: small blocks; B blocks too small for the whole k (k split into
+        // outer blocks whose residues are added); the defaults on 3 threads.
+        let cfgs = [
+            Config { threads: 2, mb: 64, nb: 32, kc: 128, ..Default::default() },
+            Config { threads: 2, mb: 64, nb: 256, kc: 64, b_bytes: 4 * 2048, ..Default::default() },
+            Config { threads: 3, ..Default::default() },
+        ];
+        for (moduli, base) in [8, 12, 16].into_iter().flat_map(|nm| cfgs.iter().map(move |c| (nm, c))) {
+            let cfg = Config { moduli, ..*base };
             let c = run(&cfg, m, n, k, &a, &b);
             for i in 0..m {
                 for j in 0..n {
                     let r: f64 = (0..k).map(|p| a[i + p * m] * b[p + j * k]).sum(); // exact: < 2^53
-                    assert_eq!(c[i + j * m], r, "moduli={moduli} ({m},{n},{k}) at ({i},{j})");
+                    assert_eq!(c[i + j * m], r, "{cfg:?} ({m},{n},{k}) at ({i},{j})");
                 }
             }
         }

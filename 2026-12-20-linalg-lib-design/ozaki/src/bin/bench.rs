@@ -54,6 +54,193 @@ fn native(threads: usize, m: usize, n: usize, k: usize, a: &[f64], b: &[f64], c:
     gemm(&cfg, 1.0, MatRef::col_major(a, m, k, m), MatRef::col_major(b, k, n, k), 0.0, MatMut::col_major(c, m, n, m));
 }
 
+/// Memory experiments for the INT8 GEMM: AVX-512 read bandwidth (L3-sized and
+/// DRAM-sized buffers), and whether software prefetches into L2 overlap with
+/// AMX compute (an L1-resident kernel interleaved with `lines` prefetches of a
+/// separate stream per call).
+#[target_feature(enable = "avx512f")]
+unsafe fn read_avx512(v: &[u64]) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let mut acc = [_mm512_setzero_si512(); 4];
+        let p = v.as_ptr() as *const __m512i;
+        let n = v.len() / 8;
+        let mut i = 0;
+        while i + 4 <= n {
+            for (u, a) in acc.iter_mut().enumerate() {
+                *a = _mm512_xor_si512(*a, _mm512_load_si512(p.add(i + u)));
+            }
+            i += 4;
+        }
+        let x = _mm512_xor_si512(_mm512_xor_si512(acc[0], acc[1]), _mm512_xor_si512(acc[2], acc[3]));
+        _mm512_reduce_add_epi64(x) as u64
+    }
+}
+
+fn mem_lab() {
+    for mib in [16usize, 64, 512] {
+        let v = amx::Aligned::<u64>::zeroed(mib << 17);
+        for threads in [1usize, 4] {
+            let mut best = f64::INFINITY;
+            for _ in 0..5 {
+                let t = Instant::now();
+                std::thread::scope(|s| {
+                    for c in v.chunks(v.len() / threads) {
+                        s.spawn(move || std::hint::black_box(unsafe { read_avx512(c) }));
+                    }
+                });
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            println!("read {mib:3} MiB, {threads} thread(s): {:.1} GB/s", (v.len() * 8) as f64 / best / 1e9);
+        }
+    }
+    // Overlap: AMX kernel on L1-resident panels (kt = 8, 512 cycles of TDPs per
+    // call) plus `lines` prefetches of a 256 MiB stream per call.
+    let kt = 8;
+    let a = amx::Aligned::<i8>::zeroed(kt * 2048);
+    let b = amx::Aligned::<i8>::zeroed(kt * 2048);
+    let mut c = amx::Aligned::<i32>::zeroed(1024);
+    let stream = amx::Aligned::<i8>::zeroed(256 << 20);
+    amx::configure();
+    for hint in ["t0", "t2", "load"] {
+        for lines in [0usize, 8, 16, 32, 64] {
+            let calls = 200_000;
+            let mut pos = 0usize;
+            let mut sink = 0i8;
+            let t = Instant::now();
+            for _ in 0..calls {
+                unsafe { amx::kernel(a.as_ptr(), b.as_ptr(), kt, c.as_mut_ptr(), 128, false) };
+                for _ in 0..lines {
+                    let p = unsafe { stream.as_ptr().add(pos) };
+                    unsafe {
+                        use std::arch::x86_64::*;
+                        match hint {
+                            "t0" => _mm_prefetch::<_MM_HINT_T0>(p),
+                            "t2" => _mm_prefetch::<_MM_HINT_T2>(p),
+                            _ => sink ^= std::ptr::read_volatile(p),
+                        }
+                    }
+                    pos = (pos + 64) % stream.len();
+                }
+            }
+            let dt = t.elapsed().as_secs_f64();
+            std::hint::black_box(sink);
+            let ops = calls as f64 * kt as f64 * 64.0 * 2048.0;
+            println!("{hint:4} {lines:2} lines/call: {:.2} TOPS, stream {:.1} GB/s", ops / dt / 1e12, (calls * lines * 64) as f64 / dt / 1e9);
+        }
+    }
+    amx::release();
+}
+
+/// One run of the Ozaki main loop's kernel calls for one block, for about `secs`
+/// seconds: INT8 TOPS. The panels hold `chunks` k chunks of `kct` k-steps
+/// (cache resident when small). pf: 0 none, 1-3 next chunk T0/T1/T2 in bursts
+/// between calls, 4 next chunk spread inside the kernel (T1), 5-8 the B pair
+/// 1-4 k-steps ahead into L1.
+fn blockloop_run(nrp: usize, ncp: usize, kct: usize, chunks: usize, pf_mode: usize, secs: f64) -> f64 {
+    let kt = kct * chunks;
+    let a = amx::Aligned::<i8>::zeroed(nrp * kt * 2048);
+    let b = amx::Aligned::<i8>::zeroed(ncp * kt * 2048);
+    let ldacc = ncp * 32;
+    let mut acc = amx::Aligned::<i32>::zeroed(nrp * 32 * ldacc);
+    amx::configure();
+    let ops_block = (nrp * ncp * kt) as f64 * 64.0 * 32.0 * 32.0 * 2.0;
+    let reps = ((secs * 3e12) / ops_block).max(1.0) as usize;
+    let t = Instant::now();
+    for _ in 0..reps {
+        for k0 in (0..kt).step_by(kct) {
+            for rpl in 0..nrp {
+                for cpl in 0..ncp {
+                    let (ap, bp, cp) = (a[(rpl * kt + k0) * 2048..].as_ptr(), b[(cpl * kt + k0) * 2048..].as_ptr(), unsafe { acc.as_mut_ptr().add(rpl * 32 * ldacc + cpl * 32) });
+                    let ld = ldacc * 4;
+                    match pf_mode {
+                        4 => {
+                            // Call c of the chunk covers bytes [c kct 256, +kct 256) of the
+                            // next chunk's sequence (A panels, then B panels).
+                            let x = (rpl * ncp + cpl) * kct * 256;
+                            let chunk = kct * 2048;
+                            let (panel, off) = (x / chunk, x % chunk);
+                            let k1 = (k0 + kct) % kt;
+                            let pf = if panel < nrp { a[(panel * kt + k1) * 2048 + off..].as_ptr() } else if panel < nrp + ncp { b[((panel - nrp) * kt + k1) * 2048 + off..].as_ptr() } else { ap };
+                            unsafe { amx::kernel_pf(ap, bp, kct, cp, ld, k0 > 0, pf) };
+                        }
+                        5 => unsafe { amx::kernel_pfb::<1>(ap, bp, kct, cp, ld, k0 > 0) },
+                        6 => unsafe { amx::kernel_pfb::<2>(ap, bp, kct, cp, ld, k0 > 0) },
+                        7 => unsafe { amx::kernel_pfb::<3>(ap, bp, kct, cp, ld, k0 > 0) },
+                        8 => unsafe { amx::kernel_pfb::<4>(ap, bp, kct, cp, ld, k0 > 0) },
+                        // Experiments: one accumulator tile for every call (L1 resident).
+                        9 => unsafe { amx::kernel(ap, bp, kct, acc.as_mut_ptr(), ld, k0 > 0) },
+                        10 => unsafe { amx::kernel_pfb::<2>(ap, bp, kct, acc.as_mut_ptr(), ld, k0 > 0) },
+                        // No accumulator traffic at all (zeroed, not stored back is not
+                        // expressible: store to one tile, never load).
+                        11 => unsafe { amx::kernel_pfb::<2>(ap, bp, kct, acc.as_mut_ptr(), ld, false) },
+                        _ => {
+                            unsafe { amx::kernel(ap, bp, kct, cp, ld, k0 > 0) };
+                            if (1..=3).contains(&pf_mode) && k0 + kct < kt {
+                                let call = rpl * ncp + cpl;
+                                let per = (nrp + ncp) * kct * 32 / (nrp * ncp); // lines per call
+                                for x in call * per..(call + 1) * per {
+                                    let (panel, line) = (x / (kct * 32), x % (kct * 32));
+                                    let p = if panel < nrp { a[((panel * kt + k0 + kct) * 2048 + line * 64)..].as_ptr() } else { b[(((panel - nrp) * kt + k0 + kct) * 2048 + line * 64)..].as_ptr() };
+                                    unsafe {
+                                        use std::arch::x86_64::*;
+                                        match pf_mode {
+                                            1 => _mm_prefetch::<_MM_HINT_T0>(p),
+                                            2 => _mm_prefetch::<_MM_HINT_T1>(p),
+                                            _ => _mm_prefetch::<_MM_HINT_T2>(p),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    amx::release();
+    ops_block * reps as f64 / t.elapsed().as_secs_f64() / 1e12
+}
+
+/// Strip loop (experiment for one modulus): a B block of `ncp` column pairs over
+/// the whole k (`kt` k-steps) stays in L2 while A streams through 32-row strips
+/// (`mp` row pairs, from memory); per strip, k chunks of `kct` k-steps with the
+/// A chunk in L1 and a 32 x (ncp 32) int32 accumulator strip. pf: 0 none, 1 the
+/// next A chunk spread inside the kernel (T0, 4 lines per k-step).
+fn strip_run(mp: usize, ncp: usize, kt: usize, kct: usize, pf: usize, secs: f64) -> f64 {
+    let a = amx::Aligned::<i8>::zeroed(mp * kt * 2048);
+    let b = amx::Aligned::<i8>::zeroed(ncp * kt * 2048);
+    let ldacc = ncp * 32;
+    let mut acc = amx::Aligned::<i32>::zeroed(32 * ldacc);
+    amx::configure();
+    let ops = (mp * ncp * kt) as f64 * 64.0 * 2048.0;
+    let reps = ((secs * 3e12) / ops).max(1.0) as usize;
+    let t = Instant::now();
+    for _ in 0..reps {
+        for rp in 0..mp {
+            for k0 in (0..kt).step_by(kct) {
+                let kc = kct.min(kt - k0);
+                let ap = a[(rp * kt + k0) * 2048..].as_ptr();
+                // Next A chunk (same strip, or the next strip's first chunk).
+                let next = if k0 + kct < kt { (rp * kt + k0 + kct) * 2048 } else { ((rp + 1) % mp) * kt * 2048 };
+                for cpl in 0..ncp {
+                    let bp = b[(cpl * kt + k0) * 2048..].as_ptr();
+                    let cp = unsafe { acc.as_mut_ptr().add(cpl * 32) };
+                    if pf == 1 {
+                        // ncp calls x kc steps x 256 B cover the next chunk (kc 2 KiB) when ncp >= 8.
+                        let off = (cpl * kc * 256) % (kc * 2048);
+                        unsafe { amx::kernel_pf(ap, bp, kc, cp, ldacc * 4, k0 > 0, a.as_ptr().add(next + off)) };
+                    } else {
+                        unsafe { amx::kernel(ap, bp, kc, cp, ldacc * 4, k0 > 0) };
+                    }
+                }
+            }
+        }
+    }
+    amx::release();
+    ops * reps as f64 / t.elapsed().as_secs_f64() / 1e12
+}
+
 fn amx_peak() {
     use std::arch::asm;
     let run = || {
@@ -367,23 +554,25 @@ fn tune(n: usize, threads: usize) {
     let mut c = vec![0.0; n * n];
     let mut oz = Ozaki::new();
     let flops = 2.0 * (n as f64).powi(3) / 1e9;
-    println!("| mb | nb | kc | GFLOPS (N=14) | INT8 GEMM TOPS per thread |\n|---|---|---|---|---|");
+    println!("| mb | nb | kc | B block KiB | GFLOPS (N=14) | INT8 GEMM TOPS per thread |\n|---|---|---|---|---|---|");
     let mut rows = vec![];
-    for mb in [256, 512, 1024] {
-        for nb in [256, 512] {
+    for mb in [128, 512, 2048] {
+        for nb in [512, 1024] {
             for kc in [256, 512, 1024] {
-                let cfg = Config { moduli: 14, threads, mb, nb, kc };
-                let mut gemm = f64::INFINITY;
-                let t = best_of(0.5, || {
-                    gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu);
-                });
-                rows.push((flops / t, flops * 14.0 / 1e3 / (gemm / threads as f64) / threads as f64, mb, nb, kc));
+                for bk in [512, 768, 1024] {
+                    let cfg = Config { moduli: 14, threads, mb, nb, kc, b_bytes: bk << 10 };
+                    let mut gemm = f64::INFINITY;
+                    let t = best_of(0.3, || {
+                        gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu);
+                    });
+                    rows.push((flops / t, flops * 14.0 / 1e3 / (gemm / threads as f64) / threads as f64, mb, nb, kc, bk));
+                }
             }
         }
     }
     rows.sort_by(|x, y| y.0.total_cmp(&x.0));
-    for (g, tops, mb, nb, kc) in rows {
-        println!("| {mb} | {nb} | {kc} | {g:.1} | {tops:.2} |");
+    for (g, tops, mb, nb, kc, bk) in rows {
+        println!("| {mb} | {nb} | {kc} | {bk} | {g:.1} | {tops:.2} |");
     }
 }
 
@@ -397,13 +586,13 @@ fn main() {
             // bench kernel <kt>: one micro-kernel call repeatedly on the same (cache-hot) panels.
             let kt = nums(1).first().copied().unwrap_or(8);
             let a = amx::Aligned::<i8>::zeroed((kt + 8) * 2048); // + slack for prefetches
-            let b = amx::Aligned::<i8>::zeroed(kt * 2048);
+            let b = amx::Aligned::<i8>::zeroed((kt + 8) * 2048);
             let mut c = amx::Aligned::<i32>::zeroed(32 * 32);
             amx::configure();
             let reps = 200_000_000 / (kt * 64 * 32 * 32 * 2 / 1000).max(1);
             let ops = reps as f64 * kt as f64 * 64.0 * 32.0 * 32.0 * 2.0;
-            let variants: [(&str, unsafe fn(*const i8, *const i8, usize, *mut i32, usize, bool)); 4] =
-                [("v1", amx::kernel), ("v2", amx::kernel_v2::<0>), ("v2+pf1", amx::kernel_v2::<1>), ("v2+pf4", amx::kernel_v2::<4>)];
+            let variants: [(&str, unsafe fn(*const i8, *const i8, usize, *mut i32, usize, bool)); 5] =
+                [("v1", amx::kernel), ("pfb2", amx::kernel_pfb::<2>), ("pfab1", amx::kernel_pfab::<1>), ("pfab2", amx::kernel_pfab::<2>), ("pfab4", amx::kernel_pfab::<4>)];
             let mut line = format!("kt={kt:3} (A+B {:4} KiB):", kt * 4);
             for (name, f) in variants {
                 let t = Instant::now();
@@ -477,50 +666,39 @@ fn main() {
             }
         }
         Some("blockloop") => {
-            // bench blockloop <nrp> <ncp> <kct> <chunks>: the Ozaki main loop's kernel calls for one
-            // block, with the panels of only `chunks` k chunks (cache resident when small).
+            // bench blockloop <nrp> <ncp> <kct> <chunks> <pf modes...> (see `blockloop_run`):
+            // modes run interleaved for 7 rounds (shared-VM noise); max and median TOPS.
             let v = nums(1);
             let (nrp, ncp, kct, chunks) = (v.first().copied().unwrap_or(8), v.get(1).copied().unwrap_or(8), v.get(2).copied().unwrap_or(8), v.get(3).copied().unwrap_or(1));
-            let kt = kct * chunks;
-            let pf_mode = v.get(4).copied().unwrap_or(0);
-            let a = amx::Aligned::<i8>::zeroed(nrp * kt * 2048);
-            let b = amx::Aligned::<i8>::zeroed(ncp * kt * 2048);
-            let ldacc = ncp * 32;
-            let mut acc = amx::Aligned::<i32>::zeroed(nrp * 32 * ldacc);
-            amx::configure();
-            let ops_block = (nrp * ncp * kt) as f64 * 64.0 * 32.0 * 32.0 * 2.0;
-            let reps = (4e10 / ops_block).max(1.0) as usize;
-            let t = Instant::now();
-            for _ in 0..reps {
-                for k0 in (0..kt).step_by(kct) {
-                    for rpl in 0..nrp {
-                        for cpl in 0..ncp {
-                            unsafe {
-                                amx::kernel(a[(rpl * kt + k0) * 2048..].as_ptr(), b[(cpl * kt + k0) * 2048..].as_ptr(), kct, acc.as_mut_ptr().add(rpl * 32 * ldacc + cpl * 32), ldacc * 4, k0 > 0)
-                            };
-                            // Optional: prefetch the next chunk's panels, spread over the calls.
-                            if pf_mode > 0 && k0 + kct < kt {
-                                let call = rpl * ncp + cpl;
-                                let per = (nrp + ncp) * kct * 32 / (nrp * ncp); // lines per call
-                                for x in call * per..(call + 1) * per {
-                                    let (panel, line) = (x / (kct * 32), x % (kct * 32));
-                                    let p = if panel < nrp { a[((panel * kt + k0 + kct) * 2048 + line * 64)..].as_ptr() } else { b[(((panel - nrp) * kt + k0 + kct) * 2048 + line * 64)..].as_ptr() };
-                                    unsafe {
-                                        use std::arch::x86_64::*;
-                                        match pf_mode {
-                                            1 => _mm_prefetch::<_MM_HINT_T0>(p),
-                                            2 => _mm_prefetch::<_MM_HINT_T1>(p),
-                                            _ => _mm_prefetch::<_MM_HINT_T2>(p),
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            let modes: Vec<usize> = if v.len() > 4 { v[4..].to_vec() } else { vec![0] };
+            let mut res = vec![vec![]; modes.len()];
+            for _ in 0..7 {
+                for (i, &pf) in modes.iter().enumerate() {
+                    res[i].push(blockloop_run(nrp, ncp, kct, chunks, pf, 0.15));
                 }
             }
-            amx::release();
-            println!("nrp={nrp} ncp={ncp} kct={kct} chunks={chunks} pf={pf_mode} (A+B {} KiB, acc {} KiB): {:.2} TOPS", (a.len() + b.len()) / 1024, acc.len() / 256, ops_block * reps as f64 / t.elapsed().as_secs_f64() / 1e12);
+            let kib = (nrp + ncp) * kct * chunks * 2;
+            for (i, &pf) in modes.iter().enumerate() {
+                let r = &mut res[i];
+                r.sort_by(f64::total_cmp);
+                println!("nrp={nrp} ncp={ncp} kct={kct} chunks={chunks} pf={pf} (A+B {kib} KiB, acc {} KiB): max {:.2} median {:.2} TOPS", nrp * ncp * 4, r[6], r[3]);
+            }
+        }
+        Some("mem-lab") => mem_lab(),
+        Some("strip") => {
+            // bench strip <mp> <ncp> <kt> <kct>: see `strip_run`; pf 0 and 1 interleaved, 7 rounds.
+            let v = nums(1);
+            let (mp, ncp, kt, kct) = (v.first().copied().unwrap_or(64), v.get(1).copied().unwrap_or(16), v.get(2).copied().unwrap_or(32), v.get(3).copied().unwrap_or(8));
+            let mut res = [vec![], vec![]];
+            for _ in 0..7 {
+                for (pf, r) in res.iter_mut().enumerate() {
+                    r.push(strip_run(mp, ncp, kt, kct, pf, 0.2));
+                }
+            }
+            for (pf, r) in res.iter_mut().enumerate() {
+                r.sort_by(f64::total_cmp);
+                println!("mp={mp} ncp={ncp} kt={kt} kct={kct} pf={pf} (A {} KiB, B {} KiB, acc {} KiB): max {:.2} median {:.2} TOPS", mp * kt * 2, ncp * kt * 2, ncp * 4, r[6], r[3]);
+            }
         }
         Some("bw") => {
             // bench bw: read bandwidth over a 512 MiB buffer, 1 and 4 threads.
@@ -539,10 +717,23 @@ fn main() {
                 println!("{threads} thread(s): {:.1} GB/s", (v.len() * 8) as f64 / best / 1e9);
             }
         }
+        Some("gemm-rate") => {
+            // INT8 GEMM rate inside the Ozaki main loop (default config, N=14).
+            let v = nums(1);
+            let (n, threads) = (v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
+            let (a, b) = (mat(n * n, 0.0, 1), mat(n * n, 0.0, 2));
+            let mut c = vec![0.0; n * n];
+            let mut oz = Ozaki::new();
+            let cfg = Config { threads, ..Default::default() };
+            let ops = 2.0 * (n as f64).powi(3) * 14.0;
+            let mut gemm = f64::INFINITY;
+            let t = best_of(1.0, || gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu));
+            println!("n={n} threads={threads}: {:.1} GFLOPS, INT8 GEMM {:.2} TOPS per thread", 2.0 * (n as f64).powi(3) / t / 1e9, ops / gemm / 1e12);
+        }
         Some("tune") => {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | crt | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
     }
 }

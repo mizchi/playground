@@ -241,6 +241,259 @@ pub unsafe fn kernel_bf16(a: *const u16, b: *const u16, kt: usize, c: *mut f32, 
     }
 }
 
+/// `kernel` with 4 `prefetcht1` (into L2) per k-step, one after each TDPBSSD,
+/// walking `pf` forward by 256 bytes per k-step (`kt * 256` bytes in all).
+/// Spreading the prefetches over the compute keeps the L1 fill buffers from
+/// filling up: issued in bursts of 32 or more lines between calls, they stalled
+/// the AMX pipeline (`bench mem-lab`).
+///
+/// # Safety
+/// As for `kernel`; `pf` may point anywhere (prefetches never fault).
+#[inline]
+pub unsafe fn kernel_pf(a: *const i8, b: *const i8, kt: usize, c: *mut i32, ldc_bytes: usize, accumulate: bool, pf: *const i8) {
+    debug_assert!(kt > 0);
+    unsafe {
+        let c1 = c.add(16);
+        let c2 = c.byte_add(16 * ldc_bytes);
+        let c3 = c2.add(16);
+        if accumulate {
+            asm!(
+                "tileloadd tmm0, [{c0} + {cs}*1]",
+                "tileloadd tmm1, [{c1} + {cs}*1]",
+                "tileloadd tmm2, [{c2} + {cs}*1]",
+                "tileloadd tmm3, [{c3} + {cs}*1]",
+                c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+                options(nostack, readonly),
+            );
+        } else {
+            asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", options(nostack, nomem));
+        }
+        asm!(
+            "2:",
+            "tileloadd tmm4, [{a} + {s}*1]",
+            "tileloadd tmm6, [{b} + {s}*1]",
+            "tdpbssd tmm0, tmm4, tmm6",
+            "prefetcht1 [{p}]",
+            "tileloadd tmm7, [{b} + {s}*1 + 1024]",
+            "tdpbssd tmm1, tmm4, tmm7",
+            "prefetcht1 [{p} + 64]",
+            "tileloadd tmm5, [{a} + {s}*1 + 1024]",
+            "tdpbssd tmm2, tmm5, tmm6",
+            "prefetcht1 [{p} + 128]",
+            "tdpbssd tmm3, tmm5, tmm7",
+            "prefetcht1 [{p} + 192]",
+            "add {a}, 2048",
+            "add {b}, 2048",
+            "add {p}, 256",
+            "dec {n}",
+            "jnz 2b",
+            "tilestored [{c0} + {cs}*1], tmm0",
+            "tilestored [{c1} + {cs}*1], tmm1",
+            "tilestored [{c2} + {cs}*1], tmm2",
+            "tilestored [{c3} + {cs}*1], tmm3",
+            a = inout(reg) a => _, b = inout(reg) b => _, p = inout(reg) pf => _, n = inout(reg) kt => _, s = in(reg) 64usize,
+            c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+            options(nostack),
+        );
+    }
+}
+
+/// `kernel` that prefetches the B pair `D` k-steps ahead into L1 (32 lines per
+/// k-step, 8 after each TDPBSSD). Experiment: whether the L2 latency of the
+/// streamed B tiles is what costs the L2-resident loop a third of the L1 rate.
+///
+/// # Safety
+/// As for `kernel` (prefetches never fault).
+#[inline]
+pub unsafe fn kernel_pfb<const D: usize>(a: *const i8, b: *const i8, kt: usize, c: *mut i32, ldc_bytes: usize, accumulate: bool) {
+    debug_assert!(kt > 0);
+    unsafe {
+        let c1 = c.add(16);
+        let c2 = c.byte_add(16 * ldc_bytes);
+        let c3 = c2.add(16);
+        if accumulate {
+            asm!(
+                "tileloadd tmm0, [{c0} + {cs}*1]",
+                "tileloadd tmm1, [{c1} + {cs}*1]",
+                "tileloadd tmm2, [{c2} + {cs}*1]",
+                "tileloadd tmm3, [{c3} + {cs}*1]",
+                c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+                options(nostack, readonly),
+            );
+        } else {
+            asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", options(nostack, nomem));
+        }
+        asm!(
+            "2:",
+            "tileloadd tmm4, [{a} + {s}*1]",
+            "tileloadd tmm6, [{b} + {s}*1]",
+            "tdpbssd tmm0, tmm4, tmm6",
+            "prefetcht0 [{b} + {d} + 0]",
+            "prefetcht0 [{b} + {d} + 64]",
+            "prefetcht0 [{b} + {d} + 128]",
+            "prefetcht0 [{b} + {d} + 192]",
+            "prefetcht0 [{b} + {d} + 256]",
+            "prefetcht0 [{b} + {d} + 320]",
+            "prefetcht0 [{b} + {d} + 384]",
+            "prefetcht0 [{b} + {d} + 448]",
+            "tileloadd tmm7, [{b} + {s}*1 + 1024]",
+            "tdpbssd tmm1, tmm4, tmm7",
+            "prefetcht0 [{b} + {d} + 512]",
+            "prefetcht0 [{b} + {d} + 576]",
+            "prefetcht0 [{b} + {d} + 640]",
+            "prefetcht0 [{b} + {d} + 704]",
+            "prefetcht0 [{b} + {d} + 768]",
+            "prefetcht0 [{b} + {d} + 832]",
+            "prefetcht0 [{b} + {d} + 896]",
+            "prefetcht0 [{b} + {d} + 960]",
+            "tileloadd tmm5, [{a} + {s}*1 + 1024]",
+            "tdpbssd tmm2, tmm5, tmm6",
+            "prefetcht0 [{b} + {d} + 1024]",
+            "prefetcht0 [{b} + {d} + 1088]",
+            "prefetcht0 [{b} + {d} + 1152]",
+            "prefetcht0 [{b} + {d} + 1216]",
+            "prefetcht0 [{b} + {d} + 1280]",
+            "prefetcht0 [{b} + {d} + 1344]",
+            "prefetcht0 [{b} + {d} + 1408]",
+            "prefetcht0 [{b} + {d} + 1472]",
+            "tdpbssd tmm3, tmm5, tmm7",
+            "prefetcht0 [{b} + {d} + 1536]",
+            "prefetcht0 [{b} + {d} + 1600]",
+            "prefetcht0 [{b} + {d} + 1664]",
+            "prefetcht0 [{b} + {d} + 1728]",
+            "prefetcht0 [{b} + {d} + 1792]",
+            "prefetcht0 [{b} + {d} + 1856]",
+            "prefetcht0 [{b} + {d} + 1920]",
+            "prefetcht0 [{b} + {d} + 1984]",
+            "add {a}, 2048",
+            "add {b}, 2048",
+            "dec {n}",
+            "jnz 2b",
+            "tilestored [{c0} + {cs}*1], tmm0",
+            "tilestored [{c1} + {cs}*1], tmm1",
+            "tilestored [{c2} + {cs}*1], tmm2",
+            "tilestored [{c3} + {cs}*1], tmm3",
+            a = inout(reg) a => _, b = inout(reg) b => _, n = inout(reg) kt => _, s = in(reg) 64usize, d = const D * 2048,
+            c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+            options(nostack),
+        );
+    }
+}
+
+/// `kernel` that prefetches both the A and the B pair `D` k-steps ahead into
+/// L1 (64 lines per k-step, 16 after each TDPBSSD): for calls over the whole k,
+/// with both panels in L2 and the accumulators kept in the tiles.
+///
+/// # Safety
+/// As for `kernel` (prefetches never fault).
+#[inline]
+pub unsafe fn kernel_pfab<const D: usize>(a: *const i8, b: *const i8, kt: usize, c: *mut i32, ldc_bytes: usize, accumulate: bool) {
+    debug_assert!(kt > 0);
+    unsafe {
+        let c1 = c.add(16);
+        let c2 = c.byte_add(16 * ldc_bytes);
+        let c3 = c2.add(16);
+        if accumulate {
+            asm!(
+                "tileloadd tmm0, [{c0} + {cs}*1]",
+                "tileloadd tmm1, [{c1} + {cs}*1]",
+                "tileloadd tmm2, [{c2} + {cs}*1]",
+                "tileloadd tmm3, [{c3} + {cs}*1]",
+                c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+                options(nostack, readonly),
+            );
+        } else {
+            asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", options(nostack, nomem));
+        }
+        asm!(
+            "2:",
+            "tileloadd tmm4, [{a} + {s}*1]",
+            "tileloadd tmm6, [{b} + {s}*1]",
+            "tdpbssd tmm0, tmm4, tmm6",
+            "prefetcht0 [{a} + {d} + 0]",
+            "prefetcht0 [{b} + {d} + 0]",
+            "prefetcht0 [{a} + {d} + 64]",
+            "prefetcht0 [{b} + {d} + 64]",
+            "prefetcht0 [{a} + {d} + 128]",
+            "prefetcht0 [{b} + {d} + 128]",
+            "prefetcht0 [{a} + {d} + 192]",
+            "prefetcht0 [{b} + {d} + 192]",
+            "prefetcht0 [{a} + {d} + 256]",
+            "prefetcht0 [{b} + {d} + 256]",
+            "prefetcht0 [{a} + {d} + 320]",
+            "prefetcht0 [{b} + {d} + 320]",
+            "prefetcht0 [{a} + {d} + 384]",
+            "prefetcht0 [{b} + {d} + 384]",
+            "prefetcht0 [{a} + {d} + 448]",
+            "prefetcht0 [{b} + {d} + 448]",
+            "tileloadd tmm7, [{b} + {s}*1 + 1024]",
+            "tdpbssd tmm1, tmm4, tmm7",
+            "prefetcht0 [{a} + {d} + 512]",
+            "prefetcht0 [{b} + {d} + 512]",
+            "prefetcht0 [{a} + {d} + 576]",
+            "prefetcht0 [{b} + {d} + 576]",
+            "prefetcht0 [{a} + {d} + 640]",
+            "prefetcht0 [{b} + {d} + 640]",
+            "prefetcht0 [{a} + {d} + 704]",
+            "prefetcht0 [{b} + {d} + 704]",
+            "prefetcht0 [{a} + {d} + 768]",
+            "prefetcht0 [{b} + {d} + 768]",
+            "prefetcht0 [{a} + {d} + 832]",
+            "prefetcht0 [{b} + {d} + 832]",
+            "prefetcht0 [{a} + {d} + 896]",
+            "prefetcht0 [{b} + {d} + 896]",
+            "prefetcht0 [{a} + {d} + 960]",
+            "prefetcht0 [{b} + {d} + 960]",
+            "tileloadd tmm5, [{a} + {s}*1 + 1024]",
+            "tdpbssd tmm2, tmm5, tmm6",
+            "prefetcht0 [{a} + {d} + 1024]",
+            "prefetcht0 [{b} + {d} + 1024]",
+            "prefetcht0 [{a} + {d} + 1088]",
+            "prefetcht0 [{b} + {d} + 1088]",
+            "prefetcht0 [{a} + {d} + 1152]",
+            "prefetcht0 [{b} + {d} + 1152]",
+            "prefetcht0 [{a} + {d} + 1216]",
+            "prefetcht0 [{b} + {d} + 1216]",
+            "prefetcht0 [{a} + {d} + 1280]",
+            "prefetcht0 [{b} + {d} + 1280]",
+            "prefetcht0 [{a} + {d} + 1344]",
+            "prefetcht0 [{b} + {d} + 1344]",
+            "prefetcht0 [{a} + {d} + 1408]",
+            "prefetcht0 [{b} + {d} + 1408]",
+            "prefetcht0 [{a} + {d} + 1472]",
+            "prefetcht0 [{b} + {d} + 1472]",
+            "tdpbssd tmm3, tmm5, tmm7",
+            "prefetcht0 [{a} + {d} + 1536]",
+            "prefetcht0 [{b} + {d} + 1536]",
+            "prefetcht0 [{a} + {d} + 1600]",
+            "prefetcht0 [{b} + {d} + 1600]",
+            "prefetcht0 [{a} + {d} + 1664]",
+            "prefetcht0 [{b} + {d} + 1664]",
+            "prefetcht0 [{a} + {d} + 1728]",
+            "prefetcht0 [{b} + {d} + 1728]",
+            "prefetcht0 [{a} + {d} + 1792]",
+            "prefetcht0 [{b} + {d} + 1792]",
+            "prefetcht0 [{a} + {d} + 1856]",
+            "prefetcht0 [{b} + {d} + 1856]",
+            "prefetcht0 [{a} + {d} + 1920]",
+            "prefetcht0 [{b} + {d} + 1920]",
+            "prefetcht0 [{a} + {d} + 1984]",
+            "prefetcht0 [{b} + {d} + 1984]",
+            "add {a}, 2048",
+            "add {b}, 2048",
+            "dec {n}",
+            "jnz 2b",
+            "tilestored [{c0} + {cs}*1], tmm0",
+            "tilestored [{c1} + {cs}*1], tmm1",
+            "tilestored [{c2} + {cs}*1], tmm2",
+            "tilestored [{c3} + {cs}*1], tmm3",
+            a = inout(reg) a => _, b = inout(reg) b => _, n = inout(reg) kt => _, s = in(reg) 64usize, d = const D * 2048,
+            c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+            options(nostack),
+        );
+    }
+}
+
 /// Kernel variant (experiment): loads both A tiles first, then B0, so that
 /// the second B load overlaps the first two TDPBSSDs, and prefetches the
 /// next-but-`PF` k-step of A (from L2) into L1 with 32 `prefetcht0`s.
@@ -351,57 +604,75 @@ pub fn pack_b(k: usize, n: usize, b: &[i8], ldb: usize) -> Aligned<i8> {
     out
 }
 
-/// Plain int8 GEMM on packed operands: C (row-major i32, m x n) = A * B.
-/// Blocked for L2 (A rows) and parallel over row blocks with `threads` threads.
+/// Plain int8 GEMM on packed operands: C (row-major i32, m x n) = A * B,
+/// with the blocking of the Ozaki main loop: a block of B panels (all of k,
+/// or an outer k block, at most 1 MiB) stays in L2 while 32-row strips of A
+/// stream past; per strip, k chunks of 8 k-steps keep the A piece in L1 and
+/// the next piece is prefetched inside the kernels. Parallel over blocks.
 pub fn gemm_packed(m: usize, n: usize, k: usize, ap: &[i8], bp: &[i8], c: &mut [i32], threads: usize) {
     let (mp, np, kt) = (m.div_ceil(32), n.div_ceil(32), k.div_ceil(64));
     assert!(ap.len() >= mp * kt * 2048 && bp.len() >= np * kt * 2048 && c.len() >= m * n);
-    const KCT: usize = 16; // k-steps per chunk: B micro-panel 32 KiB (L1), A block 8 pairs = 256 KiB (L2)
-    const MBP: usize = 8;
+    const KCT: usize = 8;
+    const B_BYTES: usize = 1 << 20;
+    let ncp_blk = (B_BYTES / (kt * 2048)).clamp(8, 16).min(np);
+    let ko = if ncp_blk * kt * 2048 <= B_BYTES { kt } else { (B_BYTES / (ncp_blk * 2048) / KCT * KCT).max(KCT) };
+    let mut mbp = 64.min(mp);
+    while threads > 1 && mp.div_ceil(mbp) * np.div_ceil(ncp_blk) < 2 * threads && mbp > 1 {
+        mbp /= 2;
+    }
+    let (nbi, nbj) = (mp.div_ceil(mbp), np.div_ceil(ncp_blk));
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let nblocks = mp.div_ceil(MBP);
     let cptr = c.as_mut_ptr() as usize;
     std::thread::scope(|s| {
         let work = || {
             configure();
-            let mut tile = Aligned::<i32>::zeroed(32 * 32 * MBP);
+            let mut tile = Aligned::<i32>::zeroed(32 * 32);
             loop {
                 let blk = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if blk >= nblocks {
+                if blk >= nbi * nbj {
                     break;
                 }
-                let rp0 = blk * MBP;
-                let nrp = MBP.min(mp - rp0);
-                for cp in 0..np {
-                    // Interior tiles accumulate straight into C (row stride n*4 bytes);
-                    // edge tiles go through the aligned scratch and are copied.
-                    let full_cols = (cp + 1) * 32 <= n;
-                    for k0 in (0..kt).step_by(KCT) {
-                        let kc = KCT.min(kt - k0);
-                        for r in 0..nrp {
-                            let full = full_cols && (rp0 + r + 1) * 32 <= m;
-                            let (dst, ld) = if full {
-                                (unsafe { (cptr as *mut i32).add((rp0 + r) * 32 * n + cp * 32) }, n * 4)
+                let (bi, bj) = (blk % nbi, blk / nbi);
+                let (rp0, cp0) = (bi * mbp, bj * ncp_blk);
+                let (nrp, ncp) = (mbp.min(mp - rp0), ncp_blk.min(np - cp0));
+                for o0 in (0..kt).step_by(ko) {
+                    let oe = (o0 + ko).min(kt);
+                    for r in 0..nrp {
+                        let rp = rp0 + r;
+                        let full_rows = (rp + 1) * 32 <= m;
+                        let strip = rp * kt;
+                        for k0 in (o0..oe).step_by(KCT) {
+                            let kc = KCT.min(oe - k0);
+                            let aptr = unsafe { ap.as_ptr().add((strip + k0) * 2048) };
+                            let nxt = if k0 + KCT < oe {
+                                aptr.wrapping_add(KCT * 2048)
+                            } else if r + 1 < nrp {
+                                unsafe { ap.as_ptr().add((strip + kt + o0) * 2048) }
                             } else {
-                                (unsafe { tile.as_mut_ptr().add(r * 1024) }, 128)
+                                aptr
                             };
-                            unsafe { kernel(ap.as_ptr().add(((rp0 + r) * kt + k0) * 2048), bp.as_ptr().add((cp * kt + k0) * 2048), kc, dst, ld, k0 > 0) };
+                            for cpl in 0..ncp {
+                                let cp = cp0 + cpl;
+                                let pf = nxt.wrapping_add((cpl * kc * 256) % (kc * 2048));
+                                if full_rows && (cp + 1) * 32 <= n {
+                                    let dst = unsafe { (cptr as *mut i32).add(rp * 32 * n + cp * 32) };
+                                    unsafe { kernel_pf(aptr, bp.as_ptr().add((cp * kt + k0) * 2048), kc, dst, n * 4, k0 > 0, pf) };
+                                }
+                            }
                         }
                     }
-                    for r in 0..nrp {
-                        if full_cols && (rp0 + r + 1) * 32 <= m {
+                }
+                // Edge tiles (partial rows or columns): all of k at once in scratch.
+                for r in 0..nrp {
+                    for cpl in 0..ncp {
+                        let (rp, cp) = (rp0 + r, cp0 + cpl);
+                        if (rp + 1) * 32 <= m && (cp + 1) * 32 <= n {
                             continue;
                         }
-                        for i in 0..32 {
-                            let gi = (rp0 + r) * 32 + i;
-                            if gi >= m {
-                                break;
-                            }
-                            for j in 0..32 {
-                                let gj = cp * 32 + j;
-                                if gj < n {
-                                    unsafe { *(cptr as *mut i32).add(gi * n + gj) = tile[r * 1024 + i * 32 + j] };
-                                }
+                        unsafe { kernel(ap.as_ptr().add(rp * kt * 2048), bp.as_ptr().add(cp * kt * 2048), kt, tile.as_mut_ptr(), 128, false) };
+                        for i in 0..32.min(m - rp * 32) {
+                            for j in 0..32.min(n - cp * 32) {
+                                unsafe { *(cptr as *mut i32).add((rp * 32 + i) * n + cp * 32 + j) = tile[i * 32 + j] };
                             }
                         }
                     }
