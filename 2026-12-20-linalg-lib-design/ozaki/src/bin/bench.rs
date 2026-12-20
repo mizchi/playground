@@ -208,8 +208,18 @@ fn blockloop_run(nrp: usize, ncp: usize, kct: usize, chunks: usize, pf_mode: usi
 /// A chunk in L1 and a 32 x (ncp 32) int32 accumulator strip. pf: 0 none, 1 the
 /// next A chunk spread inside the kernel (T0, 4 lines per k-step).
 fn strip_run(mp: usize, ncp: usize, kt: usize, kct: usize, pf: usize, secs: f64) -> f64 {
-    let a = amx::Aligned::<i8>::zeroed(mp * kt * 2048);
-    let b = amx::Aligned::<i8>::zeroed(ncp * kt * 2048);
+    let mut a = amx::Aligned::<i8>::zeroed(mp * kt * 2048);
+    let mut b = amx::Aligned::<i8>::zeroed(ncp * kt * 2048);
+    // Random data: AMX runs about 10% faster on zeros (3.5-3.6 TOPS here with
+    // zeros written to the buffers, 3.2-3.3 with random bytes), so all-zero
+    // operands overstate what the Ozaki residues get.
+    let mut x = 0x9e3779b97f4a7c15u64;
+    for v in a.iter_mut().chain(b.iter_mut()) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *v = (x >> 56) as i8;
+    }
     let ldacc = ncp * 32;
     let mut acc = amx::Aligned::<i32>::zeroed(32 * ldacc);
     amx::configure();
@@ -243,22 +253,37 @@ fn strip_run(mp: usize, ncp: usize, kt: usize, kct: usize, pf: usize, secs: f64)
 
 fn amx_peak() {
     use std::arch::asm;
-    let run = || {
+    // AMX is about 10% faster on zero operands, so the peak runs on random
+    // tiles unless `zero` is set.
+    let mut rnd = amx::Aligned::<i8>::zeroed(2048);
+    let mut x = 0x9e3779b97f4a7c15u64;
+    for v in rnd.iter_mut() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *v = (x >> 56) as i8;
+    }
+    let src = rnd.as_ptr() as usize;
+    let run_with = |zero: bool| {
         amx::configure();
         let iters = 1_000_000u64;
+        let p = if zero { 0 } else { src };
         let t = Instant::now();
         unsafe {
             asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", "tilezero tmm4", "tilezero tmm5",
+                 "test {p}, {p}", "jz 3f", "tileloadd tmm4, [{p} + {s}*1]", "tileloadd tmm5, [{p} + {s}*1 + 1024]", "3:",
                  "2:", "tdpbssd tmm0, tmm4, tmm5", "tdpbssd tmm1, tmm4, tmm5", "tdpbssd tmm2, tmm4, tmm5", "tdpbssd tmm3, tmm4, tmm5",
-                 "dec {n}", "jnz 2b", n = inout(reg) iters => _, options(nostack, nomem));
+                 "dec {n}", "jnz 2b", n = inout(reg) iters => _, p = in(reg) p, s = in(reg) 64usize, options(nostack));
         }
         let dt = t.elapsed().as_secs_f64();
         amx::release();
         (iters * 4) as f64 * 16.0 * 16.0 * 64.0 * 2.0 / dt / 1e12
     };
+    let run = || run_with(false);
     let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     run();
     let one = run();
+    println!("AMX INT8 TDPBSSD peak on zero tiles: 1 thread = {:.2} TOPS", run_with(true));
     let all: f64 = std::thread::scope(|s| {
         let hs: Vec<_> = (0..nt).map(|_| s.spawn(run)).collect();
         hs.into_iter().map(|h| h.join().unwrap()).sum()
@@ -724,7 +749,13 @@ fn main() {
             let (a, b) = (mat(n * n, 0.0, 1), mat(n * n, 0.0, 2));
             let mut c = vec![0.0; n * n];
             let mut oz = Ozaki::new();
-            let cfg = Config { threads, ..Default::default() };
+            let mut cfg = Config { threads, ..Default::default() };
+            if let Some(&kib) = v.get(2) {
+                cfg.b_bytes = kib << 10;
+            }
+            if let Some(&nb) = v.get(3) {
+                cfg.nb = nb;
+            }
             let ops = 2.0 * (n as f64).powi(3) * 14.0;
             let mut gemm = f64::INFINITY;
             let t = best_of(1.0, || gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu));

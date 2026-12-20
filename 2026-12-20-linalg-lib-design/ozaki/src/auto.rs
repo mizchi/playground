@@ -136,7 +136,7 @@ pub struct CostModel {
 
 impl Default for CostModel {
     fn default() -> Self {
-        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.75), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
+        Self { native_gflops: 70.0, int8_tops: 2.6, prep_ns: (2.0, 0.27), crt_ns: (1.0, 0.5), bound_ns: (2.3, 1.0), parallel_eff: 0.9, margin: 0.9 }
     }
 }
 

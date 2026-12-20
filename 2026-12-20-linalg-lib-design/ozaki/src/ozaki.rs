@@ -135,11 +135,17 @@ struct ModC {
     inv: f64,
     /// 2^31 mod m.
     c31: f64,
+    /// The same in f32 for `reduce`, and the symmetric residue of 2^20.
+    m32: f32,
+    inv32: f32,
+    r20: f32,
 }
 
 impl ModC {
     fn new(m: u64) -> Self {
-        Self { m: m as f64, inv: 1.0 / m as f64, c31: ((1u64 << 31) % m) as f64 }
+        let r20 = ((1u64 << 20) % m) as i64;
+        let r20 = if 2 * r20 > m as i64 { r20 - m as i64 } else { r20 };
+        Self { m: m as f64, inv: 1.0 / m as f64, c31: ((1u64 << 31) % m) as f64, m32: m as f32, inv32: 1.0 / m as f32, r20: r20 as f32 }
     }
 }
 
@@ -625,16 +631,38 @@ impl Ozaki {
 
 /// out = symmetric residue of Y mod m as i8 (see `sym_mod`); with `add`, of
 /// Y + out (a partial sum over a further k block: residues add).
+///
+/// In f32, 16 lanes (twice the f64 width): y = hi 2^20 + lo with |hi| <= 2^11
+/// and 0 <= lo < 2^20, so x = hi r20 + lo (+ out) is an integer below 2^20.3
+/// in magnitude, exact in f32 and congruent to Y. The computed x / m is off by
+/// at most |x/m| 2^-23 < 2^-2.7 / m, less than the 1/(2m) distance of x / m
+/// from a half-integer for odd m (for m = 256, 1/m and the product are exact).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
 unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8], add: bool) {
-    if add {
-        for (o, &y) in out.iter_mut().zip(acc) {
-            *o = unsafe { sym_mod(y as f64 + *o as f64, mc).to_int_unchecked::<i32>() } as i8;
+    use std::arch::x86_64::*;
+    let n = acc.len().min(out.len());
+    let (m, inv, r20) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32), _mm512_set1_ps(mc.r20));
+    let mask = _mm512_set1_epi32((1 << 20) - 1);
+    let mut i = 0;
+    while i + 16 <= n {
+        unsafe {
+            let y = _mm512_loadu_si512(acc.as_ptr().add(i).cast());
+            let hi = _mm512_cvtepi32_ps(_mm512_srai_epi32::<20>(y));
+            let lo = _mm512_cvtepi32_ps(_mm512_and_si512(y, mask));
+            let mut x = _mm512_fmadd_ps(hi, r20, lo);
+            if add {
+                let prev = _mm_loadu_si128(out.as_ptr().add(i).cast());
+                x = _mm512_add_ps(x, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(prev)));
+            }
+            let q = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm512_mul_ps(x, inv));
+            let r = _mm512_cvttps_epi32(_mm512_fnmadd_ps(q, m, x));
+            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm512_cvtepi32_epi8(r));
         }
-        return;
+        i += 16;
     }
-    for (o, &y) in out.iter_mut().zip(acc) {
-        *o = unsafe { sym_mod(y as f64, mc).to_int_unchecked::<i32>() } as i8;
+    for (o, &y) in out[i..n].iter_mut().zip(&acc[i..n]) {
+        let x = y as f64 + if add { *o as f64 } else { 0.0 };
+        *o = unsafe { sym_mod(x, mc).to_int_unchecked::<i32>() } as i8;
     }
 }
 
@@ -775,4 +803,40 @@ pub fn bench_crt(nm: usize, rows: usize, cols: usize, pad: bool) -> f64 {
         best = best.min(t.elapsed().as_secs_f64());
     }
     best * 1e9 / len as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduce_is_exact_over_i32() {
+        if !(std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw")) {
+            return;
+        }
+        let mut x = 0x243f6a8885a308d3u64;
+        let mut acc: Vec<i32> = vec![i32::MIN, i32::MAX, i32::MIN + 1, -1, 0, 1, (1 << 20) - 1, -(1 << 20), 128, -128, 255, -255];
+        while acc.len() < 4096 + 7 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // Mix full-range values with small ones (near the half-integer cases).
+            acc.push(if acc.len() % 2 == 0 { x as i32 } else { (x as i32) >> 20 });
+        }
+        for &m in &Crt::new(MAX_MODULI).m {
+            let mc = ModC::new(m);
+            let half = m as i64 / 2;
+            let prev: Vec<i8> = acc.iter().map(|&y| (y as i64).rem_euclid(m as i64).min(127) as i8 - 60).collect();
+            for add in [false, true] {
+                let mut out = prev.clone();
+                unsafe { reduce(&acc, &mc, &mut out, add) };
+                for i in 0..acc.len() {
+                    let want = acc[i] as i64 + if add { prev[i] as i64 } else { 0 };
+                    let r = out[i] as i64;
+                    assert_eq!((r - want).rem_euclid(m as i64), 0, "m={m} y={} add={add}", acc[i]);
+                    assert!(r.abs() <= half, "m={m} r={r}");
+                }
+            }
+        }
+    }
 }
