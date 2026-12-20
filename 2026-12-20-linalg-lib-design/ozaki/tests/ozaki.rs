@@ -75,7 +75,7 @@ fn integer_inputs_are_exact() {
         let a: Vec<f64> = (0..m * k).map(|_| (rng.uniform() * 1000.0).trunc()).collect();
         let b: Vec<f64> = (0..k * n).map(|_| (rng.uniform() * 1000.0).trunc()).collect();
         for moduli in [8, 12, 16] {
-            let cfg = Config { moduli, threads: 2, mb: 64, nb: 32, kc: 128 };
+            let cfg = Config { moduli, threads: 2, mb: 64, nb: 32, kc: 128, ..Default::default() };
             let c = run(&cfg, m, n, k, &a, &b);
             for i in 0..m {
                 for j in 0..n {

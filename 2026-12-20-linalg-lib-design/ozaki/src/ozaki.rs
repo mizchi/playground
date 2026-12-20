@@ -12,8 +12,8 @@
 //!
 //! The only rounding errors are the truncations in step 1 and the final
 //! conversion of C' to f64, so the accuracy is set by the number of moduli N.
-//! Steps 2-3 run per output block (all moduli of one block before the next) so
-//! that the CRT accumulators stay in cache.
+//! Steps 2-3 run per output block: every modulus' product is reduced to a byte
+//! residue in a block buffer, and the CRT combination runs once per block.
 //!
 //! Limitations of this experiment: C = A * B only (alpha = 1, beta = 0),
 //! column-major inputs, finite inputs well inside the exponent range.
@@ -99,7 +99,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { moduli: 14, threads: 1, mb: 64, nb: 256, kc: 512 }
+        Self { moduli: 14, threads: 1, mb: 512, nb: 512, kc: 512 }
     }
 }
 
@@ -131,41 +131,31 @@ struct ModC {
     inv: f64,
     /// 2^31 mod m.
     c31: f64,
-    /// residues >= half are mapped to r - m (symmetric range).
-    half: f64,
 }
 
 impl ModC {
     fn new(m: u64) -> Self {
-        Self { m: m as f64, inv: 1.0 / m as f64, c31: ((1u64 << 31) % m) as f64, half: m.div_ceil(2) as f64 }
+        Self { m: m as f64, inv: 1.0 / m as f64, c31: ((1u64 << 31) % m) as f64 }
     }
 }
 
-/// x mod m in [0, m) for an integer-valued f64 |x| < 2^52.
+/// x - round(x / m) * m for an integer-valued f64 |x| < 2^41.
+/// The quotient's computed value is off by less than 2^-11 from x / m, while x / m
+/// is at least 1/(2m) >= 2^-9 away from a half-integer for odd m, so the rounding
+/// is exact and the result lies in [-(m-1)/2, (m-1)/2]. For m = 256 (exact
+/// arithmetic) ties give +-128, which the truncating i32 -> i8 conversion maps to
+/// -128, the same class mod 256.
 #[inline(always)]
-fn fmod_pos(x: f64, mc: &ModC) -> f64 {
-    let q = (x * mc.inv).floor();
-    let mut r = x - q * mc.m;
-    if r < 0.0 {
-        r += mc.m;
-    }
-    if r >= mc.m {
-        r -= mc.m;
-    }
-    r
+fn sym_mod(x: f64, mc: &ModC) -> f64 {
+    x - (x * mc.inv).round_ties_even() * mc.m
 }
 
 /// Symmetric int8 residues of x = h * 2^31 + l for a block of values.
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
 unsafe fn residues(h: &[f64], l: &[f64], mc: &ModC, out: &mut [i8]) {
     for ((o, &h), &l) in out.iter_mut().zip(h).zip(l) {
-        let y = h * mc.c31 + l; // |y| < 2^40: exact
-        let mut r = fmod_pos(y, mc);
-        if r >= mc.half {
-            r -= mc.m;
-        }
-        // r is in [-128, 127]: the unchecked conversion vectorizes (cvttpd2dq + vpmovdb),
-        // the saturating `as` did not.
+        let r = sym_mod(h * mc.c31 + l, mc); // |h * c31 + l| < 2^40: exact
+        // The unchecked conversion vectorizes (cvttpd2dq + vpmovdb), `as` did not.
         *o = unsafe { r.to_int_unchecked::<i32>() } as i8;
     }
 }
@@ -185,6 +175,110 @@ fn pow2(e: i32) -> f64 {
     f64::from_bits(((e + 1023) as u64) << 52)
 }
 
+/// Sum of squares with 8 independent partial sums (a plain `.sum()` is one serial
+/// dependency chain: ~4 cycles per element).
+fn sum_sq(x: &[f64]) -> f64 {
+    let mut acc = [0.0f64; 8];
+    let mut it = x.chunks_exact(8);
+    for c in &mut it {
+        for (s, &v) in acc.iter_mut().zip(c) {
+            *s += v * v;
+        }
+    }
+    let tail: f64 = it.remainder().iter().map(|v| v * v).sum();
+    acc.iter().sum::<f64>() + tail
+}
+
+/// h[i * 64 + kk] = a[i + kk * lda] * scale[i] for a full 32 x 64 block of A
+/// (column-major), via 8 x 8 register transposes.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn gather_a(a: &[f64], lda: usize, scale: &[f64; 32], h: &mut [f64]) {
+    use std::arch::x86_64::*;
+    assert!(a.len() >= 63 * lda + 32 && h.len() >= 2048);
+    let (ap, hp) = (a.as_ptr(), h.as_mut_ptr());
+    let lo2 = _mm512_setr_epi64(0, 1, 8, 9, 4, 5, 12, 13);
+    let hi2 = _mm512_setr_epi64(2, 3, 10, 11, 6, 7, 14, 15);
+    let lo4 = _mm512_setr_epi64(0, 1, 2, 3, 8, 9, 10, 11);
+    let hi4 = _mm512_setr_epi64(4, 5, 6, 7, 12, 13, 14, 15);
+    for i0 in (0..32).step_by(8) {
+        let sc = unsafe { _mm512_loadu_pd(scale.as_ptr().add(i0)) };
+        for kk0 in (0..64).step_by(8) {
+            // r[c] = column kk0 + c, rows i0 .. i0 + 8.
+            let r: [__m512d; 8] = std::array::from_fn(|c| unsafe { _mm512_mul_pd(_mm512_loadu_pd(ap.add(i0 + (kk0 + c) * lda)), sc) });
+            let t: [__m512d; 8] = std::array::from_fn(|x| {
+                let (p, q) = (r[x & !1], r[x | 1]);
+                if x % 2 == 0 { _mm512_unpacklo_pd(p, q) } else { _mm512_unpackhi_pd(p, q) }
+            });
+            // u[0..4] from t[0..4] (columns 0-3), u[4..8] from t[4..8] (columns 4-7);
+            // u[g*4 + e]: element pairs e (0, 4), (1, 5), (2, 6), (3, 7) of four columns.
+            let u: [__m512d; 8] = std::array::from_fn(|x| {
+                let g = (x / 4) * 4;
+                let e = x % 4;
+                let (p, q) = (t[g + (e & 1)], t[g + 2 + (e & 1)]);
+                if e < 2 { _mm512_permutex2var_pd(p, lo2, q) } else { _mm512_permutex2var_pd(p, hi2, q) }
+            });
+            for e in 0..4 {
+                let (p, q) = (u[e], u[4 + e]);
+                unsafe {
+                    _mm512_storeu_pd(hp.add((i0 + e) * 64 + kk0), _mm512_permutex2var_pd(p, lo4, q));
+                    _mm512_storeu_pd(hp.add((i0 + e + 4) * 64 + kk0), _mm512_permutex2var_pd(p, hi4, q));
+                }
+            }
+        }
+    }
+}
+
+/// Scalar version of `gather_a` for partial blocks (zero padding).
+#[allow(clippy::too_many_arguments)]
+fn gather_a_edge(a: &[f64], lda: usize, rp: usize, t: usize, rows: usize, k: usize, scale: &[f64; 32], h: &mut [f64]) {
+    for kk in 0..64 {
+        let p = t * 64 + kk;
+        let col = if p < k { &a[rp * 32 + p * lda..][..rows] } else { &[][..] };
+        for i in 0..32 {
+            h[i * 64 + kk] = if i < col.len() { col[i] * scale[i] } else { 0.0 };
+        }
+    }
+}
+
+/// VNNI layout of a full 64 x 32 block of B (column j contiguous in k):
+/// h[half * 1024 + (kk / 4) * 64 + jj * 4 + kk % 4] = b[kk + j * ldb] * scale[j],
+/// j = 16 * half + jj. Four consecutive k of a column are one 256-bit lane, so the
+/// layout is a shuffle of 256-bit halves.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn gather_b(b: &[f64], ldb: usize, scale: &[f64; 32], h: &mut [f64]) {
+    use std::arch::x86_64::*;
+    assert!(b.len() >= 31 * ldb + 64 && h.len() >= 2048);
+    let (bp, hp) = (b.as_ptr(), h.as_mut_ptr());
+    for half in 0..2 {
+        for kk0 in (0..64).step_by(8) {
+            for q in 0..8 {
+                let (j0, j1) = (half * 16 + 2 * q, half * 16 + 2 * q + 1);
+                unsafe {
+                    let c0 = _mm512_mul_pd(_mm512_loadu_pd(bp.add(kk0 + j0 * ldb)), _mm512_set1_pd(scale[j0]));
+                    let c1 = _mm512_mul_pd(_mm512_loadu_pd(bp.add(kk0 + j1 * ldb)), _mm512_set1_pd(scale[j1]));
+                    let base = hp.add(half * 1024 + (kk0 / 4) * 64 + q * 8);
+                    _mm512_storeu_pd(base, _mm512_shuffle_f64x2::<0x44>(c0, c1));
+                    _mm512_storeu_pd(base.add(64), _mm512_shuffle_f64x2::<0xEE>(c0, c1));
+                }
+            }
+        }
+    }
+}
+
+/// Scalar version of `gather_b` for partial blocks (zero padding).
+#[allow(clippy::too_many_arguments)]
+fn gather_b_edge(b: &[f64], ldb: usize, cp: usize, t: usize, cols: usize, k: usize, scale: &[f64; 32], h: &mut [f64]) {
+    for j in 0..32 {
+        let (half, jj) = (j / 16, j % 16);
+        let col = if j < cols { &b[(cp * 32 + j) * ldb..][..k] } else { &[][..] };
+        for kk in 0..64 {
+            let p = t * 64 + kk;
+            let idx = half * 1024 + (kk / 4) * 64 + jj * 4 + kk % 4;
+            h[idx] = if p < col.len() { col[p] * scale[j] } else { 0.0 };
+        }
+    }
+}
+
 /// In place: x -> h, and l, with trunc(x) = h * 2^31 + l, 0 <= l < 2^31.
 /// Requires finite |x| < 2^63 (guaranteed by the scaling, |x| <= 2^62).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
@@ -194,16 +288,6 @@ unsafe fn split(h: &mut [f64], l: &mut [f64]) {
         *h = (v >> 31) as f64;
         *l = (v & ((1 << 31) - 1)) as f64;
     }
-}
-
-/// Two's-complement 128-bit integer to f64 without the `__floattidf` libcall:
-/// hi * 2^64 + lo with two roundings (relative error <= ~2^-52, which is below
-/// the truncation error of the scaled inputs).
-#[inline(always)]
-fn i128_to_f64(x: u128) -> f64 {
-    let hi = (x >> 64) as i64;
-    let lo = x as u64;
-    hi as f64 * 18446744073709551616.0 + lo as f64
 }
 
 #[derive(Clone, Copy)]
@@ -274,8 +358,8 @@ impl Ozaki {
                         let rows = 32.min(m - rp * 32);
                         let mut nrm = [0.0f64; 32];
                         for p in 0..k {
-                            for (i, v) in nrm.iter_mut().enumerate().take(rows) {
-                                let x = a[(rp * 32 + i) + p * lda];
+                            // Independent accumulators over i: vectorizes.
+                            for (v, &x) in nrm.iter_mut().zip(&a[rp * 32 + p * lda..][..rows]) {
                                 *v += x * x;
                             }
                         }
@@ -287,13 +371,10 @@ impl Ozaki {
                             unsafe { *sa.get().add(rp * 32 + i) = pow2(-s) };
                         }
                         for t in 0..kt {
-                            for kk in 0..64 {
-                                let p = t * 64 + kk;
-                                let col = if p < k { &a[rp * 32 + p * lda..][..rows] } else { &[][..] };
-                                // local layout = [half][r][kk] = i*64 + kk
-                                for i in 0..32 {
-                                    h[i * 64 + kk] = if i < col.len() { col[i] * scale[i] } else { 0.0 };
-                                }
+                            if rows == 32 && (t + 1) * 64 <= k {
+                                unsafe { gather_a(&a[rp * 32 + t * 64 * lda..], lda, &scale, &mut h) };
+                            } else {
+                                gather_a_edge(a, lda, rp, t, rows, k, &scale, &mut h);
                             }
                             unsafe { split(&mut h, &mut l) };
                             for (mi, mc) in mods.iter().enumerate() {
@@ -308,20 +389,16 @@ impl Ozaki {
                         let mut scale = [0.0f64; 32];
                         for j in 0..cols {
                             let col = &b[(cp * 32 + j) * ldb..][..k];
-                            let r = col.iter().map(|x| x * x).sum::<f64>().sqrt();
+                            let r = sum_sq(col).sqrt();
                             let s = if r == 0.0 { 0 } else { crt.e - ceil_log2(r) };
                             scale[j] = pow2(s);
                             unsafe { *sb.get().add(cp * 32 + j) = pow2(-s) };
                         }
                         for t in 0..kt {
-                            for j in 0..32 {
-                                let (half, jj) = (j / 16, j % 16);
-                                let col = if j < cols { &b[(cp * 32 + j) * ldb..][..k] } else { &[][..] };
-                                for kk in 0..64 {
-                                    let p = t * 64 + kk;
-                                    let idx = half * 1024 + (kk / 4) * 64 + jj * 4 + kk % 4;
-                                    h[idx] = if p < col.len() { col[p] * scale[j] } else { 0.0 };
-                                }
+                            if cols == 32 && (t + 1) * 64 <= k {
+                                unsafe { gather_b(&b[cp * 32 * ldb + t * 64..], ldb, &scale, &mut h) };
+                            } else {
+                                gather_b_edge(b, ldb, cp, t, cols, k, &scale, &mut h);
                             }
                             unsafe { split(&mut h, &mut l) };
                             for (mi, mc) in mods.iter().enumerate() {
@@ -336,21 +413,40 @@ impl Ozaki {
         let t_prep = t_start.elapsed().as_secs_f64();
 
         // ---- 2b-4. per output block: all moduli (AMX + fold), then finalize.
-        let (mbp, nbp, kct) = (cfg.mb / 32, cfg.nb / 32, cfg.kc / 64);
+        // Output blocks: large, because every block streams its A and B panels of every
+        // modulus from memory, and tile loads that miss L2 stall the AMX pipeline
+        // instead of overlapping with it (software prefetch did not help). The INT8
+        // rate is then ~1 / (1/P + 1/(I * BW)) with reuse I = 2 mb nb / (mb + nb).
+        // The block accumulator (mb * nb * 4 bytes) must stay in L2. Halve blocks
+        // while there are fewer than two per thread.
+        let (mut mb, mut nb) = (cfg.mb, cfg.nb);
+        while threads > 1 && m.div_ceil(mb) * n.div_ceil(nb) < 2 * threads && mb.max(nb) > 128 {
+            if mb >= nb && (mb / 2) % 32 == 0 {
+                mb /= 2;
+            } else if (nb / 2) % 32 == 0 {
+                nb /= 2;
+            } else {
+                break;
+            }
+        }
+        let (mbp, nbp, kct) = (mb / 32, nb / 32, cfg.kc / 64);
         let (nbi, nbj) = (mp.div_ceil(mbp), np.div_ceil(nbp));
         let next = AtomicUsize::new(0);
         let cptr = SendPtr(c.as_mut_ptr());
         let (ap, bp, sa, sb) = (&self.ap, &self.bp, &self.sa, &self.sb);
         let crt = &crt;
         let t_main = Instant::now();
+        let tab = CrtTab::new(&crt);
         let per_thread = on_threads(threads, || {
             amx::configure();
-            let (bm, bn) = (cfg.mb, cfg.nb);
+            let (bm, bn) = (mb, nb);
             let mut acc = amx::Aligned::<i32>::zeroed(bm * bn);
-            // S = sum_l y_l W_l kept as 4 u64 lanes of 32-bit limbs (structure of arrays):
-            // y_l < 2^8 and a limb < 2^32, so 16 terms stay below 2^44 per lane.
-            let mut s_acc: [Vec<u64>; 4] = std::array::from_fn(|_| vec![0u64; bm * bn]);
-            let mut q_acc = vec![0.0f64; bm * bn];
+            // Residues (Y_l mod m_l) of every modulus for the block, 1 byte each:
+            // the CRT combination runs once per block, after the last modulus.
+            // Per-modulus stride padded by 256 bytes: with a power-of-two stride the 14-16
+            // residue streams of `crt_row` all map to one L1 set (12 ways).
+            let mut res = vec![0i8; nm * (bm * bn + 256)];
+            let mut out_rows = vec![0.0f64; 8 * bn];
             let (mut tg, mut tf, mut tz) = (0.0, 0.0, 0.0);
             loop {
                 let blk = next.fetch_add(1, Relaxed);
@@ -360,23 +456,23 @@ impl Ozaki {
                 let (bi, bj) = (blk % nbi, blk / nbi);
                 let (rp0, cp0) = (bi * mbp, bj * nbp);
                 let (nrp, ncp) = (mbp.min(mp - rp0), nbp.min(np - cp0));
-                let ldacc = ncp * 32; // row stride of the block accumulators
-                for v in s_acc.iter_mut() {
-                    v[..nrp * 32 * ldacc].fill(0);
-                }
-                q_acc[..nrp * 32 * ldacc].fill(0.0);
+                let ldacc = ncp * 32; // row stride of the block accumulator
+                let len = nrp * 32 * ldacc;
+                let rstride = len + 256;
                 for (mi, mc) in mods.iter().enumerate() {
                     let t0 = Instant::now();
                     let (am, bmod) = (&ap[mi * a_mod..], &bp[mi * b_mod..]);
+                    // k chunk outermost: the A pair panel (kct x 2 KiB) stays in L1 over
+                    // the column pairs, the B chunk of the block (ncp x kct x 2 KiB) in L2.
                     for k0 in (0..kt).step_by(kct) {
                         let kc = kct.min(kt - k0);
-                        for cpl in 0..ncp {
-                            let bptr = bmod[((cp0 + cpl) * kt + k0) * 2048..].as_ptr();
-                            for rpl in 0..nrp {
+                        for rpl in 0..nrp {
+                            let aptr = am[((rp0 + rpl) * kt + k0) * 2048..].as_ptr();
+                            for cpl in 0..ncp {
                                 unsafe {
                                     amx::kernel(
-                                        am[((rp0 + rpl) * kt + k0) * 2048..].as_ptr(),
-                                        bptr,
+                                        aptr,
+                                        bmod[((cp0 + cpl) * kt + k0) * 2048..].as_ptr(),
                                         kc,
                                         acc.as_mut_ptr().add(rpl * 32 * ldacc + cpl * 32),
                                         ldacc * 4,
@@ -387,33 +483,31 @@ impl Ozaki {
                         }
                     }
                     let t1 = Instant::now();
-                    let len = nrp * 32 * ldacc;
-                    let w = crt.w[mi];
-                    let limbs = [w as u32, (w >> 32) as u32, (w >> 64) as u32, (w >> 96) as u32];
-                    let [s0, s1, s2, s3] = &mut s_acc;
-                    unsafe { fold(&acc[..len], mc, limbs, crt.wfrac[mi], &mut s0[..len], &mut s1[..len], &mut s2[..len], &mut s3[..len], &mut q_acc[..len]) };
+                    unsafe { reduce(&acc[..len], mc, &mut res[mi * rstride..][..len]) };
                     tg += (t1 - t0).as_secs_f64();
                     tf += t1.elapsed().as_secs_f64();
                 }
+                // CRT combination and conversion, one block row at a time; 8 rows are
+                // buffered so that every write to (column-major) C fills a cache line.
+                // Writing row by row put the whole row into one L1 set when ldc*8 is a
+                // multiple of 4 KiB.
                 let t2 = Instant::now();
-                for jl in 0..ncp * 32 {
-                    let j = cp0 * 32 + jl;
-                    if j >= n {
-                        break;
+                let cols = ldacc.min(n - cp0 * 32);
+                let rows = (nrp * 32).min(m - rp0 * 32);
+                for il0 in (0..rows).step_by(8) {
+                    let nr = 8.min(rows - il0);
+                    for r in 0..nr {
+                        let il = il0 + r;
+                        unsafe {
+                            crt_row(&res[il * ldacc..], rstride, &tab, &sb[cp0 * 32..][..cols], sa[rp0 * 32 + il], &mut out_rows[r * bn..][..cols])
+                        };
                     }
-                    for il in 0..nrp * 32 {
-                        let i = rp0 * 32 + il;
-                        if i >= m {
-                            break;
+                    let i0 = rp0 * 32 + il0;
+                    for jl in 0..cols {
+                        let dst = unsafe { cptr.get().add(i0 + (cp0 * 32 + jl) * ldc) };
+                        for r in 0..nr {
+                            unsafe { *dst.add(r) = out_rows[r * bn + jl] };
                         }
-                        let idx = il * ldacc + jl;
-                        let q = q_acc[idx].round() as u128;
-                        let sum = (s_acc[0][idx] as u128)
-                            .wrapping_add((s_acc[1][idx] as u128) << 32)
-                            .wrapping_add((s_acc[2][idx] as u128) << 64)
-                            .wrapping_add((s_acc[3][idx] as u128) << 96);
-                        let cp = sum.wrapping_sub(q.wrapping_mul(crt.big_m));
-                        unsafe { *cptr.get().add(i + j * ldc) = i128_to_f64(cp) * sa[i] * sb[j] };
                     }
                 }
                 tz += t2.elapsed().as_secs_f64();
@@ -432,20 +526,149 @@ impl Ozaki {
     }
 }
 
-/// S += (Y mod m) * W, limb by limb; q += (Y mod m) * (W / M).
-/// Written so that LLVM vectorizes it (8 lanes, vpmuludq for the limbs).
+/// out = symmetric residue of Y mod m as i8 (see `sym_mod`).
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn fold(acc: &[i32], mc: &ModC, w: [u32; 4], wfrac: f64, s0: &mut [u64], s1: &mut [u64], s2: &mut [u64], s3: &mut [u64], q: &mut [f64]) {
-    let n = acc.len();
-    let (s0, s1, s2, s3, q) = (&mut s0[..n], &mut s1[..n], &mut s2[..n], &mut s3[..n], &mut q[..n]);
-    for i in 0..n {
-        let r = fmod_pos(acc[i] as f64, mc);
-        let ri = unsafe { r.to_int_unchecked::<u32>() } as u64; // 0 <= r < 256
-        s0[i] += ri * w[0] as u64;
-        s1[i] += ri * w[1] as u64;
-        s2[i] += ri * w[2] as u64;
-        s3[i] += ri * w[3] as u64;
-        q[i] += r * wfrac;
+unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [i8]) {
+    for (o, &y) in out.iter_mut().zip(acc) {
+        *o = unsafe { sym_mod(y as f64, mc).to_int_unchecked::<i32>() } as i8;
     }
+}
+
+const PIECE: u32 = 40;
+const PIECE_MASK: i64 = (1 << PIECE) - 1;
+
+/// CRT constants split into 40-bit pieces, so that sum_l r_l W_l accumulates
+/// exactly in f64 with FMAs: |r_l| <= 128 and a piece < 2^40 give products below
+/// 2^47, and 16 of them stay below 2^51 < 2^53.
+struct CrtTab {
+    /// Number of pieces in use: ceil(log2 M / 40), 2..=4.
+    pieces: usize,
+    w: Vec<[f64; 4]>,
+    m: [f64; 4],
+    inv_m: f64,
+}
+
+impl CrtTab {
+    fn new(crt: &Crt) -> Self {
+        let split = |x: u128| std::array::from_fn(|p| ((x >> (PIECE * p as u32)) as u64 & PIECE_MASK as u64) as f64);
+        let pieces = (128 - crt.big_m.leading_zeros()).div_ceil(PIECE).clamp(2, 4) as usize;
+        Self { pieces, w: crt.w.iter().map(|&w| split(w)).collect(), m: split(crt.big_m), inv_m: 1.0 / crt.big_m as f64 }
+    }
+}
+
+/// CRT combination and conversion of one block row: for each element j,
+/// S = sum_l r_l W_l (in 40-bit pieces), q = round(S / M) and
+/// out_j = (S - q M) * sa * sb_j. `res` holds the residues of modulus l at `l * stride`.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn crt_row(res: &[i8], stride: usize, tab: &CrtTab, sb: &[f64], sa: f64, out: &mut [f64]) {
+    let n = out.len();
+    assert!(sb.len() >= n && res.len() >= (tab.w.len() - 1) * stride + n);
+    let mut j = 0;
+    while j + 8 <= n {
+        let (r, b, o) = unsafe { (res.as_ptr().add(j), sb.as_ptr().add(j), out.as_mut_ptr().add(j)) };
+        unsafe {
+            match tab.pieces {
+                2 => crt8::<2>(r, stride, tab, b, sa, o),
+                3 => crt8::<3>(r, stride, tab, b, sa, o),
+                _ => crt8::<4>(r, stride, tab, b, sa, o),
+            }
+        }
+        j += 8;
+    }
+    for j in j..n {
+        out[j] = crt1(&res[j..], stride, tab) * sa * sb[j];
+    }
+}
+
+/// 8 elements with explicit AVX-512, the moduli loop inside so that the piece
+/// accumulators stay in registers (LLVM's own vectorization of the earlier
+/// u64-limb version shuffled across lanes and ran ~3x slower).
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+#[inline]
+unsafe fn crt8<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, sb: *const f64, sa: f64, out: *mut f64) {
+    use std::arch::x86_64::*;
+    let mut s = [_mm512_setzero_pd(); P];
+    for (l, wl) in tab.w.iter().enumerate() {
+        let r = _mm512_cvtepi32_pd(unsafe { _mm256_cvtepi8_epi32(_mm_loadl_epi64(res.add(l * stride) as *const __m128i)) });
+        for p in 0..P {
+            s[p] = _mm512_fmadd_pd(r, _mm512_set1_pd(wl[p]), s[p]);
+        }
+    }
+    // q = round(S / M). The f64 value of S = sum_p s_p 2^{40p} is accurate to ~2^-50
+    // of the largest term, and every term is below ~2^12 M, so S / M is within
+    // ~2^-38 of its true value, far inside the 1/4 margin (|C'| <= M/4).
+    let p40 = _mm512_set1_pd((1u64 << PIECE) as f64);
+    let mut sf = s[P - 1];
+    for p in (0..P - 1).rev() {
+        sf = _mm512_fmadd_pd(sf, p40, s[p]);
+    }
+    let q = _mm512_roundscale_pd::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm512_mul_pd(sf, _mm512_set1_pd(tab.inv_m)));
+    // d_p = s_p - q M_p: exact (|q| < 2^12, M_p < 2^40), then carries in i64.
+    let mask = _mm512_set1_epi64(PIECE_MASK);
+    let mut v = [_mm512_setzero_si512(); P];
+    let mut carry = _mm512_setzero_si512();
+    for p in 0..P {
+        let d = _mm512_add_epi64(_mm512_cvtpd_epi64(_mm512_fnmadd_pd(q, _mm512_set1_pd(tab.m[p]), s[p])), carry);
+        if p + 1 < P {
+            v[p] = _mm512_and_si512(d, mask);
+            carry = _mm512_srai_epi64::<40>(d);
+        } else {
+            v[p] = d; // top piece keeps the sign
+        }
+    }
+    // C' = sum_p v_p 2^{40p}, |C'| < 2^126: lo = C' mod 2^64, hi = C' >> 64.
+    let lo = _mm512_or_si512(v[0], _mm512_slli_epi64::<40>(v[1]));
+    let hi = match P {
+        2 => _mm512_srai_epi64::<24>(v[1]),
+        3 => _mm512_or_si512(_mm512_srli_epi64::<24>(v[1]), _mm512_slli_epi64::<16>(v[2])),
+        _ => _mm512_add_epi64(_mm512_or_si512(_mm512_srli_epi64::<24>(v[1]), _mm512_slli_epi64::<16>(v[2])), _mm512_slli_epi64::<56>(v[P - 1])),
+    };
+    // If C' fits in i64 (hi is the sign extension of lo), convert it directly:
+    // hi * 2^64 + lo would cancel catastrophically. Otherwise |C'| >= 2^63 and
+    // rounding lo first costs at most 2^-52 relative.
+    let small = _mm512_cmpeq_epi64_mask(hi, _mm512_srai_epi64::<63>(lo));
+    let big = _mm512_fmadd_pd(_mm512_cvtepi64_pd(hi), _mm512_set1_pd(18446744073709551616.0), _mm512_cvtepu64_pd(lo));
+    let c = _mm512_mask_blend_pd(small, big, _mm512_cvtepi64_pd(lo));
+    let scale = _mm512_mul_pd(_mm512_set1_pd(sa), unsafe { _mm512_loadu_pd(sb) });
+    unsafe { _mm512_storeu_pd(out, _mm512_mul_pd(c, scale)) };
+}
+
+/// Scalar CRT for one element (row tails): exact 128-bit arithmetic.
+fn crt1(res: &[i8], stride: usize, tab: &CrtTab) -> f64 {
+    let mut s = [0.0f64; 4];
+    for (l, wl) in tab.w.iter().enumerate() {
+        let r = res[l * stride] as f64;
+        for p in 0..4 {
+            s[p] = r.mul_add(wl[p], s[p]);
+        }
+    }
+    let sf = s.iter().rev().fold(0.0, |acc, &x| acc * (1u64 << PIECE) as f64 + x);
+    let q = (sf * tab.inv_m).round_ties_even();
+    let mut c: i128 = 0;
+    for p in 0..4 {
+        c += ((s[p] - q * tab.m[p]) as i128) << (PIECE as usize * p);
+    }
+    c as f64
+}
+
+/// Micro-benchmark helper: ns per element of the CRT combination (`crt_row`)
+/// over `rows` rows of `cols` elements, with `nm` moduli.
+#[doc(hidden)]
+pub fn bench_crt(nm: usize, rows: usize, cols: usize, pad: bool) -> f64 {
+    let tab = CrtTab::new(&Crt::new(nm));
+    let len = rows * cols;
+    let stride = len + if pad { 256 } else { 0 };
+    let res: Vec<i8> = (0..nm * stride).map(|i| (i * 2654435761 % 251) as i8).collect();
+    let sb = vec![1.0; cols];
+    let mut out = vec![0.0; cols];
+    let mut best = f64::INFINITY;
+    for _ in 0..20 {
+        let t = Instant::now();
+        for r in 0..rows {
+            unsafe { crt_row(&res[r * cols..], stride, &tab, &sb, 1.0, &mut out) };
+            std::hint::black_box(&mut out);
+        }
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    best * 1e9 / len as f64
 }

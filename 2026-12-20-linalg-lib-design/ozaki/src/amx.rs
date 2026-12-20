@@ -18,6 +18,13 @@ pub const TILE_BYTES: usize = 1024;
 /// Zero-initialized, 64-byte aligned buffer. Tile loads/stores that are not
 /// 64-byte aligned split every 64-byte row over two cache lines and were
 /// measured ~6.7x slower here (4 x TILELOADD from L1: 64 ns vs 9.6 ns).
+const HUGE: usize = 2 << 20;
+const MADV_HUGEPAGE: i32 = 14;
+
+unsafe extern "C" {
+    fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+}
+
 pub struct Aligned<T: Copy> {
     ptr: *mut T,
     len: usize,
@@ -28,13 +35,22 @@ unsafe impl<T: Copy + Sync> Sync for Aligned<T> {}
 
 impl<T: Copy> Aligned<T> {
     fn layout(len: usize) -> std::alloc::Layout {
-        std::alloc::Layout::from_size_align((len * size_of::<T>()).max(64), 64).unwrap()
+        let bytes = (len * size_of::<T>()).max(64);
+        let align = if bytes >= HUGE { HUGE } else { 64 };
+        std::alloc::Layout::from_size_align(bytes.next_multiple_of(align), align).unwrap()
     }
     /// All-zero bytes must be a valid `T` (true for the integer / float types used here).
+    /// Buffers of 2 MiB or more are 2 MiB aligned and marked MADV_HUGEPAGE before
+    /// they are first touched (the packed residues of all moduli reach hundreds of MiB).
     pub fn zeroed(len: usize) -> Self {
-        let ptr = unsafe { std::alloc::alloc_zeroed(Self::layout(len)) } as *mut T;
+        let layout = Self::layout(len);
+        let ptr = unsafe { std::alloc::alloc(layout) };
         assert!(!ptr.is_null(), "allocation failed");
-        Self { ptr, len }
+        if layout.align() == HUGE {
+            unsafe { madvise(ptr as *mut _, layout.size(), MADV_HUGEPAGE) };
+        }
+        unsafe { ptr.write_bytes(0, layout.size()) };
+        Self { ptr: ptr as *mut T, len }
     }
     /// Grows (re-zeroing) if `len` exceeds the current length.
     pub fn ensure(&mut self, len: usize) {

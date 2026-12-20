@@ -136,8 +136,8 @@ fn accuracy(n: usize, k: usize) {
 fn compare(threads: usize, sizes: &[usize]) {
     #[cfg(feature = "openblas")]
     openblas::set_threads(threads);
-    println!("Effective FP64 GFLOPS (2n^3 / best time), {threads} thread(s). Ozaki breakdown: % of wall time in prep, and of the main phase's CPU time in INT8 GEMM / fold / finalize.\n");
-    println!("| n | native (dgemm crate) | OpenBLAS | Ozaki N=12 | Ozaki N=14 | Ozaki N=16 | N=14 vs native | N=14 breakdown prep / gemm / fold / fin |");
+    println!("Effective FP64 GFLOPS (2n^3 / best time), {threads} thread(s). Ozaki breakdown: % of wall time in prep, and of the main phase's CPU time in INT8 GEMM / reduce (Y mod m) / CRT + conversion.\n");
+    println!("| n | native (dgemm crate) | OpenBLAS | Ozaki N=12 | Ozaki N=14 | Ozaki N=16 | N=14 vs native | N=14 breakdown prep / gemm / reduce / crt |");
     println!("|---|---|---|---|---|---|---|---|");
     let mut oz = Ozaki::new();
     for &n in sizes {
@@ -145,7 +145,7 @@ fn compare(threads: usize, sizes: &[usize]) {
         let b = mat(n * n, 0.0, 2);
         let mut c = vec![0.0; n * n];
         let flops = 2.0 * (n as f64).powi(3) / 1e9;
-        let budget = 1.0;
+        let budget = 3.0;
         let t_nat = best_of(budget, || native(threads, n, n, n, &a, &b, &mut c));
         #[cfg(feature = "openblas")]
         let ob = format!("{:.1}", flops / best_of(budget, || openblas::dgemm(n, n, n, &a, &b, &mut c)));
@@ -192,22 +192,23 @@ fn tune(n: usize, threads: usize) {
     let mut c = vec![0.0; n * n];
     let mut oz = Ozaki::new();
     let flops = 2.0 * (n as f64).powi(3) / 1e9;
-    println!("| mb | nb | kc | GFLOPS (N=14) |\n|---|---|---|---|");
+    println!("| mb | nb | kc | GFLOPS (N=14) | INT8 GEMM TOPS per thread |\n|---|---|---|---|---|");
     let mut rows = vec![];
-    for mb in [64, 128, 256] {
-        for nb in [64, 128, 256] {
-            for kc in [512, 1024, 4096] {
+    for mb in [256, 512, 1024] {
+        for nb in [256, 512] {
+            for kc in [256, 512, 1024] {
                 let cfg = Config { moduli: 14, threads, mb, nb, kc };
+                let mut gemm = f64::INFINITY;
                 let t = best_of(0.5, || {
-                    oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n);
+                    gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu);
                 });
-                rows.push((flops / t, mb, nb, kc));
+                rows.push((flops / t, flops * 14.0 / 1e3 / (gemm / threads as f64) / threads as f64, mb, nb, kc));
             }
         }
     }
     rows.sort_by(|x, y| y.0.total_cmp(&x.0));
-    for (g, mb, nb, kc) in rows {
-        println!("| {mb} | {nb} | {kc} | {g:.1} |");
+    for (g, tops, mb, nb, kc) in rows {
+        println!("| {mb} | {nb} | {kc} | {g:.1} | {tops:.2} |");
     }
 }
 
@@ -253,10 +254,93 @@ fn main() {
             let sizes = if v.len() > 1 { v[1..].to_vec() } else { vec![512, 1024, 2048, 4096] };
             compare(threads, &sizes);
         }
+        Some("crt") => {
+            // bench crt: ns per output element of the CRT combination alone (block 256 x 256).
+            for nm in [12, 14, 16] {
+                let (a, b) = (ozaki::ozaki::bench_crt(nm, 256, 256, false), ozaki::ozaki::bench_crt(nm, 256, 256, true));
+                println!("N={nm}: {a:.2} ns/element (stride 64 KiB), {b:.2} ns/element (stride padded by 256 B)");
+            }
+        }
+        Some("prep") => {
+            // bench prep <n>: prep wall time (1 thread) against the number of moduli,
+            // to separate the per-modulus residue cost from scaling and gathering.
+            let n = nums(1).first().copied().unwrap_or(1024);
+            let a: Vec<f64> = (0..n * n).map(|i| ((i * 2654435761) % 1000) as f64 / 999.0 - 0.5).collect();
+            let mut c = vec![0.0; n * n];
+            let mut oz = Ozaki::new();
+            for nm in [1, 2, 7, 14] {
+                let cfg = Config { moduli: nm, ..Default::default() };
+                let best = (0..5).map(|_| oz.dgemm(&cfg, n, n, n, &a, n, &a, n, &mut c, n).prep).fold(f64::INFINITY, f64::min);
+                println!("n={n} N={nm:2}: prep {:.2} ms = {:.2} ns per input element", best * 1e3, best * 1e9 / (2 * n * n) as f64);
+            }
+        }
+        Some("blockloop") => {
+            // bench blockloop <nrp> <ncp> <kct> <chunks>: the Ozaki main loop's kernel calls for one
+            // block, with the panels of only `chunks` k chunks (cache resident when small).
+            let v = nums(1);
+            let (nrp, ncp, kct, chunks) = (v.first().copied().unwrap_or(8), v.get(1).copied().unwrap_or(8), v.get(2).copied().unwrap_or(8), v.get(3).copied().unwrap_or(1));
+            let kt = kct * chunks;
+            let pf_mode = v.get(4).copied().unwrap_or(0);
+            let a = amx::Aligned::<i8>::zeroed(nrp * kt * 2048);
+            let b = amx::Aligned::<i8>::zeroed(ncp * kt * 2048);
+            let ldacc = ncp * 32;
+            let mut acc = amx::Aligned::<i32>::zeroed(nrp * 32 * ldacc);
+            amx::configure();
+            let ops_block = (nrp * ncp * kt) as f64 * 64.0 * 32.0 * 32.0 * 2.0;
+            let reps = (4e10 / ops_block).max(1.0) as usize;
+            let t = Instant::now();
+            for _ in 0..reps {
+                for k0 in (0..kt).step_by(kct) {
+                    for rpl in 0..nrp {
+                        for cpl in 0..ncp {
+                            unsafe {
+                                amx::kernel(a[(rpl * kt + k0) * 2048..].as_ptr(), b[(cpl * kt + k0) * 2048..].as_ptr(), kct, acc.as_mut_ptr().add(rpl * 32 * ldacc + cpl * 32), ldacc * 4, k0 > 0)
+                            };
+                            // Optional: prefetch the next chunk's panels, spread over the calls.
+                            if pf_mode > 0 && k0 + kct < kt {
+                                let call = rpl * ncp + cpl;
+                                let per = (nrp + ncp) * kct * 32 / (nrp * ncp); // lines per call
+                                for x in call * per..(call + 1) * per {
+                                    let (panel, line) = (x / (kct * 32), x % (kct * 32));
+                                    let p = if panel < nrp { a[((panel * kt + k0 + kct) * 2048 + line * 64)..].as_ptr() } else { b[(((panel - nrp) * kt + k0 + kct) * 2048 + line * 64)..].as_ptr() };
+                                    unsafe {
+                                        use std::arch::x86_64::*;
+                                        match pf_mode {
+                                            1 => _mm_prefetch::<_MM_HINT_T0>(p),
+                                            2 => _mm_prefetch::<_MM_HINT_T1>(p),
+                                            _ => _mm_prefetch::<_MM_HINT_T2>(p),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            amx::release();
+            println!("nrp={nrp} ncp={ncp} kct={kct} chunks={chunks} pf={pf_mode} (A+B {} KiB, acc {} KiB): {:.2} TOPS", (a.len() + b.len()) / 1024, acc.len() / 256, ops_block * reps as f64 / t.elapsed().as_secs_f64() / 1e12);
+        }
+        Some("bw") => {
+            // bench bw: read bandwidth over a 512 MiB buffer, 1 and 4 threads.
+            let v = amx::Aligned::<u64>::zeroed(64 << 20);
+            for threads in [1usize, 4] {
+                let mut best = f64::INFINITY;
+                for _ in 0..3 {
+                    let t = Instant::now();
+                    std::thread::scope(|s| {
+                        for c in v.chunks(v.len() / threads) {
+                            s.spawn(move || std::hint::black_box(c.iter().fold(0u64, |a, &x| a ^ x)));
+                        }
+                    });
+                    best = best.min(t.elapsed().as_secs_f64());
+                }
+                println!("{threads} thread(s): {:.1} GB/s", (v.len() * 8) as f64 / best / 1e9);
+            }
+        }
         Some("tune") => {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads>"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | crt"),
     }
 }
