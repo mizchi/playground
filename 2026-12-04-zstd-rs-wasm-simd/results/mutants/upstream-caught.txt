@@ -1,0 +1,154 @@
+simd/src/decoder.rs:405:9: replace Decoder::decode_frame -> Result<usize, Error> with Ok(0)
+simd/src/decoder.rs:474:26: replace > with == in Decoder::decode_frame
+simd/src/decoder.rs:474:26: replace > with < in Decoder::decode_frame
+simd/src/decoder.rs:474:66: replace < with == in Decoder::decode_frame
+simd/src/decoder.rs:405:9: replace Decoder::decode_frame -> Result<usize, Error> with Ok(1)
+simd/src/decoder.rs:474:66: replace < with > in Decoder::decode_frame
+simd/src/decoder.rs:474:51: replace - with / in Decoder::decode_frame
+simd/src/decoder.rs:474:78: replace + with - in Decoder::decode_frame
+simd/src/decoder.rs:475:73: replace + with - in Decoder::decode_frame
+simd/src/decoder.rs:828:9: replace Decoder::decode_compressed_block -> Result<(), Error> with Ok(())
+simd/src/decoder.rs:833:38: replace + with - in Decoder::decode_compressed_block
+simd/src/decoder.rs:833:38: replace + with * in Decoder::decode_compressed_block
+simd/src/decoder.rs:1070:9: replace Decoder::decode_sequences -> Result<(), Error> with Ok(())
+simd/src/decoder.rs:1171:36: replace + with - in Decoder::decode_sequences
+simd/src/decoder.rs:1192:12: delete ! in Decoder::decode_sequences
+simd/src/decoder.rs:1197:40: replace - with + in Decoder::decode_sequences
+simd/src/decoder.rs:1197:40: replace - with / in Decoder::decode_sequences
+simd/src/decoder.rs:1198:22: replace > with == in Decoder::decode_sequences
+simd/src/decoder.rs:1198:22: replace > with < in Decoder::decode_sequences
+simd/src/decoder.rs:1198:22: replace > with >= in Decoder::decode_sequences
+simd/src/decoder.rs:1198:37: replace - with / in Decoder::decode_sequences
+simd/src/decoder.rs:1239:9: replace Decoder::execute_sequences -> Result<usize, Error> with Ok(0)
+simd/src/decoder.rs:1239:9: replace Decoder::execute_sequences -> Result<usize, Error> with Ok(1)
+simd/src/decoder.rs:1352:50: replace > with == in Decoder::execute_sequences
+simd/src/decoder.rs:1352:50: replace > with < in Decoder::execute_sequences
+simd/src/decoder.rs:1352:50: replace > with >= in Decoder::execute_sequences
+simd/src/decoder.rs:1352:32: replace + with - in Decoder::execute_sequences
+simd/src/decoder.rs:1352:32: replace + with * in Decoder::execute_sequences
+simd/src/decoder.rs:1355:42: replace + with - in Decoder::execute_sequences
+simd/src/decoder.rs:1355:42: replace + with * in Decoder::execute_sequences
+simd/src/decoder.rs:1356:23: replace > with == in Decoder::execute_sequences
+simd/src/decoder.rs:1356:23: replace > with < in Decoder::execute_sequences
+simd/src/decoder.rs:1356:23: replace > with >= in Decoder::execute_sequences
+simd/src/decoder.rs:1356:38: replace - with / in Decoder::execute_sequences
+simd/src/decoder.rs:1363:32: replace > with == in Decoder::execute_sequences
+simd/src/decoder.rs:1363:32: replace > with < in Decoder::execute_sequences
+simd/src/decoder.rs:1363:32: replace > with >= in Decoder::execute_sequences
+simd/src/decoder.rs:1372:21: replace += with -= in Decoder::execute_sequences
+simd/src/decoder.rs:1372:21: replace += with *= in Decoder::execute_sequences
+simd/src/decoder.rs:1488:9: replace Decoder::copy_match -> Result<(), Error> with Ok(())
+simd/src/decoder.rs:1491:29: replace - with / in Decoder::copy_match
+simd/src/decoder.rs:1495:39: replace && with || in Decoder::copy_match
+simd/src/decoder.rs:1495:19: replace <= with > in Decoder::copy_match
+simd/src/decoder.rs:1495:49: replace <= with > in Decoder::copy_match
+simd/src/decoder.rs:1498:17: replace += with -= in Decoder::copy_match
+simd/src/decoder.rs:1498:17: replace += with *= in Decoder::copy_match
+simd/src/decoder.rs:1507:33: replace - with / in Decoder::copy_match
+simd/src/decoder.rs:1508:34: replace > with == in Decoder::copy_match
+simd/src/decoder.rs:1508:34: replace > with < in Decoder::copy_match
+simd/src/decoder.rs:1513:61: replace - with + in Decoder::copy_match
+simd/src/decoder.rs:1513:61: replace - with / in Decoder::copy_match
+simd/src/decoder.rs:1518:17: replace += with -= in Decoder::copy_match
+simd/src/decoder.rs:1518:17: replace += with *= in Decoder::copy_match
+simd/src/encoder.rs:464:5: replace build_compressed_block_from_sequences -> Option<Vec<u8>> with None
+simd/src/encoder.rs:464:5: replace build_compressed_block_from_sequences -> Option<Vec<u8>> with Some(vec![])
+simd/src/encoder.rs:464:5: replace build_compressed_block_from_sequences -> Option<Vec<u8>> with Some(vec![0])
+simd/src/encoder.rs:464:5: replace build_compressed_block_from_sequences -> Option<Vec<u8>> with Some(vec![1])
+simd/src/encoder.rs:470:30: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:470:30: replace + with * in build_compressed_block_from_sequences
+simd/src/encoder.rs:470:24: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:470:24: replace + with * in build_compressed_block_from_sequences
+simd/src/encoder.rs:471:16: replace == with != in build_compressed_block_from_sequences
+simd/src/encoder.rs:474:49: replace <= with > in build_compressed_block_from_sequences
+simd/src/encoder.rs:474:24: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:474:18: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:477:29: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:477:29: replace + with * in build_compressed_block_from_sequences
+simd/src/encoder.rs:477:72: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:477:72: replace + with * in build_compressed_block_from_sequences
+simd/src/encoder.rs:479:12: replace += with -= in build_compressed_block_from_sequences
+simd/src/encoder.rs:479:12: replace += with *= in build_compressed_block_from_sequences
+simd/src/encoder.rs:481:28: replace - with + in build_compressed_block_from_sequences
+simd/src/encoder.rs:481:28: replace - with / in build_compressed_block_from_sequences
+simd/src/encoder.rs:482:21: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:482:21: replace + with * in build_compressed_block_from_sequences
+simd/src/encoder.rs:483:26: replace + with - in build_compressed_block_from_sequences
+simd/src/encoder.rs:483:26: replace + with * in build_compressed_block_from_sequences
+simd/src/encoder.rs:683:5: replace common_prefix_len -> usize with 0
+simd/src/encoder.rs:683:5: replace common_prefix_len -> usize with 1
+simd/src/encoder.rs:1247:39: replace >= with < in build_huffman_plan
+simd/src/encoder.rs:1263:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1263:36: replace += with *= in build_huffman_plan
+simd/src/encoder.rs:1264:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1264:36: replace += with *= in build_huffman_plan
+simd/src/encoder.rs:1265:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1265:36: replace += with *= in build_huffman_plan
+simd/src/encoder.rs:1266:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1269:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1270:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1271:36: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1275:49: replace += with -= in build_huffman_plan
+simd/src/encoder.rs:1283:13: replace + with - in build_huffman_plan
+simd/src/encoder.rs:1283:13: replace + with * in build_huffman_plan
+simd/src/encoder.rs:1282:13: replace + with - in build_huffman_plan
+simd/src/encoder.rs:1282:13: replace + with * in build_huffman_plan
+simd/src/encoder.rs:1281:13: replace + with - in build_huffman_plan
+simd/src/encoder.rs:1355:48: replace * with + in build_huffman_plan
+simd/src/encoder.rs:1355:48: replace * with / in build_huffman_plan
+simd/src/encoder.rs:1576:9: replace BitWriter<'a>::push with ()
+simd/src/encoder.rs:1582:23: replace += with -= in BitWriter<'a>::push
+simd/src/encoder.rs:1582:23: replace += with *= in BitWriter<'a>::push
+simd/src/encoder.rs:1586:18: replace > with == in BitWriter<'a>::push
+simd/src/encoder.rs:1586:18: replace > with < in BitWriter<'a>::push
+simd/src/encoder.rs:1589:35: replace + with - in BitWriter<'a>::push
+simd/src/encoder.rs:1589:35: replace + with * in BitWriter<'a>::push
+simd/src/wildcopy.rs:25:5: replace build_pattern_index -> [[u8; 16]; 16] with [[0; 16]; 16]
+simd/src/wildcopy.rs:25:5: replace build_pattern_index -> [[u8; 16]; 16] with [[1; 16]; 16]
+simd/src/wildcopy.rs:27:18: replace < with == in build_pattern_index
+simd/src/wildcopy.rs:29:17: replace < with == in build_pattern_index
+simd/src/wildcopy.rs:27:18: replace < with > in build_pattern_index
+simd/src/wildcopy.rs:29:17: replace < with > in build_pattern_index
+simd/src/wildcopy.rs:30:35: replace % with / in build_pattern_index
+simd/src/wildcopy.rs:30:35: replace % with + in build_pattern_index
+simd/src/wildcopy.rs:49:38: replace + with - in copy_literals
+simd/src/wildcopy.rs:45:5: replace copy_literals with ()
+simd/src/wildcopy.rs:50:15: replace + with - in copy_literals
+simd/src/wildcopy.rs:49:38: replace + with * in copy_literals
+simd/src/wildcopy.rs:50:15: replace + with * in copy_literals
+simd/src/wildcopy.rs:50:26: replace + with - in copy_literals
+simd/src/wildcopy.rs:50:26: replace + with * in copy_literals
+simd/src/wildcopy.rs:50:22: replace + with - in copy_literals
+simd/src/wildcopy.rs:50:22: replace + with * in copy_literals
+simd/src/wildcopy.rs:51:11: replace += with -= in copy_literals
+simd/src/wildcopy.rs:52:14: replace >= with < in copy_literals
+simd/src/wildcopy.rs:65:5: replace copy_match with ()
+simd/src/wildcopy.rs:68:19: replace - with + in copy_match
+simd/src/wildcopy.rs:68:19: replace - with / in copy_match
+simd/src/wildcopy.rs:69:15: replace >= with < in copy_match
+simd/src/wildcopy.rs:76:44: replace + with - in copy_match
+simd/src/wildcopy.rs:76:44: replace + with * in copy_match
+simd/src/wildcopy.rs:77:21: replace + with - in copy_match
+simd/src/wildcopy.rs:77:21: replace + with * in copy_match
+simd/src/wildcopy.rs:77:34: replace + with - in copy_match
+simd/src/wildcopy.rs:77:34: replace + with * in copy_match
+simd/src/wildcopy.rs:77:30: replace + with - in copy_match
+simd/src/wildcopy.rs:77:30: replace + with * in copy_match
+simd/src/wildcopy.rs:78:15: replace += with -= in copy_match
+simd/src/wildcopy.rs:79:18: replace >= with < in copy_match
+simd/src/wildcopy.rs:88:19: replace - with + in copy_match
+simd/src/wildcopy.rs:88:19: replace - with / in copy_match
+simd/src/wildcopy.rs:88:24: replace % with / in copy_match
+simd/src/wildcopy.rs:90:13: replace < with == in copy_match
+simd/src/wildcopy.rs:90:13: replace < with > in copy_match
+simd/src/wildcopy.rs:91:17: replace + with - in copy_match
+simd/src/wildcopy.rs:91:17: replace + with * in copy_match
+simd/src/wildcopy.rs:91:30: replace + with - in copy_match
+simd/src/wildcopy.rs:91:30: replace + with * in copy_match
+simd/src/wildcopy.rs:91:26: replace + with - in copy_match
+simd/src/wildcopy.rs:91:26: replace + with * in copy_match
+simd/src/wildcopy.rs:92:11: replace += with -= in copy_match
+simd/src/wildcopy.rs:121:5: replace short_offset_pattern -> [u8; 16] with [0; 16]
+simd/src/wildcopy.rs:121:5: replace short_offset_pattern -> [u8; 16] with [1; 16]
+simd/src/wildcopy.rs:121:42: replace + with - in short_offset_pattern
+simd/src/wildcopy.rs:121:42: replace + with * in short_offset_pattern

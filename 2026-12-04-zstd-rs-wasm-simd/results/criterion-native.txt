@@ -1,0 +1,48 @@
+compress/dickens        time:   [97.030 ms 106.54 ms 111.55 ms]
+                 change:
+                        time:   [-26.645% -16.234% -6.1139%] (p = 0.01 < 0.05)
+                        Performance has improved.
+compress/xml            time:   [14.047 ms 14.311 ms 14.853 ms]
+                 change:
+                        time:   [-19.572% -15.589% -11.345%] (p = 0.00 < 0.05)
+                        Performance has improved.
+compress/ooffice        time:   [46.520 ms 56.653 ms 64.018 ms]
+                 change:
+                        time:   [-13.056% +1.9790% +18.862%] (p = 0.82 > 0.05)
+                        No change in performance detected.
+compress/nci            time:   [20.883 ms 21.884 ms 23.050 ms]
+                 change:
+                        time:   [-12.362% -6.3230% +0.2435%] (p = 0.10 > 0.05)
+                        No change in performance detected.
+compress/mozilla        time:   [37.728 ms 39.960 ms 42.508 ms]
+                 change:
+                        time:   [-19.195% -12.406% -4.2858%] (p = 0.01 < 0.05)
+                        Performance has improved.
+compress/samba          time:   [37.139 ms 39.557 ms 41.878 ms]
+                 change:
+                        time:   [-6.9013% +3.9464% +15.392%] (p = 0.51 > 0.05)
+                        No change in performance detected.
+decompress/dickens      time:   [20.556 ms 20.780 ms 21.084 ms]
+                 change:
+                        time:   [-47.400% -42.931% -39.272%] (p = 0.00 < 0.05)
+                        Performance has improved.
+decompress/xml          time:   [5.7915 ms 5.8414 ms 5.8860 ms]
+                 change:
+                        time:   [-16.122% -14.554% -13.233%] (p = 0.00 < 0.05)
+                        Performance has improved.
+decompress/ooffice      time:   [12.194 ms 12.690 ms 13.237 ms]
+                 change:
+                        time:   [-14.742% -12.089% -8.8675%] (p = 0.00 < 0.05)
+                        Performance has improved.
+decompress/nci          time:   [8.5887 ms 8.7447 ms 9.0896 ms]
+                 change:
+                        time:   [-13.018% -9.9416% -6.1789%] (p = 0.00 < 0.05)
+                        Performance has improved.
+decompress/mozilla      time:   [9.4328 ms 9.6367 ms 9.7924 ms]
+                 change:
+                        time:   [-26.878% -19.965% -13.350%] (p = 0.00 < 0.05)
+                        Performance has improved.
+decompress/samba        time:   [10.540 ms 10.842 ms 11.168 ms]
+                 change:
+                        time:   [-18.480% -15.528% -11.967%] (p = 0.00 < 0.05)
+                        Performance has improved.

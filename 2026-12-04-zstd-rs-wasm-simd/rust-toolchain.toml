@@ -1,0 +1,4 @@
+# upstream の MSRV / ベンチマーク条件 (Rust 1.95) に揃える
+[toolchain]
+channel = "1.95"
+targets = ["wasm32-unknown-unknown"]
