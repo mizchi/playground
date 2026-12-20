@@ -76,10 +76,12 @@ fn integer_inputs_are_exact() {
         let a: Vec<f64> = (0..m * k).map(|_| (rng.uniform() * 1000.0).trunc()).collect();
         let b: Vec<f64> = (0..k * n).map(|_| (rng.uniform() * 1000.0).trunc()).collect();
         // Configs: small blocks; B blocks too small for the whole k (k split into
-        // outer blocks whose residues are added); the defaults on 3 threads.
+        // outer blocks whose residues are added), also with the reduce inside the
+        // GEMM loop; the defaults on 3 threads.
         let cfgs = [
             Config { threads: 2, mb: 64, nb: 32, kc: 128, ..Default::default() },
             Config { threads: 2, mb: 64, nb: 256, kc: 64, b_bytes: 4 * 2048, ..Default::default() },
+            Config { threads: 2, mb: 64, nb: 256, kc: 64, b_bytes: 4 * 2048, fuse_reduce: true, ..Default::default() },
             Config { threads: 3, ..Default::default() },
         ];
         for (moduli, base) in [8, 12, 16].into_iter().flat_map(|nm| cfgs.iter().map(move |c| (nm, c))) {

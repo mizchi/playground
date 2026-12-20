@@ -410,8 +410,9 @@ fn compare(threads: usize, sizes: &[usize]) {
         );
         let el = (n * n) as f64 * 1e-9;
         println!(
-            "|   N=14 per element: prep {:.2} ns (wall), reduce {:.2} ns, crt {:.2} ns (CPU) |",
+            "|   N=14 per element: prep {:.2} ns (wall), gemm {:.2} ns, reduce {:.2} ns, crt {:.2} ns (CPU) |",
             s.prep / el,
+            s.gemm_cpu / el,
             s.fold_cpu / el,
             s.finalize_cpu / el
         );
@@ -592,7 +593,7 @@ fn tune(n: usize, threads: usize) {
         for nb in [512, 1024] {
             for kc in [256, 512, 1024] {
                 for bk in [512, 768, 1024] {
-                    let cfg = Config { moduli: 14, threads, mb, nb, kc, b_bytes: bk << 10 };
+                    let cfg = Config { moduli: 14, threads, mb, nb, kc, b_bytes: bk << 10, ..Default::default() };
                     let mut gemm = f64::INFINITY;
                     let t = best_of(0.3, || {
                         gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu);
@@ -614,6 +615,51 @@ fn main() {
     let nums = |from: usize| -> Vec<usize> { args.iter().skip(from).filter_map(|s| s.parse().ok()).collect() };
     match args.first().map(String::as_str) {
         Some("amx-peak") => amx_peak(),
+        Some("amx-overlap") => amx_overlap(),
+        Some("fuse") => {
+            // bench fuse <threads> [sizes]: N=14 with the reduce inside the GEMM loop or
+            // after each strip, alternately (3 rounds of 2-second best-of).
+            let v = nums(1);
+            let threads = v.first().copied().unwrap_or(1);
+            let sizes = if v.len() > 1 { v[1..].to_vec() } else { vec![512, 1024, 2048] };
+            let mut oz = Ozaki::new();
+            for &n in &sizes {
+                let (a, b) = (mat(n * n, 0.0, 1), mat(n * n, 0.0, 2));
+                let mut c = vec![0.0; n * n];
+                let el = (n * n) as f64 * 1e-9;
+                for _ in 0..3 {
+                    let mut line = format!("n={n} {threads}T:");
+                    for fuse in [true, false] {
+                        let cfg = Config { threads, fuse_reduce: fuse, ..Default::default() };
+                        let mut best: (f64, ozaki::ozaki::Stats) = (f64::INFINITY, Default::default());
+                        let start = Instant::now();
+                        while start.elapsed().as_secs_f64() < 2.0 {
+                            let st = oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n);
+                            if st.total < best.0 {
+                                best = (st.total, st);
+                            }
+                        }
+                        let s = best.1;
+                        line += &format!(
+                            " {} {:.1} GFLOPS (gemm + reduce {:.2} ns/element)",
+                            if fuse { "fused" } else { "/ per strip" },
+                            2.0 * (n as f64).powi(3) / best.0 * 1e-9,
+                            (s.gemm_cpu + s.fold_cpu) / el
+                        );
+                    }
+                    println!("{line}");
+                }
+            }
+        }
+        Some("reduce") => {
+            // bench reduce: ns per int32 value, 32 x 32 (L1) and 32 x 512 (L2) blocks.
+            for _ in 0..2 {
+                for (r, c) in [(32, 32), (32, 512)] {
+                    let v: Vec<String> = (0..3).map(|k| format!("{:.3}", ozaki::ozaki::bench_reduce(r, c, k))).collect();
+                    println!("{r}x{c}: conversion + vpmovdb {} / f32 bits + vpmovdb {} / f32 bits + vpermt2b {} ns per value", v[0], v[1], v[2]);
+                }
+            }
+        }
         Some("kernel") => {
             // bench kernel <kt>: one micro-kernel call repeatedly on the same (cache-hot) panels.
             let kt = nums(1).first().copied().unwrap_or(8);
@@ -801,6 +847,51 @@ fn main() {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt [rows] [cols] | crt-store [rows] [cols] [blocks] | residues | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt [rows] [cols] | crt-store [rows] [cols] [blocks] | residues | reduce | fuse <threads> [sizes] | amx-overlap | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
     }
+}
+
+/// bench amx-overlap: whether AVX-512 work runs alongside AMX. Times one k-step
+/// (4 TDPBSSD on L1-resident tiles) alone, a block of `f` independent 512-bit
+/// FMAs alone, and both interleaved, per iteration.
+fn amx_overlap() {
+    use std::arch::asm;
+    amx::configure();
+    let a = amx::Aligned::<i8>::zeroed(2048);
+    let b = amx::Aligned::<i8>::zeroed(2048);
+    let c = amx::Aligned::<i32>::zeroed(1024);
+    let iters = 200_000;
+    let fmas = |n: usize| unsafe {
+        for _ in 0..n {
+            asm!(
+                "vfmadd231ps zmm0, zmm8, zmm9", "vfmadd231ps zmm1, zmm8, zmm9", "vfmadd231ps zmm2, zmm8, zmm9", "vfmadd231ps zmm3, zmm8, zmm9",
+                "vfmadd231ps zmm4, zmm8, zmm9", "vfmadd231ps zmm5, zmm8, zmm9", "vfmadd231ps zmm6, zmm8, zmm9", "vfmadd231ps zmm7, zmm8, zmm9",
+                out("zmm0") _, out("zmm1") _, out("zmm2") _, out("zmm3") _, out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _, out("zmm8") _, out("zmm9") _,
+                options(nostack, nomem),
+            );
+        }
+    };
+    let time = |amx_on: bool, f8: usize| {
+        let mut best = f64::INFINITY;
+        for _ in 0..5 {
+            let t = Instant::now();
+            unsafe { amx::tiles_begin(c.as_ptr(), 128, false) };
+            for _ in 0..iters {
+                if amx_on {
+                    unsafe { amx::tiles_steps(a.as_ptr(), b.as_ptr(), 1, a.as_ptr()) };
+                }
+                fmas(f8);
+            }
+            unsafe { amx::tiles_end(c.as_ptr() as *mut i32, 128) };
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        best * 1e9 / iters as f64
+    };
+    let amx_alone = time(true, 0);
+    println!("1 k-step (4 TDPBSSD) alone: {amx_alone:.1} ns");
+    for f8 in [4, 8, 16, 32] {
+        let (f, both) = (time(false, f8), time(true, f8));
+        println!("{:3} FMAs alone {f:.1} ns, with the k-step {both:.1} ns (sum {:.1}, max {:.1})", f8 * 8, amx_alone + f, amx_alone.max(f));
+    }
+    amx::release();
 }

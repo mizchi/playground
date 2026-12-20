@@ -99,11 +99,14 @@ pub struct Config {
     /// Bytes of packed B (one modulus) kept in L2 while A streams past: the
     /// block's columns are min(nb, b_bytes / k); for larger k, k is split.
     pub b_bytes: usize,
+    /// Reduce each 32 x 32 block inside the GEMM loop, while it is in L1 (its
+    /// time then counts as GEMM time in `Stats`); otherwise per strip afterwards.
+    pub fuse_reduce: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { moduli: 14, threads: 1, mb: 2048, nb: 512, kc: 512, b_bytes: 1 << 20 }
+        Self { moduli: 14, threads: 1, mb: 2048, nb: 512, kc: 512, b_bytes: 1 << 20, fuse_reduce: false }
     }
 }
 
@@ -592,7 +595,10 @@ impl Ozaki {
         }
         assert!(amx::available(), "AMX not available");
         // The residue step uses AVX512-VNNI (every AMX processor has it).
-        assert!(std::is_x86_feature_detected!("avx512vnni") && std::is_x86_feature_detected!("avx512ifma"), "AVX512-VNNI and AVX512-IFMA required");
+        assert!(
+            std::is_x86_feature_detected!("avx512vnni") && std::is_x86_feature_detected!("avx512ifma") && std::is_x86_feature_detected!("avx512vbmi"),
+            "AVX512-VNNI, -IFMA and -VBMI required"
+        );
         assert!(k < (1 << 17), "int32 accumulation is exact only for k < 2^17");
         assert!(cfg.mb % 32 == 0 && cfg.nb % 32 == 0 && cfg.kc % 64 == 0 && cfg.mb > 0 && cfg.nb > 0 && cfg.kc > 0);
         if m == 0 || n == 0 {
@@ -745,6 +751,7 @@ impl Ozaki {
         // C goes out with non-temporal stores: from 1 MiB of C (at n = 512, 2 MiB,
         // they were still ~10% faster; a small C stays in the caches for the caller).
         let crt_rows = 32;
+        let fuse = cfg.fuse_reduce;
         let nt = m * n * 8 > 1 << 20;
         let per_thread = on_threads(threads, || {
             amx::configure();
@@ -789,23 +796,42 @@ impl Ozaki {
                                 } else {
                                     aptr
                                 };
+                                // In the last chunk, each 32 x 32 block is reduced right after
+                                // the next block's kernel is issued, while its int32 rows are
+                                // still in L1 (reducing the whole strip afterwards read 64 KiB
+                                // back from L2). AMX and AVX-512 overlap only partly: while
+                                // TDPBSSD runs, 512-bit vector work gets port 5 alone
+                                // (`bench amx-overlap`), and a few rows after every k-step
+                                // instead stalled the AMX issue (slower than not fusing).
+                                let last = fuse && k0 + kct >= oe;
+                                let rout = unsafe { res.as_mut_ptr().add(mi * rstride + rpl * 32 * ldacc) };
+                                let accp = acc.as_mut_ptr();
+                                let red = |cpl: usize| unsafe { reduce_block(accp.add(cpl * 32), ldacc, rout.add(cpl * 32), ldacc, 32, mc, o0 > 0) };
                                 for cpl in 0..ncp {
                                     unsafe {
                                         amx::kernel_pf(
                                             aptr,
                                             bmod[((cp0 + cpl) * kt + k0) * 2048..].as_ptr(),
                                             kc,
-                                            acc.as_mut_ptr().add(cpl * 32),
+                                            accp.add(cpl * 32),
                                             ldacc * 4,
                                             k0 > o0,
                                             nxt.wrapping_add((cpl * kc * 256) % (kc * 2048)),
                                         )
                                     };
+                                    if last && cpl > 0 {
+                                        red(cpl - 1);
+                                    }
+                                }
+                                if last {
+                                    red(ncp - 1);
                                 }
                             }
                             let t1 = Instant::now();
-                            let out = &mut res[mi * rstride + rpl * 32 * ldacc..][..32 * ldacc];
-                            unsafe { reduce(&acc[..32 * ldacc], mc, out, o0 > 0) };
+                            if !fuse {
+                                let out = &mut res[mi * rstride + rpl * 32 * ldacc..][..32 * ldacc];
+                                unsafe { reduce(&acc[..32 * ldacc], mc, out, o0 > 0) };
+                            }
                             tg += (t1 - t0).as_secs_f64();
                             tf += t1.elapsed().as_secs_f64();
                         }
@@ -865,30 +891,83 @@ impl Ozaki {
 unsafe fn reduce(acc: &[i32], mc: &ModC, out: &mut [u8], add: bool) {
     use std::arch::x86_64::*;
     let n = acc.len().min(out.len());
-    let (m, inv, r20) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32), _mm512_set1_ps(mc.r20));
-    let magic = _mm512_set1_ps(12582912.0); // 1.5 * 2^23
-    let mask = _mm512_set1_epi32((1 << 20) - 1);
-    let bias = _mm_set1_epi8(-128);
+    let k = RedK::new(mc);
     let mut i = 0;
     while i + 16 <= n {
         unsafe {
             let y = _mm512_loadu_si512(acc.as_ptr().add(i).cast());
-            let hi = _mm512_cvtepi32_ps(_mm512_srai_epi32::<20>(y));
-            let lo = _mm512_cvtepi32_ps(_mm512_and_si512(y, mask));
-            let mut x = _mm512_fmadd_ps(hi, r20, lo);
-            if add {
-                let prev = _mm_xor_si128(_mm_loadu_si128(out.as_ptr().add(i).cast()), bias);
-                x = _mm512_add_ps(x, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(prev)));
-            }
-            let q = _mm512_sub_ps(_mm512_fmadd_ps(x, inv, magic), magic);
-            let r = _mm512_cvttps_epi32(_mm512_fnmadd_ps(q, m, x));
-            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm_xor_si128(_mm512_cvtepi32_epi8(r), bias));
+            let prev = if add { Some(_mm_loadu_si128(out.as_ptr().add(i).cast())) } else { None };
+            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm512_cvtepi32_epi8(reduce16(y, prev, &k)));
         }
         i += 16;
     }
     for (o, &y) in out[i..n].iter_mut().zip(&acc[i..n]) {
         let x = y as f64 + if add { (*o ^ 0x80) as i8 as f64 } else { 0.0 };
         *o = (unsafe { sym_mod(x, mc).to_int_unchecked::<i32>() } as u8) ^ 0x80;
+    }
+}
+
+/// Broadcast constants of `reduce16` for one modulus.
+#[derive(Clone, Copy)]
+struct RedK {
+    m: std::arch::x86_64::__m512,
+    inv: std::arch::x86_64::__m512,
+    r20: std::arch::x86_64::__m512,
+    mask: std::arch::x86_64::__m512i,
+}
+
+impl RedK {
+    #[target_feature(enable = "avx512f")]
+    fn new(mc: &ModC) -> Self {
+        use std::arch::x86_64::*;
+        Self { m: _mm512_set1_ps(mc.m32), inv: _mm512_set1_ps(mc.inv32), r20: _mm512_set1_ps(mc.r20), mask: _mm512_set1_epi32((1 << 20) - 1) }
+    }
+}
+
+/// 16 lanes of `reduce`: the low byte of each 32-bit lane of the result is the
+/// biased residue (r + 128) mod 256; `prev` holds 16 biased residues to add.
+///
+/// The byte comes out of the f32 bits without a conversion: with
+/// C = 1.5 * 2^23 + 128, the value x + C - q m = r + C lies in [2^23, 2^24), where
+/// the f32 significand field holds the integer value minus 2^23, that is
+/// 2^22 + 128 + r, whose low byte is (r + 128) mod 256. x + C is exact (an integer
+/// below 2^24) and so is the FMA (an exact result that fits).
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+#[inline]
+unsafe fn reduce16(y: std::arch::x86_64::__m512i, prev: Option<std::arch::x86_64::__m128i>, k: &RedK) -> std::arch::x86_64::__m512i {
+    use std::arch::x86_64::*;
+    let magic = _mm512_set1_ps(12582912.0); // 1.5 * 2^23
+    let hi = _mm512_cvtepi32_ps(_mm512_srai_epi32::<20>(y));
+    let lo = _mm512_cvtepi32_ps(_mm512_and_si512(y, k.mask));
+    let mut x = _mm512_fmadd_ps(hi, k.r20, lo);
+    if let Some(p) = prev {
+        let p = _mm_xor_si128(p, _mm_set1_epi8(-128));
+        x = _mm512_add_ps(x, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(p)));
+    }
+    let q = _mm512_sub_ps(_mm512_fmadd_ps(x, k.inv, magic), magic);
+    _mm512_castps_si512(_mm512_fnmadd_ps(q, k.m, _mm512_add_ps(x, _mm512_set1_ps(12583040.0))))
+}
+
+/// `reduce` of a 32-column block of `rows` rows: int32 rows at stride `lda`
+/// (elements), residue rows at stride `ldo`. Two vectors per row are packed into
+/// 32 bytes with one `vpermt2b` (two `vpmovdb` cost two uops each).
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl,avx512vbmi")]
+unsafe fn reduce_block(acc: *const i32, lda: usize, out: *mut u8, ldo: usize, rows: usize, mc: &ModC, add: bool) {
+    use std::arch::x86_64::*;
+    let k = RedK::new(mc);
+    // Byte 4i of the first vector, then of the second (index bit 6 selects it).
+    let idx = _mm512_set_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 120, 116, 112, 108, 104, 100, 96, 92, 88,
+        84, 80, 76, 72, 68, 64, 60, 56, 52, 48, 44, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4, 0,
+    );
+    for r in 0..rows {
+        unsafe {
+            let (a, o) = (acc.add(r * lda), out.add(r * ldo));
+            let (p0, p1) = if add { (Some(_mm_loadu_si128(o.cast())), Some(_mm_loadu_si128(o.add(16).cast()))) } else { (None, None) };
+            let v0 = reduce16(_mm512_loadu_si512(a.cast()), p0, &k);
+            let v1 = reduce16(_mm512_loadu_si512(a.add(16).cast()), p1, &k);
+            _mm256_storeu_si256(o.cast(), _mm512_castsi512_si256(_mm512_permutex2var_epi8(v0, idx, v1)));
+        }
     }
 }
 
@@ -1237,6 +1316,57 @@ unsafe fn crt8_f64<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, 
     unsafe { _mm512_storeu_pd(out, _mm512_mul_pd(c, scale)) };
 }
 
+/// The previous `reduce` (conversion back to int32, `vpmovdb`, xor), kept for
+/// `bench reduce`.
+#[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
+unsafe fn reduce_cvt(acc: &[i32], mc: &ModC, out: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let (m, inv, r20) = (_mm512_set1_ps(mc.m32), _mm512_set1_ps(mc.inv32), _mm512_set1_ps(mc.r20));
+    let magic = _mm512_set1_ps(12582912.0);
+    let mask = _mm512_set1_epi32((1 << 20) - 1);
+    let bias = _mm_set1_epi8(-128);
+    for i in (0..acc.len().min(out.len()) / 16 * 16).step_by(16) {
+        unsafe {
+            let y = _mm512_loadu_si512(acc.as_ptr().add(i).cast());
+            let x = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_srai_epi32::<20>(y)), r20, _mm512_cvtepi32_ps(_mm512_and_si512(y, mask)));
+            let q = _mm512_sub_ps(_mm512_fmadd_ps(x, inv, magic), magic);
+            let r = _mm512_cvttps_epi32(_mm512_fnmadd_ps(q, m, x));
+            _mm_storeu_si128(out.as_mut_ptr().add(i).cast(), _mm_xor_si128(_mm512_cvtepi32_epi8(r), bias));
+        }
+    }
+}
+
+/// Micro-benchmark helper: ns per int32 value of the reduce step over `rows` x
+/// `cols` values (cols a multiple of 32), `variant` 0: previous version, 1:
+/// `reduce` (bits of the f32 result), 2: `reduce_block` per 32-column block.
+#[doc(hidden)]
+pub fn bench_reduce(rows: usize, cols: usize, variant: usize) -> f64 {
+    let mc = ModC::new(251);
+    let acc: Vec<i32> = (0..rows * cols).map(|i| (i as i32).wrapping_mul(-1640531535) >> 4).collect();
+    let mut out = vec![0u8; rows * cols];
+    let reps = (1 << 22) / (rows * cols);
+    let mut best = f64::INFINITY;
+    for _ in 0..7 {
+        let t = Instant::now();
+        for _ in 0..reps {
+            unsafe {
+                match variant {
+                    0 => reduce_cvt(&acc, &mc, &mut out),
+                    1 => reduce(&acc, &mc, &mut out, false),
+                    _ => {
+                        for cb in 0..cols / 32 {
+                            reduce_block(acc.as_ptr().add(cb * 32), cols, out.as_mut_ptr().add(cb * 32), cols, rows, &mc, false)
+                        }
+                    }
+                }
+            }
+            std::hint::black_box(&mut out);
+        }
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    best * 1e9 / (reps * rows * cols) as f64
+}
+
 /// Micro-benchmark helper: ns per element of the CRT combination (`crt_row`, or
 /// with `old` the previous f64 version) over `rows` rows of `cols` elements, with
 /// `nm` moduli.
@@ -1439,6 +1569,30 @@ mod tests {
                         assert!((o - w).abs() <= w.abs() * f64::EPSILON, "N={nm} element {j}: {v} -> {o}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn reduce_block_matches_reduce() {
+        if !(std::is_x86_feature_detected!("avx512bw") && std::is_x86_feature_detected!("avx512vbmi")) {
+            return;
+        }
+        // 3 blocks of 32 columns in rows of 100 (stride), 7 rows, with and without add.
+        let (rows, ld) = (7, 100);
+        let acc: Vec<i32> = (0..rows * ld).map(|i| (i as i32).wrapping_mul(-1640531535)).collect();
+        for &m in &Crt::new(MAX_MODULI).m {
+            let mc = ModC::new(m);
+            let prev: Vec<u8> = (0..rows * ld).map(|i| (i * 37 % 251) as u8).collect();
+            for add in [false, true] {
+                let (mut want, mut got) = (prev.clone(), prev.clone());
+                for r in 0..rows {
+                    unsafe { reduce(&acc[r * ld..][..96], &mc, &mut want[r * ld..][..96], add) };
+                }
+                for cb in 0..3 {
+                    unsafe { reduce_block(acc.as_ptr().add(cb * 32), ld, got.as_mut_ptr().add(cb * 32), ld, rows, &mc, add) };
+                }
+                assert_eq!(want, got, "m={m} add={add}");
             }
         }
     }

@@ -298,6 +298,89 @@ pub unsafe fn kernel_pf(a: *const i8, b: *const i8, kt: usize, c: *mut i32, ldc_
     }
 }
 
+/// `kernel_pf` in three parts, so that other work can run between k-steps while
+/// the accumulators stay in tmm0..tmm3 (nothing else in this crate touches the
+/// tiles between the calls). `tiles_begin` loads (or zeroes) C, `tiles_steps`
+/// runs `kt` k-steps with the same prefetches as `kernel_pf`, `tiles_end` stores C.
+///
+/// # Safety
+/// As for `kernel_pf`; the three must be called in order on one thread, with no
+/// other tile code in between.
+#[inline]
+pub unsafe fn tiles_begin(c: *const i32, ldc_bytes: usize, accumulate: bool) {
+    unsafe {
+        if accumulate {
+            let c1 = c.add(16);
+            let c2 = c.byte_add(16 * ldc_bytes);
+            let c3 = c2.add(16);
+            asm!(
+                "tileloadd tmm0, [{c0} + {cs}*1]",
+                "tileloadd tmm1, [{c1} + {cs}*1]",
+                "tileloadd tmm2, [{c2} + {cs}*1]",
+                "tileloadd tmm3, [{c3} + {cs}*1]",
+                c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+                options(nostack, readonly),
+            );
+        } else {
+            asm!("tilezero tmm0", "tilezero tmm1", "tilezero tmm2", "tilezero tmm3", options(nostack, nomem));
+        }
+    }
+}
+
+/// See `tiles_begin`.
+///
+/// # Safety
+/// As for `tiles_begin`.
+#[inline]
+pub unsafe fn tiles_steps(a: *const i8, b: *const i8, kt: usize, pf: *const i8) {
+    debug_assert!(kt > 0);
+    unsafe {
+        asm!(
+            "2:",
+            "tileloadd tmm4, [{a} + {s}*1]",
+            "tileloadd tmm6, [{b} + {s}*1]",
+            "tdpbssd tmm0, tmm4, tmm6",
+            "prefetcht1 [{p}]",
+            "tileloadd tmm7, [{b} + {s}*1 + 1024]",
+            "tdpbssd tmm1, tmm4, tmm7",
+            "prefetcht1 [{p} + 64]",
+            "tileloadd tmm5, [{a} + {s}*1 + 1024]",
+            "tdpbssd tmm2, tmm5, tmm6",
+            "prefetcht1 [{p} + 128]",
+            "tdpbssd tmm3, tmm5, tmm7",
+            "prefetcht1 [{p} + 192]",
+            "add {a}, 2048",
+            "add {b}, 2048",
+            "add {p}, 256",
+            "dec {n}",
+            "jnz 2b",
+            a = inout(reg) a => _, b = inout(reg) b => _, p = inout(reg) pf => _, n = inout(reg) kt => _, s = in(reg) 64usize,
+            options(nostack, readonly),
+        );
+    }
+}
+
+/// See `tiles_begin`.
+///
+/// # Safety
+/// As for `tiles_begin`.
+#[inline]
+pub unsafe fn tiles_end(c: *mut i32, ldc_bytes: usize) {
+    unsafe {
+        let c1 = c.add(16);
+        let c2 = c.byte_add(16 * ldc_bytes);
+        let c3 = c2.add(16);
+        asm!(
+            "tilestored [{c0} + {cs}*1], tmm0",
+            "tilestored [{c1} + {cs}*1], tmm1",
+            "tilestored [{c2} + {cs}*1], tmm2",
+            "tilestored [{c3} + {cs}*1], tmm3",
+            c0 = in(reg) c, c1 = in(reg) c1, c2 = in(reg) c2, c3 = in(reg) c3, cs = in(reg) ldc_bytes,
+            options(nostack),
+        );
+    }
+}
+
 /// `kernel` that prefetches the B pair `D` k-steps ahead into L1 (32 lines per
 /// k-step, 8 after each TDPBSSD). Experiment: whether the L2 latency of the
 /// streamed B tiles is what costs the L2-resident loop a third of the L1 rate.
