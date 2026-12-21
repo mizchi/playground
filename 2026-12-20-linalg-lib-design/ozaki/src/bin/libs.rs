@@ -73,16 +73,70 @@ fn path_str(p: Path) -> String {
     }
 }
 
+/// `--explain`: for the automatic path with the plugged-in native library, the
+/// decision and each phase measured against the cost model's prediction (ms).
+fn explain(auto: &mut Auto, threads: usize, sizes: &[usize], phi: f64, budget: f64) {
+    println!("\n{threads} thread(s), phi = {phi}. Times in ms, measured / predicted. Bound predicted as INT8 / BF16 (2x).\n");
+    println!("| n | path (reason) | r (sampled) | N needed | bound | Ozaki at N (without bound) | native | auto total | auto vs native |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    let mut oz = Ozaki::new();
+    for &n in sizes {
+        let (a, b) = (mat(n * n, phi, 1), mat(n * n, phi, 2));
+        let mut c = vec![0.0; n * n];
+        let policy = Policy { tol: Tol::NativeBound, threads, cost_model: true };
+        let mut d = auto.decide(&policy, n, n, n, &a, n, &b, n);
+        let mut t_bound = f64::INFINITY;
+        for _ in 0..5 {
+            d = auto.decide(&policy, n, n, n, &a, n, &b, n);
+            t_bound = t_bound.min(d.t_bound);
+        }
+        let nm = d.required_moduli;
+        let t_oz = nm.map(|nm| {
+            let cfg = Config { moduli: nm, threads, ..Default::default() };
+            best_of(budget, || {
+                oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n);
+            })
+        });
+        let t_nat = best_of(budget, || auto.native_gemm(threads, n, n, n, &a, n, &b, n, &mut c, n));
+        let t_auto = best_of(budget, || {
+            auto.dgemm(&policy, n, n, n, &a, n, &b, n, &mut c, n);
+        });
+        let pb = auto.model.bound(n, n, n, threads);
+        let ms = |t: f64| format!("{:.1}", t * 1e3);
+        println!(
+            "| {n} | {} ({:?}) | {} ({}) | {} | {} / {} / {} | {} | {} / {} | {} | {:.2}x |",
+            path_str(d.path),
+            d.reason,
+            d.ratio.map_or("-".into(), |r| format!("{r:.1e}")),
+            d.ratio_upper.map_or("-".into(), |r| format!("{r:.1e}")),
+            nm.map_or("-".into(), |n| n.to_string()),
+            ms(t_bound),
+            ms(pb),
+            ms(2.0 * pb),
+            match (t_oz, d.predicted_ozaki) {
+                (Some(t), Some(p)) => format!("{} / {}", ms(t), ms(p)),
+                _ => "-".into(),
+            },
+            ms(t_nat),
+            ms(d.predicted_native),
+            ms(t_auto),
+            t_nat / t_auto
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut nums = vec![];
     let (mut rounds, mut budget, mut phi) = (2usize, 1.0f64, 0.0f64);
+    let mut explain_only = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--rounds" => (rounds, i) = (args[i + 1].parse().unwrap(), i + 1),
             "--budget" => (budget, i) = (args[i + 1].parse().unwrap(), i + 1),
             "--phi" => (phi, i) = (args[i + 1].parse().unwrap(), i + 1),
+            "--explain" => explain_only = true,
             s => nums.push(s.parse::<usize>().expect("usage: libs <threads> [sizes..] [--rounds R] [--budget S] [--phi P]")),
         }
         i += 1;
@@ -119,6 +173,10 @@ fn main() {
         "- cost model of \"Ozaki auto + {}\": native {g1:.1} GFLOPS on 1 thread, {gt:.1} on {threads} (parallel efficiency {:.2}); default (dgemm crate) {:.1} x {:.2}",
         native_lib.name, auto_lib.model.native_parallel_eff, auto.model.native_gflops, auto.model.native_parallel_eff
     );
+    if explain_only {
+        explain(&mut auto_lib, threads, &sizes, phi, budget);
+        return;
+    }
     println!("\nFP64 GEMM GFLOPS (2n^3 / best time), {threads} thread(s), phi = {phi}, best of {rounds} round(s) x {budget} s.");
     println!("Error: max |C - C_dgemm| / (max row 1-norm of A x max column 1-norm of B).\n");
 

@@ -337,44 +337,57 @@ impl Auto {
         if m == 0 || n == 0 || k == 0 || k >= (1 << 17) || !amx::available() {
             return native;
         }
-        // r <= 1/2 always (L <= ||A_i||_2 ||B_j||_2 <= G / 2), so r = 1/2 gives the
-        // fewest moduli that could possibly meet tol: if even that (with the bound)
-        // is not faster than `margin` x native, skip the bound. Without the margin,
-        // near ties (n = 1024 here) paid for line statistics and sampling only to
-        // pick native in the end (9-30% slower than native alone). The bound is
-        // counted at its BF16 cost (twice the INT8 one): which one the data needs is
-        // not known yet, and with the cheaper CRT the INT8 figure let n = 1024 with
-        // phi = 2 through to sampling and native at 0.91x.
+        // The bound still to be paid: the INT8 one for narrow exponent ranges, the
+        // BF16 one (twice as long) for wide ones.
         let t_bound_pred = self.model.bound(m, n, k, threads);
+        let t0 = Instant::now();
         if policy.cost_model {
+            // 1. r <= 1/2 always (L <= ||A_i||_2 ||B_j||_2 <= G / 2), so r = 1/2 gives
+            // the fewest moduli that could possibly meet tol: if even that, with the
+            // cheaper bound, is not faster than `margin` x native, go native without
+            // reading the data.
             match required_moduli(tol, 0.5) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..native },
                 Some(nmin) => {
                     let t = self.model.ozaki(nmin, m, n, k, threads);
-                    if t + 2.0 * t_bound_pred >= self.model.margin * native.predicted_native {
+                    if t + t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::TooSmall, required_moduli: None, predicted_ozaki: Some(t), ..native };
                     }
                 }
             }
+            // 2. A 32 x 32 probe (~0.1 ms) for r from above and the exponent range,
+            // before the line statistics. Those read all of A and B (memory-bound: 5 ms
+            // of 58 at n = 2048 on 4 threads) and were paid on near ties only to pick
+            // native: n = 2048 with phi = 2 against MKL ran at 0.88x that way, or at
+            // 0.98x when the optimistic prediction went on to N = 16.
+            let p = probe(m, n, k, a, lda, b, ldb);
+            let early = Decision { ratio_upper: Some(p.r), t_bound: t0.elapsed().as_secs_f64(), ..native };
+            match required_moduli(tol, p.r) {
+                None => return Decision { reason: Reason::AccuracyOutOfReach, ..early },
+                Some(nlo) => {
+                    let t = self.model.ozaki(nlo, m, n, k, threads);
+                    let tb = if p.wide { 2.0 * t_bound_pred } else { t_bound_pred };
+                    if t + tb >= self.model.margin * native.predicted_native {
+                        return Decision { reason: Reason::SlowerAtRequiredN, predicted_ozaki: Some(t), ..early };
+                    }
+                }
+            }
         }
-        let t0 = Instant::now();
         let (ra, rb) = line_stats(m, n, k, a, lda, b, ldb, threads);
         if policy.cost_model && wide_range(&ra, &rb) {
-            // Wide exponent range: the BF16 bound costs twice the INT8 one and
-            // r is often small. A cheap estimate of r from above first: if even
-            // that needs too many moduli (or more than 16), skip the bound.
+            // Wide exponent range (beyond the probe's lines): the BF16 bound costs
+            // twice the INT8 one and r is often small. A sharper estimate of r from
+            // above first, from the rows where small ratios tend to be: if that needs
+            // too many moduli (or more than 16), skip the bound.
             let r_up = sample_ratio(n, k, a, lda, b, ldb, threads, &ra, &rb);
             let t_bound = t0.elapsed().as_secs_f64();
             let early = Decision { ratio_upper: Some(r_up), t_bound, ..native };
             match required_moduli(tol, r_up) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..early },
                 Some(nlo) => {
-                    // The bound itself is still to be paid here (twice the INT8 one in
-                    // BF16 for such ranges; the INT8 prediction is the lower end). Without
-                    // it, n = 1024 with phi = 2 went on to the bound and N = 16 and ran
-                    // at 0.77x native once the CRT got cheaper.
+                    // The BF16 bound is still to be paid here.
                     let t = self.model.ozaki(nlo, m, n, k, threads);
-                    if t + t_bound_pred >= self.model.margin * native.predicted_native {
+                    if t + 2.0 * t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::SlowerAtRequiredN, predicted_ozaki: Some(t), ..early };
                     }
                 }
@@ -606,6 +619,88 @@ unsafe fn tile_row_min(t: *const i32, row: [f64; 3], col: &[&[f64]; 3], j0: usiz
 /// `SPREAD_MAX` (then the BF16 bound is used).
 fn wide_range(ra: &[Line], rb: &[Line]) -> bool {
     ra.iter().chain(rb).any(|l| l.c.is_some() && l.spread > SPREAD_MAX)
+}
+
+/// Result of `probe`: an estimate of r from above, and whether a probed line has
+/// a wide exponent range (then the BF16 bound would be used).
+struct Probe {
+    r: f64,
+    wide: bool,
+}
+
+/// Rows and columns of `probe`.
+const PROBE: usize = 32;
+
+/// A cheap estimate of r from above and of the exponent range, from 32 rows of A
+/// (4 groups of 8 consecutive rows: one cache line per column of A and group)
+/// and 32 evenly spaced columns of B, with |A||B| of the 32 x 32 block in plain
+/// FP64: 32^2 k multiply-adds, ~0.1 ms at n = 2048 on one thread. The minimum
+/// over a subset is at least the true r, up to FP64 rounding. Like
+/// `sample_ratio`, it only decides to go native: a wrong estimate costs speed,
+/// never accuracy.
+fn probe(m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize) -> Probe {
+    let rows: Vec<usize> = if m <= PROBE {
+        (0..m).collect()
+    } else {
+        (0..4)
+            .flat_map(|g| {
+                let s = ((g * m / 4) / 8 * 8).min(m - 8);
+                s..s + 8
+            })
+            .collect()
+    };
+    let cols: Vec<usize> = if n <= PROBE { (0..n).collect() } else { (0..PROBE).map(|t| t * n / PROBE).collect() };
+    let nr = rows.len();
+    // |A| of the probed rows, by column of A (k x 32, padded with zero rows):
+    // the fixed width keeps the 32 sums below in registers (with a run-time
+    // width they went through memory, and the probe took 1 ms at n = 2048).
+    let mut ab = vec![[0.0; PROBE]; k];
+    let mut st = vec![(0.0, 0.0, 0.0f64, 0i64, 0i64); nr];
+    // Each column of A is a new page and DRAM miss; without prefetching 16 columns
+    // ahead, these misses hardly overlapped (1-1.6 ms at n = 2048).
+    const AHEAD: usize = 16;
+    for p in 0..k {
+        if p + AHEAD < k {
+            for g in rows.chunks(8) {
+                unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(a.as_ptr().add((p + AHEAD) * lda + g[0]) as *const i8) };
+            }
+        }
+        let col = &a[p * lda..];
+        for (s, &i) in rows.iter().enumerate() {
+            let x = col[i];
+            let e = (x.abs().to_bits() >> 52) as i64;
+            let t = &mut st[s];
+            t.0 += x * x;
+            t.1 += x.abs();
+            t.2 = t.2.max(x.abs());
+            t.3 += e;
+            t.4 += (e != 0) as i64;
+            ab[p][s] = x.abs();
+        }
+    }
+    let ra: Vec<Line> = st.iter().map(|&(sq, n1, mx, es, c)| line_from(k, sq, n1, mx, es, c)).collect();
+    let mut r = f64::INFINITY;
+    let mut wide = ra.iter().any(|l| l.c.is_some() && l.spread > SPREAD_MAX);
+    for &j in &cols {
+        let col = &b[j * ldb..][..k];
+        let (sq, n1, mx, es, c) = unsafe { stats_col(col) };
+        let lb = line_from(k, sq, n1, mx, es, c);
+        let Some(d) = lb.c else { continue };
+        wide |= lb.spread > SPREAD_MAX;
+        let mut acc = [0.0; PROBE];
+        for (row, &x) in ab.iter().zip(col) {
+            let x = x.abs();
+            for (s, &y) in acc.iter_mut().zip(row) {
+                *s += y * x;
+            }
+        }
+        for (l, &v) in ra.iter().zip(&acc) {
+            if let Some(c) = l.c {
+                r = r.min(v / (ozaki::pow2(c) * lb.norm1 + ozaki::pow2(d) * l.norm1));
+            }
+        }
+    }
+    Probe { r, wide }
 }
 
 /// Rows of A sampled by `sample_ratio`.
@@ -1159,6 +1254,36 @@ mod tests {
             let up = sample_ratio(n, k, &a, lda, &b, ldb, 2, &ra, &rb);
             let exact = exact_ratio(m, n, k, &a, lda, &b, ldb);
             assert!(up >= exact * (1.0 - 1e-12), "m={m} n={n} k={k}: sampled {up:e} < exact {exact:e}");
+        }
+    }
+
+    /// The probe is also a minimum over a subset: never below the exact ratio, for
+    /// fewer rows / columns than the probe, groups near the end of A, and ld's. Its
+    /// range flag agrees with the line statistics on uniformly scaled inputs.
+    #[test]
+    fn probe_is_above_the_exact_ratio() {
+        let mut x = 0x9e3779b97f4a7c15u64;
+        let mut rnd = |phi: f64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let u = (x >> 11) as f64 / (1u64 << 53) as f64;
+            (u - 0.5) * (phi * (8.0 * u - 4.0)).exp()
+        };
+        for &(m, n, k, phi) in &[(50, 37, 203, 2.0), (20, 64, 64, 3.0), (100, 9, 1000, 1.0), (33, 33, 17, 0.0), (300, 200, 150, 0.0), (1, 1, 1, 0.0)] {
+            let (lda, ldb) = (m + 1, k + 3);
+            let a: Vec<f64> = (0..lda * k).map(|_| rnd(phi)).collect();
+            let b: Vec<f64> = (0..ldb * n).map(|_| rnd(phi)).collect();
+            let p = probe(m, n, k, &a, lda, &b, ldb);
+            let exact = exact_ratio(m, n, k, &a, lda, &b, ldb);
+            assert!(p.r >= exact * (1.0 - 1e-12), "m={m} n={n} k={k}: probe {:e} < exact {exact:e}", p.r);
+            let (ra, rb) = line_stats(m, n, k, &a, lda, &b, ldb, 2);
+            if phi == 0.0 {
+                assert!(!p.wide && !wide_range(&ra, &rb), "m={m} n={n} k={k}");
+            }
+            if phi >= 2.0 {
+                assert!(p.wide && wide_range(&ra, &rb), "m={m} n={n} k={k}");
+            }
         }
     }
 }
