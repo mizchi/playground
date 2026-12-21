@@ -228,3 +228,115 @@ fn native_path_can_be_replaced() {
     assert_eq!(auto.model.native_gflops, g1);
     assert!((auto.model.native_parallel_eff - g2 / (2.0 * g1)).abs() < 1e-12);
 }
+
+/// A native path that sleeps on the shapes `slow` picks.
+struct Sleepy {
+    name: &'static str,
+    slow: fn(usize, usize, usize) -> bool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl ozaki::auto::NativeGemm for Sleepy {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+    fn gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if (self.slow)(m, n, k) {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        ozaki::auto::DgemmCrate.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc);
+    }
+}
+
+/// With several native libraries, each shape class tries every library
+/// `TRIES` times and then keeps the fastest, independently per class; the
+/// timings replace the cost model's native prediction.
+#[test]
+fn native_library_is_chosen_per_shape() {
+    use ozaki::auto::{TRIES, NativeGemm};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+    let small_k = Arc::new(Sleepy { name: "slow on small k", slow: |_, _, k| k < 64, calls: Default::default() });
+    let large_k = Arc::new(Sleepy { name: "slow on large k", slow: |_, _, k| k >= 64, calls: Default::default() });
+    let mut auto = Auto::new();
+    auto.add_native(small_k.clone());
+    auto.add_native(large_k.clone());
+    assert_eq!(auto.native_name(), "slow on small k / slow on large k");
+    let policy = Policy::default();
+    for (k, fast) in [(16, "slow on large k"), (128, "slow on small k")] {
+        let (m, n) = (24, 20);
+        let a = mat(m * k, 0.0, 1);
+        let b = mat(k * n, 0.0, 2);
+        let mut c = vec![0.0; m * n];
+        let before = (small_k.calls.load(Relaxed), large_k.calls.load(Relaxed));
+        let model = auto.decide(&policy, m, n, k, &a, m, &b, k).predicted_native;
+        assert_eq!(model, auto.model.native(m, n, k, 1));
+        let mut order = vec![];
+        for _ in 0..2 * TRIES {
+            let (lib, trial) = auto.native_pick(1, m, n, k);
+            assert!(trial, "still trying");
+            assert!(auto.native_choice(1, m, n, k).is_none());
+            order.push(lib);
+            auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+        }
+        // Each library's trials run back to back.
+        let expect: Vec<usize> = (0..2).flat_map(|i| std::iter::repeat_n(i, TRIES as usize)).collect();
+        assert_eq!(order, expect);
+        assert_eq!(small_k.calls.load(Relaxed) - before.0, TRIES as usize);
+        assert_eq!(large_k.calls.load(Relaxed) - before.1, TRIES as usize);
+        let (name, spf) = auto.native_choice(1, m, n, k).expect("settled");
+        assert_eq!(name, fast);
+        assert_eq!(auto.native_pick(1, m, n, k), ([("slow on small k", 0), ("slow on large k", 1)].iter().find(|x| x.0 == fast).unwrap().1, false));
+        // The prediction is now the measured time, well below the 3 ms sleep.
+        let pred = auto.decide(&policy, m, n, k, &a, m, &b, k).predicted_native;
+        assert_eq!(pred, spf * 2.0 * (m * n * k) as f64);
+        assert!(pred < 2e-3, "{pred}");
+        auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+        let mut r = vec![0.0; m * n];
+        ozaki::auto::DgemmCrate.gemm(1, m, n, k, &a, m, &b, k, &mut r, m);
+        assert_eq!(c, r);
+        // Another thread count is another class.
+        assert!(auto.native_pick(2, m, n, k).1);
+        // The 8th and 9th calls of the class run the other library, to time it again.
+        let calls = |l: &Sleepy| l.calls.load(Relaxed);
+        while auto.shape_calls(1, m, n, k) < 7 {
+            assert_ne!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
+        }
+        let before = (calls(&small_k), calls(&large_k));
+        for _ in 0..2 {
+            assert_eq!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
+            assert_eq!(c, r);
+        }
+        let slow_one = if fast == "slow on large k" { calls(&small_k) - before.0 } else { calls(&large_k) - before.1 };
+        assert_eq!(slow_one, 2);
+        assert_ne!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
+        assert_eq!(auto.native_choice(1, m, n, k).unwrap().0, fast);
+    }
+}
+
+/// Ozaki calls are timed per shape class too: after `TRIES` of them the
+/// prediction is the cost model scaled by the measured / predicted ratio.
+#[test]
+fn ozaki_prediction_follows_its_timings() {
+    use ozaki::auto::TRIES;
+    if !ozaki::amx::available() {
+        return;
+    }
+    let (m, n, k) = (64, 48, 80);
+    let a = mat(m * k, 0.0, 1);
+    let b = mat(k * n, 0.0, 2);
+    let mut c = vec![0.0; m * n];
+    let mut auto = Auto::new();
+    let policy = Policy { cost_model: false, ..Policy::default() };
+    let model = auto.model.ozaki(14, m, n, k, 1);
+    assert_eq!(auto.predicted_ozaki(14, m, n, k, 1), model);
+    for i in 0..TRIES {
+        assert_eq!(auto.predicted_ozaki(14, m, n, k, 1), model, "after {i} calls");
+        let d = auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+        assert!(matches!(d.path, Path::Ozaki { .. }));
+    }
+    let p = auto.predicted_ozaki(14, m, n, k, 1);
+    assert!(p > 0.0 && p.is_finite() && p != model, "{p} {model}");
+    // Another shape class keeps the model.
+    assert_eq!(auto.predicted_ozaki(14, 2 * m, n, k, 1), auto.model.ozaki(14, 2 * m, n, k, 1));
+}

@@ -10,16 +10,21 @@
 //! prefixed symbols), mkl (libmkl_rt) or blis (see `ozaki::cblas`). Without LIBS, the
 //! system OpenBLAS and BLIS are used when present.
 //!
-//! The automatic path runs twice: with its default native path (the dgemm crate) and
+//! The automatic path runs three times: with its default native path (the dgemm crate),
 //! with one of the loaded libraries as the native path (NATIVE: a library name such as
 //! MKL; by default MKL if loaded, else the first library), its cost model calibrated
-//! to that library (`Auto::calibrate_native`).
+//! to that library (`Auto::calibrate_native`), and with every library, faer and the
+//! dgemm crate as native candidates, chosen per shape from timed calls
+//! (`Auto::add_native`). Its first calls of each shape try the candidates in turn;
+//! a second table gives what those calls cost. `--explain` uses NATIVE, which may
+//! also be `all`. With DEBUG_SETTLE set, each of those first calls is printed (path,
+//! reason, time, predictions) to standard error.
 //!
 //! The backends run one after another per size, in R rounds; the table keeps each
 //! backend's best time. Inputs are column-major without padding (lda = m, ldb = k,
 //! ldc = m).
 
-use ozaki::auto::{Auto, Path, Policy, Tol};
+use ozaki::auto::{Auto, DgemmCrate, NativeGemm, Path, Policy, Tol};
 use ozaki::cblas::Cblas;
 use ozaki::ozaki::{Config, Ozaki};
 use std::sync::Arc;
@@ -54,6 +59,24 @@ fn best_of(budget: f64, mut f: impl FnMut()) -> f64 {
         reps += 1;
     }
     best
+}
+
+/// Calls of "Ozaki auto + all" per shape before it is timed with the others.
+const SETTLE: u32 = 16;
+
+/// faer as a native path.
+struct Faer;
+impl NativeGemm for Faer {
+    fn name(&self) -> String {
+        "faer".into()
+    }
+    fn gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        let par = if threads > 1 { faer::Par::rayon(threads) } else { faer::Par::Seq };
+        let am = faer::MatRef::from_column_major_slice_with_stride(&a[..lda * (k - 1) + m], m, k, lda);
+        let bm = faer::MatRef::from_column_major_slice_with_stride(&b[..ldb * (n - 1) + k], k, n, ldb);
+        let cm = faer::MatMut::from_column_major_slice_with_stride_mut(&mut c[..ldc * (n - 1) + m], m, n, ldc);
+        faer::linalg::matmul::matmul(cm, faer::Accum::Replace, am, bm, 1.0, par);
+    }
 }
 
 /// m x n x k, column-major without padding.
@@ -108,8 +131,9 @@ fn explain(auto: &mut Auto, threads: usize, sizes: &[Shape], phi: f64, budget: f
     println!("\n{threads} thread(s), phi = {phi}. Times in ms, measured / predicted. Bound predicted as INT8 / BF16 (2x).\n");
     println!("Where native is chosen, Ozaki is still timed at the N the bound needs (without the cost model), marked *.");
     println!("Ozaki parts: prep (wall) / INT8 GEMM / reduce + CRT (main phase wall, split by CPU time).\n");
-    println!("| shape | path (reason) | r (sampled) | N needed | bound | Ozaki at N (without bound) | parts measured | parts predicted | native | auto total | auto vs native |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("Native: best of the native path, as `Auto::native_gemm` runs it (with several libraries: the one it settles on), / prediction.\n");
+    println!("| shape | path (reason) | r (sampled) | N needed | bound | Ozaki at N (without bound) | parts measured | parts predicted | native library | native | auto total | auto vs native |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
     let mut oz = Ozaki::new();
     for &sh in sizes {
         let Shape { m, n, k } = sh;
@@ -143,14 +167,20 @@ fn explain(auto: &mut Auto, threads: usize, sizes: &[Shape], phi: f64, budget: f
         let cpu = st.gemm_cpu + st.fold_cpu + st.finalize_cpu;
         let measured = if t_oz.is_some() { parts([st.prep, st.main * st.gemm_cpu / cpu, st.main * (st.fold_cpu + st.finalize_cpu) / cpu]) } else { "-".into() };
         let predicted = nm.map_or("-".into(), |nm| parts(auto.model.ozaki_parts(nm, m, n, k, threads)));
+        while auto.native_pick(threads, m, n, k).1 {
+            auto.native_gemm(threads, m, n, k, &a, m, &b, k, &mut c, m);
+        }
         let t_nat = best_of(budget, || auto.native_gemm(threads, m, n, k, &a, m, &b, k, &mut c, m));
+        // The native time measured above settles the shape class: decide again with it.
+        d = auto.decide(&policy, m, n, k, &a, m, &b, k);
+        let lib = auto.native_choice(threads, m, n, k).map_or("-".into(), |(l, _)| l);
         let t_auto = best_of(budget, || {
             auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
         });
         let pb = auto.model.bound(m, n, k, threads);
         let ms = |t: f64| format!("{:.1}", t * 1e3);
         println!(
-            "| {} | {} ({:?}) | {} ({}) | {}{star} | {} / {} / {} | {} | {measured} | {predicted} | {} / {} | {} | {:.2}x |",
+            "| {} | {} ({:?}) | {} ({}) | {}{star} | {} / {} / {} | {} | {measured} | {predicted} | {lib} | {} / {} | {} | {:.2}x |",
             sh.label(),
             path_str(d.path),
             d.reason,
@@ -213,7 +243,22 @@ fn main() {
 
     let mut auto = Auto::new();
     let mut auto_lib = Auto::new();
+    let mut auto_all = Auto::new();
+    for l in &libs {
+        auto_all.add_native(l.clone());
+    }
+    auto_all.add_native(Arc::new(Faer));
+    auto_all.add_native(Arc::new(DgemmCrate));
     let want = std::env::var("NATIVE").ok();
+    if want.as_deref().is_some_and(|w| w.eq_ignore_ascii_case("all")) {
+        let (g1, gt) = auto_all.calibrate_native(threads);
+        println!("- cost model of \"Ozaki auto + all\" ({}): native {g1:.1} GFLOPS on 1 thread, {gt:.1} on {threads}", auto_all.native_name());
+        if explain_only {
+            explain(&mut auto_all, threads, &sizes, phi, budget);
+            return;
+        }
+        panic!("NATIVE=all is for --explain");
+    }
     let native_lib = match &want {
         Some(w) => libs.iter().find(|l| l.name.eq_ignore_ascii_case(w)).unwrap_or_else(|| panic!("NATIVE={w}: no such library loaded")),
         None => libs.iter().find(|l| l.name == "MKL").or(libs.first()).expect("no library loaded for the native path"),
@@ -229,6 +274,8 @@ fn main() {
         explain(&mut auto_lib, threads, &sizes, phi, budget);
         return;
     }
+    let (g1, gt) = auto_all.calibrate_native(threads);
+    println!("- cost model of \"Ozaki auto + all\" ({}): native {g1:.1} GFLOPS on 1 thread, {gt:.1} on {threads}, the fastest at n = 1024", auto_all.native_name());
     println!("\nFP64 GEMM GFLOPS (2mnk / best time), {threads} thread(s), phi = {phi}, best of {rounds} round(s) x {budget} s.");
     println!("Error: max |C - C_dgemm| / (max row 1-norm of A x max column 1-norm of B).\n");
 
@@ -238,15 +285,18 @@ fn main() {
     let auto_name = format!("Ozaki auto + {}", native_lib.name);
     names.extend(["faer", "dgemm crate", "Ozaki N=14", "Ozaki auto"].map(String::from));
     names.push(auto_name.clone());
-    println!("| n | {} | best library | auto paths | {auto_name} vs best library |", names.join(" | "));
-    println!("|---|{}---|---|---|", "---|".repeat(names.len()));
+    names.push("Ozaki auto + all".into());
+    println!("| n | {} | best library | auto paths | {auto_name} vs best library | auto + all vs best library |", names.join(" | "));
+    println!("|---|{}---|---|---|---|", "---|".repeat(names.len()));
     let mut errs: Vec<(String, Vec<f64>)> = vec![];
+    let mut trials: Vec<(String, usize, f64, f64)> = vec![];
 
     let mut oz = Ozaki::new();
     for &sh in &sizes {
         let Shape { m, n, k } = sh;
         let (a, b) = (mat(m * k, phi, 1), mat(k * n, phi, 2));
         let mut r = vec![0.0; m * n];
+        let mut c0 = vec![0.0; m * n];
         let dcfg = dgemm::Config::auto().threads(threads);
         let native = |c: &mut [f64]| dgemm::gemm(&dcfg, 1.0, dgemm::MatRef::col_major(&a, m, k, m), dgemm::MatRef::col_major(&b, k, n, k), 0.0, dgemm::MatMut::col_major(c, m, n, m));
         native(&mut r);
@@ -257,6 +307,19 @@ fn main() {
             path_str(auto.decide(&policy, m, n, k, &a, m, &b, k).path),
             path_str(auto_lib.decide(&policy, m, n, k, &a, m, &b, k).path)
         );
+        // The first calls of "auto + all" on this shape, back to back, while it tries the
+        // native candidates (and Ozaki), with the 8th and 16th calls retiming the other path.
+        let (mut ntrial, mut t_trial) = (0, 0.0);
+        std::thread::sleep(Duration::from_millis(300));
+        while auto_all.shape_calls(threads, m, n, k) < SETTLE {
+            let t = Instant::now();
+            let d = auto_all.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c0, m);
+            if std::env::var("DEBUG_SETTLE").is_ok() {
+                eprintln!("{} {:?} {:?} {:.1} ms, pred native {:.1} ozaki {:?} bound {:.1}", sh.label(), d.path, d.reason, t.elapsed().as_secs_f64() * 1e3, d.predicted_native * 1e3, d.predicted_ozaki.map(|x| x * 1e3), d.t_bound * 1e3);
+            }
+            t_trial += t.elapsed().as_secs_f64();
+            ntrial += 1;
+        }
         let nb = names.len();
         let mut best = vec![f64::INFINITY; nb];
         let mut e = vec![0.0; nb];
@@ -284,8 +347,11 @@ fn main() {
                         3 => best_of(budget, || {
                             auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
                         }),
-                        _ => best_of(budget, || {
+                        4 => best_of(budget, || {
                             auto_lib.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+                        }),
+                        _ => best_of(budget, || {
+                            auto_all.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
                         }),
                     }
                 };
@@ -295,14 +361,26 @@ fn main() {
         }
         let gf: Vec<f64> = best.iter().map(|t| flops / t).collect();
         let (bi, bg) = gf[..nlib].iter().enumerate().fold((0, 0.0), |m, (i, &g)| if g > m.1 { (i, g) } else { m });
+        let all_path = match auto_all.decide(&policy, m, n, k, &a, m, &b, k).path {
+            Path::Native => auto_all.native_choice(threads, m, n, k).map_or("native".into(), |(l, _)| l),
+            p => path_str(p),
+        };
         println!(
-            "| {} | {} | {} | {paths} | {:.2}x |",
+            "| {} | {} | {} | {paths} / {all_path} | {:.2}x | {:.2}x |",
             sh.label(),
             gf.iter().map(|g| format!("{g:.1}")).collect::<Vec<_>>().join(" | "),
             names[bi],
+            gf[nb - 2] / bg,
             gf[nb - 1] / bg
         );
+        trials.push((sh.label(), ntrial, t_trial, best[nb - 1]));
         errs.push((sh.label(), e));
+    }
+    println!("\nThe first {SETTLE} calls of \"Ozaki auto + all\" on each shape, back to back: trying the native candidates and Ozaki, then retiming:\n");
+    println!("| n | calls | mean time (ms) | best time afterwards (ms) | extra time in all (calls of the best time) |\n|---|---|---|---|---|");
+    for (n, calls, t, b) in trials {
+        let mean = if calls > 0 { format!("{:.1}", t / calls as f64 * 1e3) } else { "-".into() };
+        println!("| {n} | {calls} | {mean} | {:.1} | {:.1} |", b * 1e3, (t - calls as f64 * b) / b);
     }
     println!("\n| n | {} |\n|---|{}", names.join(" | "), "---|".repeat(names.len()));
     for (n, e) in errs {

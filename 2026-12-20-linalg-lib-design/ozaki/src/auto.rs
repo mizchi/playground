@@ -29,6 +29,7 @@
 
 use crate::amx;
 use crate::ozaki::{self, Config, Crt, Ozaki, MAX_MODULI};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
@@ -111,6 +112,10 @@ pub enum Reason {
     SlowerAtRequiredN,
     /// k >= 2^17, no AMX, or an empty product.
     Unsupported,
+    /// The path `decide` did not choose, run on the 8th, 16th, 32nd, ... call of
+    /// the shape class to time it again (see `Auto::dgemm`). An Ozaki retime uses
+    /// the N that meets tol.
+    Retime,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -245,12 +250,51 @@ fn required_moduli(tol: f64, r: f64) -> Option<usize> {
     exponents().iter().position(|&e| ozaki_bound(e, r) <= tol).map(|i| i + 1)
 }
 
+/// Shape class of a native call: the thread count and each of m, n, k rounded
+/// to a half octave (factors of sqrt 2).
+type Class = (usize, [i32; 3]);
+
+fn class(threads: usize, m: usize, n: usize, k: usize) -> Class {
+    let h = |x: usize| (2.0 * (x.max(1) as f64).log2()).round() as i32;
+    (threads, [h(m), h(n), h(k)])
+}
+
+/// Calls timed in one shape class: per native library, the best seconds per flop
+/// and the number of calls; for Ozaki, the best measured / predicted time and the
+/// number of calls.
+#[derive(Clone, Default)]
+struct Seen {
+    best: Vec<f64>,
+    calls: Vec<u32>,
+    oz: f64,
+    oz_calls: u32,
+    /// Calls of `Auto::dgemm` in the class.
+    total: u32,
+    /// The path the current retime runs (see `Auto::dgemm`).
+    retime: Option<Retime>,
+}
+
+/// What a retime runs: Ozaki, or one native library.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retime {
+    Ozaki,
+    Lib(usize),
+}
+
+/// Timed calls per native library (and of Ozaki) in a shape class before the
+/// timings are used. One call alone was not enough on the shared VM: the first
+/// call after switching libraries also pays for the previous library's threads
+/// still spinning, and a cold first call made a class look slow for good.
+pub const TRIES: u32 = 2;
+
 #[derive(Default)]
 pub struct Auto {
     oz: Ozaki,
     pub model: CostModel,
-    /// The native path; None is `DgemmCrate`.
-    native: Option<Arc<dyn NativeGemm>>,
+    /// The native libraries; empty is `DgemmCrate` alone.
+    natives: Vec<Arc<dyn NativeGemm>>,
+    /// Native calls timed per shape class (see `native_gemm`).
+    seen: HashMap<Class, Seen>,
     /// Exponents from the last bound, handed to Ozaki.
     exps: Option<(Vec<Option<i32>>, Vec<Option<i32>>)>,
     /// Whether the last bound was the BF16 one (wide exponent range).
@@ -265,30 +309,135 @@ impl Auto {
         Self::default()
     }
 
-    /// Uses `f` for the native path. The cost model keeps its figures: call
-    /// `calibrate_native` (or set `model`) so that the choice compares against `f`.
+    /// Uses `f` alone for the native path. The cost model keeps its figures: call
+    /// `calibrate_native` (or set `model`) so that the choice compares against `f`
+    /// until calls of each shape have been timed.
     pub fn set_native(&mut self, f: Arc<dyn NativeGemm>) {
-        self.native = Some(f);
+        self.natives = vec![f];
+        self.seen.clear();
     }
 
+    /// Adds `f` to the native libraries. With several, each shape class (threads
+    /// and m, n, k to a half octave) tries every library `TRIES` times on
+    /// the caller's own calls, then keeps the fastest (see `native_gemm`).
+    pub fn add_native(&mut self, f: Arc<dyn NativeGemm>) {
+        self.natives.push(f);
+        self.seen.clear();
+    }
+
+    /// The native libraries' names, joined with " / ".
     pub fn native_name(&self) -> String {
-        self.native.as_ref().map_or_else(|| DgemmCrate.name(), |f| f.name())
+        if self.natives.is_empty() {
+            return DgemmCrate.name();
+        }
+        self.natives.iter().map(|f| f.name()).collect::<Vec<_>>().join(" / ")
     }
 
-    /// Runs the native path.
     #[allow(clippy::too_many_arguments)]
-    pub fn native_gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
-        match &self.native {
+    fn gemm_with(&self, lib: usize, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        match self.natives.get(lib) {
             Some(f) => f.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc),
             None => DgemmCrate.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc),
         }
     }
 
-    /// Measures the native path at n = 1024 on 1 and on `threads` threads (best
-    /// time over at least 0.2 s after a warm-up, about 0.5 s in all) and sets
-    /// `model.native_gflops` and `model.native_parallel_eff`. Returns the two
-    /// GFLOPS figures. Three runs (20 ms on 4 threads) were too few on a shared
-    /// VM: the 4-thread figure came out anywhere between 240 and 295 GFLOPS.
+    fn seen_mut(&mut self, threads: usize, m: usize, n: usize, k: usize) -> &mut Seen {
+        let libs = self.natives.len().max(1);
+        self.seen.entry(class(threads, m, n, k)).or_insert_with(|| Seen { best: vec![f64::INFINITY; libs], calls: vec![0; libs], oz: f64::INFINITY, oz_calls: 0, total: 0, retime: None })
+    }
+
+    /// The library `native_gemm` uses next for this shape, and whether that call
+    /// is still a trial: the least-tried library until each has had
+    /// `TRIES` timed calls in the shape's class, then the fastest seen.
+    pub fn native_pick(&self, threads: usize, m: usize, n: usize, k: usize) -> (usize, bool) {
+        let libs = self.natives.len().max(1);
+        let Some(s) = self.seen.get(&class(threads, m, n, k)) else { return (0, libs > 1) };
+        // Each library's trials run back to back: the first call after a switch
+        // also pays for the previous library's threads (OpenBLAS's spin for about
+        // 0.1 s after a call), the second one does not.
+        if libs > 1 {
+            if let Some(i) = s.calls.iter().position(|&c| c > 0 && c < TRIES) {
+                return (i, true);
+            }
+            if let Some(i) = s.calls.iter().position(|&c| c == 0) {
+                return (i, true);
+            }
+        }
+        let best = s.best.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1)).unwrap().0;
+        (best, false)
+    }
+
+    /// The native library this shape class has settled on, with its best time
+    /// per flop, once every library has been tried there.
+    pub fn native_choice(&self, threads: usize, m: usize, n: usize, k: usize) -> Option<(String, f64)> {
+        let (i, trial) = self.native_pick(threads, m, n, k);
+        let s = self.seen.get(&class(threads, m, n, k))?;
+        if trial || s.calls.iter().any(|&c| c < TRIES) {
+            return None;
+        }
+        let name = self.natives.get(i).map_or_else(|| DgemmCrate.name(), |f| f.name());
+        Some((name, s.best[i]))
+    }
+
+    /// Predicted native time: the best time per flop seen in the shape class once
+    /// every library has been tried there, else the cost model.
+    pub fn predicted_native(&self, m: usize, n: usize, k: usize, threads: usize) -> f64 {
+        match self.native_choice(threads, m, n, k) {
+            Some((_, spf)) => spf * 2.0 * (m * n * k) as f64,
+            None => self.model.native(m, n, k, threads),
+        }
+    }
+
+    /// Predicted Ozaki time at N moduli (without the bound): the cost model, scaled
+    /// by the best measured / predicted ratio of the shape class once Ozaki has run
+    /// there `TRIES` times. Timing the native path alone made `decide` one-sided:
+    /// on skinny shapes, where the model is optimistic about Ozaki (README), the
+    /// measured native time then lost to the predicted Ozaki time, and n = 256 x
+    /// 256 x 16384 on 4 threads went to Ozaki at less than half the native rate.
+    pub fn predicted_ozaki(&self, nm: usize, m: usize, n: usize, k: usize, threads: usize) -> f64 {
+        let t = self.model.ozaki(nm, m, n, k, threads);
+        match self.seen.get(&class(threads, m, n, k)) {
+            Some(s) if s.oz_calls >= TRIES => t * s.oz,
+            _ => t,
+        }
+    }
+
+    /// Runs the native path with the library `native_pick` gives, timing the call
+    /// for its shape class. The cost model's native figures are square-matrix
+    /// rates; the timings replace them in `decide` once a class has been tried
+    /// by every library (on the skinny shapes in README, MKL ran 30-60% below
+    /// its square rate, and the fastest library changed with the shape).
+    #[allow(clippy::too_many_arguments)]
+    pub fn native_gemm(&mut self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        let (lib, _) = self.native_pick(threads, m, n, k);
+        self.native_timed(lib, threads, m, n, k, a, lda, b, ldb, c, ldc);
+    }
+
+    /// Calls of `dgemm` so far in the shape class of (threads, m, n, k).
+    pub fn shape_calls(&self, threads: usize, m: usize, n: usize, k: usize) -> u32 {
+        self.seen.get(&class(threads, m, n, k)).map_or(0, |s| s.total)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn native_timed(&mut self, lib: usize, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        let t = Instant::now();
+        self.gemm_with(lib, threads, m, n, k, a, lda, b, ldb, c, ldc);
+        let dt = t.elapsed().as_secs_f64();
+        let flops = 2.0 * (m * n * k) as f64;
+        if flops == 0.0 {
+            return;
+        }
+        let s = self.seen_mut(threads, m, n, k);
+        s.best[lib] = s.best[lib].min(dt / flops);
+        s.calls[lib] = s.calls[lib].saturating_add(1);
+    }
+
+    /// Measures each native library at n = 1024 on 1 and on `threads` threads
+    /// (best time over at least 0.2 s after a warm-up, about 0.5 s per library)
+    /// and sets `model.native_gflops` and `model.native_parallel_eff` from the
+    /// fastest. Returns the two GFLOPS figures. Three runs (20 ms on 4 threads)
+    /// were too few on a shared VM: the 4-thread figure came out anywhere between
+    /// 240 and 295 GFLOPS.
     pub fn calibrate_native(&mut self, threads: usize) -> (f64, f64) {
         const N: usize = 1024;
         let mut x = 0x9e3779b97f4a7c15u64;
@@ -299,19 +448,23 @@ impl Auto {
         let a: Vec<f64> = (0..N * N).map(|_| next()).collect();
         let b: Vec<f64> = (0..N * N).map(|_| next()).collect();
         let mut c = vec![0.0; N * N];
-        let mut rate = |t: usize| {
-            self.native_gemm(t, N, N, N, &a, N, &b, N, &mut c, N);
+        let rate = |lib: usize, t: usize, c: &mut [f64]| {
+            self.gemm_with(lib, t, N, N, N, &a, N, &b, N, c, N);
             let (start, mut best, mut reps) = (Instant::now(), f64::INFINITY, 0);
             while reps < 3 || start.elapsed().as_secs_f64() < 0.2 {
                 let s = Instant::now();
-                self.native_gemm(t, N, N, N, &a, N, &b, N, &mut c, N);
+                self.gemm_with(lib, t, N, N, N, &a, N, &b, N, c, N);
                 best = best.min(s.elapsed().as_secs_f64());
                 reps += 1;
             }
             2.0 * (N * N * N) as f64 / best / 1e9
         };
-        let g1 = rate(1);
-        let gt = if threads > 1 { rate(threads) } else { g1 };
+        let (mut g1, mut gt) = (0.0f64, 0.0f64);
+        for lib in 0..self.natives.len().max(1) {
+            let r1 = rate(lib, 1, &mut c);
+            g1 = g1.max(r1);
+            gt = gt.max(if threads > 1 { rate(lib, threads, &mut c) } else { r1 });
+        }
         self.model.native_gflops = g1;
         if threads > 1 {
             self.model.native_parallel_eff = gt / (g1 * threads as f64);
@@ -336,7 +489,7 @@ impl Auto {
             required_moduli: None,
             t_bound: 0.0,
             t_bound_parts: [0.0; 2],
-            predicted_native: self.model.native(m, n, k, threads),
+            predicted_native: self.predicted_native(m, n, k, threads),
             predicted_ozaki: None,
         };
         if m == 0 || n == 0 || k == 0 || k >= (1 << 17) || !amx::available() {
@@ -354,7 +507,7 @@ impl Auto {
             match required_moduli(tol, 0.5) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..native },
                 Some(nmin) => {
-                    let t = self.model.ozaki(nmin, m, n, k, threads);
+                    let t = self.predicted_ozaki(nmin, m, n, k, threads);
                     if t + t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::TooSmall, required_moduli: None, predicted_ozaki: Some(t), ..native };
                     }
@@ -370,7 +523,7 @@ impl Auto {
             match required_moduli(tol, p.r) {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..early },
                 Some(nlo) => {
-                    let t = self.model.ozaki(nlo, m, n, k, threads);
+                    let t = self.predicted_ozaki(nlo, m, n, k, threads);
                     let tb = if p.wide { 2.0 * t_bound_pred } else { t_bound_pred };
                     if t + tb >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::SlowerAtRequiredN, predicted_ozaki: Some(t), ..early };
@@ -391,7 +544,7 @@ impl Auto {
                 None => return Decision { reason: Reason::AccuracyOutOfReach, ..early },
                 Some(nlo) => {
                     // The BF16 bound is still to be paid here.
-                    let t = self.model.ozaki(nlo, m, n, k, threads);
+                    let t = self.predicted_ozaki(nlo, m, n, k, threads);
                     if t + 2.0 * t_bound_pred >= self.model.margin * native.predicted_native {
                         return Decision { reason: Reason::SlowerAtRequiredN, predicted_ozaki: Some(t), ..early };
                     }
@@ -407,7 +560,7 @@ impl Auto {
             return Decision { reason: Reason::AccuracyOutOfReach, ratio: Some(r), t_bound, t_bound_parts, ..native };
         };
         // The bound is spent by now: only Ozaki itself competes with native.
-        let t_oz = self.model.ozaki(nm, m, n, k, threads);
+        let t_oz = self.predicted_ozaki(nm, m, n, k, threads);
         let base = Decision { ratio: Some(r), required_moduli: Some(nm), t_bound, t_bound_parts, predicted_ozaki: Some(t_oz), ..native };
         if policy.cost_model && t_oz >= self.model.margin * native.predicted_native {
             return Decision { reason: Reason::SlowerAtRequiredN, ..base };
@@ -418,16 +571,82 @@ impl Auto {
 
     /// C (m x n, column-major, ldc) = A * B with the path chosen by `decide`.
     #[allow(clippy::too_many_arguments)]
+    ///
+    /// Every call is timed for its shape class (`native_gemm`, `predicted_ozaki`).
+    /// A path that lost on its timings would never be timed again, so one noisy
+    /// pair of calls could decide a class for good (2048 x 2048 x 8192 on 4
+    /// threads settled on native at 0.89x of the best library that way). On the
+    /// 8th and 9th, 16th and 17th, 32nd and 33rd, ... calls of a class the other
+    /// path runs instead (`Retime`): native when `decide` chose Ozaki; Ozaki when
+    /// its prediction is within 2x of native (computing the bound if `decide`
+    /// stopped before it); otherwise the least-timed of the other native
+    /// libraries. Two calls back to back, as in the trials (`native_pick`): a
+    /// single retime after the other path was slowed by that path's threads, and
+    /// Ozaki never won its retime. That is at most 2 (log2(calls) - 2) calls on
+    /// the slower path.
     pub fn dgemm(&mut self, policy: &Policy, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) -> Decision {
-        let d = self.decide(policy, m, n, k, a, lda, b, ldb);
+        let mut d = self.decide(policy, m, n, k, a, lda, b, ldb);
         let threads = policy.threads.max(1);
+        let s = self.seen_mut(threads, m, n, k);
+        s.total = s.total.saturating_add(1);
+        let total = s.total;
+        let mut lib = None;
+        if policy.cost_model && d.reason != Reason::Unsupported && total >= 8 {
+            let target = if total.is_power_of_two() {
+                let (best, trial) = self.native_pick(threads, m, n, k);
+                let s = &self.seen[&class(threads, m, n, k)];
+                let target = match (d.path, d.predicted_ozaki) {
+                    (Path::Ozaki { .. }, _) => Some(Retime::Lib(best)),
+                    (Path::Native, Some(t)) if t < 2.0 * d.predicted_native => Some(Retime::Ozaki),
+                    _ if self.natives.len() > 1 && !trial => (0..self.natives.len()).filter(|&i| i != best).min_by_key(|&i| s.calls[i]).map(Retime::Lib),
+                    _ => None,
+                };
+                self.seen_mut(threads, m, n, k).retime = target;
+                target
+            } else if (total - 1).is_power_of_two() {
+                self.seen_mut(threads, m, n, k).retime.take()
+            } else {
+                None
+            };
+            match (target, d.path) {
+                (Some(Retime::Lib(i)), _) => {
+                    if matches!(d.path, Path::Ozaki { .. }) {
+                        d = Decision { path: Path::Native, guaranteed: Tol::NativeBound.value(k), ..d };
+                    }
+                    d.reason = Reason::Retime;
+                    lib = Some(i);
+                }
+                (Some(Retime::Ozaki), Path::Native) => match (d.required_moduli, d.ratio) {
+                    (Some(nm), Some(r)) if self.exps.is_some() => {
+                        d = Decision { path: Path::Ozaki { moduli: nm }, reason: Reason::Retime, guaranteed: ozaki_bound(Crt::new(nm).e, r), ..d };
+                    }
+                    // Native chosen before the bound (from the timings, the step-1
+                    // check already fails): the bound is what an Ozaki call costs anyway.
+                    _ => {
+                        let d2 = self.decide(&Policy { cost_model: false, ..*policy }, m, n, k, a, lda, b, ldb);
+                        if matches!(d2.path, Path::Ozaki { .. }) {
+                            d = Decision { reason: Reason::Retime, predicted_native: d.predicted_native, ..d2 };
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
         match d.path {
             Path::Ozaki { moduli } => {
                 let cfg = Config { moduli, threads, ..Default::default() };
                 let exps = self.exps.as_ref().map(|(ea, eb)| (&ea[..], &eb[..]));
+                let t = Instant::now();
                 self.oz.dgemm_exps(&cfg, m, n, k, a, lda, b, ldb, c, ldc, exps);
+                let ratio = t.elapsed().as_secs_f64() / self.model.ozaki(moduli, m, n, k, threads);
+                let s = self.seen_mut(threads, m, n, k);
+                s.oz = s.oz.min(ratio);
+                s.oz_calls = s.oz_calls.saturating_add(1);
             }
-            Path::Native => self.native_gemm(threads, m, n, k, a, lda, b, ldb, c, ldc),
+            Path::Native => {
+                let lib = lib.unwrap_or_else(|| self.native_pick(threads, m, n, k).0);
+                self.native_timed(lib, threads, m, n, k, a, lda, b, ldb, c, ldc);
+            }
         }
         d
     }
