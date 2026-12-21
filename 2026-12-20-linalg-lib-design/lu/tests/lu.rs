@@ -158,6 +158,10 @@ fn checks_handle_extreme_scales() {
     let tiny = f64::from_bits(1);
     let e_tiny = factor_error(2, &[tiny, 0.0, 0.0, tiny], 2, &[0.0; 4], 2, &[0, 1], 1);
     assert!((e_tiny / (0.5 / lu::check::EPS) - 1.0).abs() < 1e-12, "{e_tiny}");
+    // ||A|| ||x|| normal although ||r|| / ||A|| underflows: still a failure.
+    let r = hpl_residual(1, &[1e308], 1, &[f64::from_bits(1)], &[4e-16]);
+    let expect = (1e308 * f64::from_bits(1) - 4e-16f64).abs() / (lu::check::EPS * (1e308 * f64::from_bits(1) + 4e-16));
+    assert!((r / expect - 1.0).abs() < 1e-12, "{r} vs {expect}");
     // Wrong (zero) factors of a huge matrix: the same ratio as at unit scale.
     let big = [1e308, 0.0, 0.0, 1e308];
     let unit = [1.0, 0.0, 0.0, 1.0];

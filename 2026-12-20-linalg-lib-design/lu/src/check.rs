@@ -59,13 +59,20 @@ pub fn hpl_residual(n: usize, a: &[f64], lda: usize, x: &[f64], b: &[f64]) -> f6
     if !rn.is_finite() {
         return f64::INFINITY;
     }
-    // Scale by the largest of ||A||, ||b||, ||r|| before forming the denominator
-    // (it is homogeneous in them), so it neither overflows nor underflows.
-    let s = an.max(bn).max(rn);
-    if s == 0.0 {
-        return 0.0;
-    }
-    ratio(rn / s, (an / s) * xn + bn / s) / EPS / n as f64
+    // The ratio is homogeneous in ||A||, ||b||, ||r||: rescale them only when the
+    // denominator leaves the normal range. Each fallback can only lose a ratio
+    // that is negligible (overflow) or turn a pass into a fail (underflow again).
+    let den = an * xn + bn;
+    let q = if den.is_infinite() {
+        let s = an.max(bn).max(rn);
+        ratio(rn / s, (an / s) * xn + bn / s)
+    } else if den < f64::MIN_POSITIVE {
+        const UP: f64 = f64::from_bits((1023 + 600) << 52); // 2^600, exact
+        ratio(rn * UP, (an * UP) * xn + bn * UP)
+    } else {
+        rn / den
+    };
+    q / EPS / n as f64
 }
 
 /// LAPACK's factorization test (dget01): ||P A - L U||_1 / (n ||A||_1 eps), with
