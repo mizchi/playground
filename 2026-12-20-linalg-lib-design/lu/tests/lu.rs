@@ -158,6 +158,10 @@ fn checks_handle_extreme_scales() {
     let tiny = f64::from_bits(1);
     let e_tiny = factor_error(2, &[tiny, 0.0, 0.0, tiny], 2, &[0.0; 4], 2, &[0, 1], 1);
     assert!((e_tiny / (0.5 / lu::check::EPS) - 1.0).abs() < 1e-12, "{e_tiny}");
+    // An exact zero solution of a huge matrix (the scaled ||A|| would overflow).
+    assert_eq!(hpl_residual(1, &[1e308], 1, &[0.0], &[0.0]), 0.0);
+    // x = 0 for a subnormal b: the ratio is exactly 1 / eps, through the rescaled path.
+    assert_eq!(hpl_residual(1, &[1e308], 1, &[0.0], &[1e-320]), 1.0 / lu::check::EPS);
     // ||A|| ||x|| normal although ||r|| / ||A|| underflows: still a failure.
     let r = hpl_residual(1, &[1e308], 1, &[f64::from_bits(1)], &[4e-16]);
     let expect = (1e308 * f64::from_bits(1) - 4e-16f64).abs() / (lu::check::EPS * (1e308 * f64::from_bits(1) + 4e-16));

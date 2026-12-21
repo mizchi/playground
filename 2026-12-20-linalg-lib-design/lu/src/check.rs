@@ -62,13 +62,19 @@ pub fn hpl_residual(n: usize, a: &[f64], lda: usize, x: &[f64], b: &[f64]) -> f6
     // The ratio is homogeneous in ||A||, ||b||, ||r||: rescale them only when the
     // denominator leaves the normal range. Each fallback can only lose a ratio
     // that is negligible (overflow) or turn a pass into a fail (underflow again).
+    if rn == 0.0 {
+        return 0.0;
+    }
     let den = an * xn + bn;
     let q = if den.is_infinite() {
         let s = an.max(bn).max(rn);
         ratio(rn / s, (an / s) * xn + bn / s)
     } else if den < f64::MIN_POSITIVE {
+        // ||A|| ||x|| < MIN_POSITIVE: scale the smaller factor (then below 1e-154)
+        // so neither the factor nor the product overflows.
         const UP: f64 = f64::from_bits((1023 + 600) << 52); // 2^600, exact
-        ratio(rn * UP, (an * UP) * xn + bn * UP)
+        let ax = if an <= xn { (an * UP) * xn } else { an * (xn * UP) };
+        ratio(rn * UP, ax + bn * UP)
     } else {
         rn / den
     };
