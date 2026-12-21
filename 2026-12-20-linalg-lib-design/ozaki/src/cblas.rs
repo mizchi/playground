@@ -166,17 +166,31 @@ impl Cblas {
         assert!(lda >= m && ldb >= k && ldc >= m);
         assert!(k == 0 || (a.len() >= lda * (k - 1) + m && b.len() >= ldb * (n - 1) + k));
         assert!(c.len() >= ldc * (n - 1) + m);
+        unsafe { self.dgemm_raw(m, n, k, 1.0, a.as_ptr(), lda, b.as_ptr(), ldb, 0.0, c.as_mut_ptr(), ldc) }
+    }
+
+    /// C = alpha * A * B + beta * C on column-major blocks given by pointers (for
+    /// blocks of one buffer, as in an LU factorization).
+    ///
+    /// # Safety
+    /// A (m x k, lda), B (k x n, ldb) and C (m x n, ldc) must be valid, and C must
+    /// not overlap A or B.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn dgemm_raw(&self, m: usize, n: usize, k: usize, alpha: f64, a: *const f64, lda: usize, b: *const f64, ldb: usize, beta: f64, c: *mut f64, ldc: usize) {
+        if m == 0 || n == 0 {
+            return;
+        }
         // 102 = CblasColMajor, 111 = CblasNoTrans. CBLAS needs lda >= 1 also for k = 0.
         let (lda, ldb) = (lda.max(1), ldb.max(1));
         unsafe {
             match self.call {
                 Call::Lp64(f) => {
                     let i = |x: usize| i32::try_from(x).expect("dimension exceeds i32");
-                    f(102, 111, 111, i(m), i(n), i(k), 1.0, a.as_ptr(), i(lda), b.as_ptr(), i(ldb), 0.0, c.as_mut_ptr(), i(ldc))
+                    f(102, 111, 111, i(m), i(n), i(k), alpha, a, i(lda), b, i(ldb), beta, c, i(ldc))
                 }
                 Call::Ilp64(f) => {
                     let i = |x: usize| x as i64;
-                    f(102, 111, 111, i(m), i(n), i(k), 1.0, a.as_ptr(), i(lda), b.as_ptr(), i(ldb), 0.0, c.as_mut_ptr(), i(ldc))
+                    f(102, 111, 111, i(m), i(n), i(k), alpha, a, i(lda), b, i(ldb), beta, c, i(ldc))
                 }
             }
         }

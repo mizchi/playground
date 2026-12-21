@@ -532,6 +532,25 @@ impl Auto {
         (g1, gt)
     }
 
+    /// Whether `decide` could choose Ozaki for this shape, from the shape alone
+    /// (no data read): the first check of `decide` (the fewest moduli that could
+    /// meet tol, with the cheaper bound, against `margin` x native). False when
+    /// Ozaki cannot run (no AMX, k >= 2^17, empty); true without the cost model.
+    /// A caller can skip `dgemm` (and its C = A * B form) for shapes that fail it.
+    pub fn ozaki_possible(&self, policy: &Policy, m: usize, n: usize, k: usize) -> bool {
+        if m == 0 || n == 0 || k == 0 || k >= (1 << 17) || !amx::available() {
+            return false;
+        }
+        if !policy.cost_model {
+            return true;
+        }
+        let threads = policy.threads.max(1);
+        match required_moduli(policy.tol.value(k), 0.5) {
+            None => false,
+            Some(nmin) => self.predicted_ozaki(nmin, m, n, k, threads) + self.model.bound(m, n, k, threads) < self.model.margin * self.predicted_native(m, n, k, threads),
+        }
+    }
+
     /// Chooses the path for C = A * B (column-major) without computing C.
     #[allow(clippy::too_many_arguments)]
     pub fn decide(&mut self, policy: &Policy, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize) -> Decision {
