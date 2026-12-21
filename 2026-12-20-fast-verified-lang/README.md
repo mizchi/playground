@@ -10,7 +10,7 @@ Lean と Rocq の出力は遅い。そこで Idris2、F\*、Agda、MoonBit prove
 
 - [CANDIDATES.md](CANDIDATES.md): 候補の比較、速さを決める条件、Rattle 型の言語を自作する場合の順序
 - [VERUS.md](VERUS.md): ベンチマークで Verus を使って分かった利点と弱点、Lean・inlean との比較
-- [MOONBIT.md](MOONBIT.md): MoonBit prove がどこまで使えるか。証明できたこと、できなかったこと、速さ
+- [MOONBIT.md](MOONBIT.md): MoonBit prove がどこまで使えるか。現状 (2026-12-21)、証明できたこと、できなかったこと、速さ
 - [bench/](bench/): 同じ題材を、Lean で直接コンパイルしたもの・inlean で Rust に変換したもの・Verus・MoonBit・手書きの Rust で比べたベンチマーク
 
 ## 動かし方
@@ -41,7 +41,7 @@ F\*、Aeneas、Dafny など、ほかの候補のベンチマークはまだな�
 
 - Lean / Rocq / Agda / Idris2 をそのままコンパイルする道: 値を箱詰めする表現と GC / RC から抜けられない
 - OCaml + Why3: 速さは OCaml 止まり
-- MoonBit prove: 速さは Rust に近い (測った。0.5〜1.9x)。しかし証明が浅い。整数は無限精度で、証明済みの事後条件が桁あふれで破れる。書き換え前の状態を仕様に書けず、quicksort の正しさは書けなかった ([MOONBIT.md](MOONBIT.md))
+- MoonBit prove: 速さは Rust に近い (測った。0.5〜1.9x)。しかし証明が浅い。既定では整数は無限精度で、証明済みの事後条件が桁あふれで破れる (機械整数の prelude は隠し機能)。書き換え前の状態を仕様に書けず、in-place の quicksort の正しさは書けなかった。結果と証明書を返す形なら、ソートの正しさまで証明できる ([MOONBIT.md](MOONBIT.md))
 - ATS: ATS3 が未リリース
 
 残ったものは、どれも「証明する言語」と「実行する言語」を分けるか、低水準の言語そのものを証明の対象にしている。
