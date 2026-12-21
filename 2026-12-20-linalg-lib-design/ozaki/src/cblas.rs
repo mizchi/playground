@@ -124,8 +124,11 @@ impl Cblas {
                     }
                     _ => "?".into(),
                 };
-                let info = format!("{} (arch {arch})", lib.string(&["bli_info_get_version_str"]));
-                Cblas { name: "BLIS".into(), info, call, set_threads: st, threads: AtomicUsize::new(0) }
+                // The version goes into the name: two BLIS builds side by side are common
+                // (a distribution's generic one and one configured for the CPU).
+                let ver = lib.string(&["bli_info_get_version_str"]);
+                let info = format!("{ver} (arch {arch})");
+                Cblas { name: format!("BLIS {ver}"), info, call, set_threads: st, threads: AtomicUsize::new(0) }
             }
             _ => return Err(format!("unknown library kind {kind} (openblas, openblas64, mkl, blis)")),
         };
