@@ -25,21 +25,32 @@ unsafe extern "C" {
     fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
 }
 
-pub struct Aligned<T: Copy> {
+/// Element types for which all-zero bytes are a valid value.
+///
+/// # Safety
+/// Implement only for types whose all-zero bit pattern is a valid value.
+pub unsafe trait Zeroable: Copy {}
+macro_rules! zeroable {
+    ($($t:ty),*) => { $(unsafe impl Zeroable for $t {})* };
+}
+zeroable!(i8, u8, i16, u16, i32, u32, i64, u64, f32, f64);
+
+pub struct Aligned<T: Zeroable> {
     ptr: *mut T,
     len: usize,
 }
 
-unsafe impl<T: Copy + Send> Send for Aligned<T> {}
-unsafe impl<T: Copy + Sync> Sync for Aligned<T> {}
+unsafe impl<T: Zeroable + Send> Send for Aligned<T> {}
+unsafe impl<T: Zeroable + Sync> Sync for Aligned<T> {}
 
-impl<T: Copy> Aligned<T> {
+impl<T: Zeroable> Aligned<T> {
     fn layout(len: usize) -> std::alloc::Layout {
-        let bytes = (len * size_of::<T>()).max(64);
-        let align = if bytes >= HUGE { HUGE } else { 64 };
-        std::alloc::Layout::from_size_align(bytes.next_multiple_of(align), align).unwrap()
+        let bytes = len.checked_mul(size_of::<T>()).expect("buffer size overflows").max(64);
+        let align = if bytes >= HUGE { HUGE } else { 64 }.max(align_of::<T>());
+        let size = bytes.checked_next_multiple_of(align).expect("buffer size overflows");
+        std::alloc::Layout::from_size_align(size, align).expect("buffer size overflows")
     }
-    /// All-zero bytes must be a valid `T` (true for the integer / float types used here).
+    /// `T: Zeroable` makes the all-zero contents valid.
     /// Buffers of 2 MiB or more are 2 MiB aligned and marked MADV_HUGEPAGE before
     /// they are first touched (the packed residues of all moduli reach hundreds of MiB).
     pub fn zeroed(len: usize) -> Self {
@@ -60,26 +71,26 @@ impl<T: Copy> Aligned<T> {
     }
 }
 
-impl<T: Copy> Drop for Aligned<T> {
+impl<T: Zeroable> Drop for Aligned<T> {
     fn drop(&mut self) {
         unsafe { std::alloc::dealloc(self.ptr as *mut u8, Self::layout(self.len)) };
     }
 }
 
-impl<T: Copy> std::ops::Deref for Aligned<T> {
+impl<T: Zeroable> std::ops::Deref for Aligned<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
-impl<T: Copy> std::ops::DerefMut for Aligned<T> {
+impl<T: Zeroable> std::ops::DerefMut for Aligned<T> {
     fn deref_mut(&mut self) -> &mut [T] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
 
-impl<T: Copy> Default for Aligned<T> {
+impl<T: Zeroable> Default for Aligned<T> {
     fn default() -> Self {
         Self::zeroed(0)
     }
@@ -695,6 +706,13 @@ pub fn pack_b(k: usize, n: usize, b: &[i8], ldb: usize) -> Aligned<i8> {
 pub fn gemm_packed(m: usize, n: usize, k: usize, ap: &[i8], bp: &[i8], c: &mut [i32], threads: usize) {
     let (mp, np, kt) = (m.div_ceil(32), n.div_ceil(32), k.div_ceil(64));
     assert!(ap.len() >= mp * kt * 2048 && bp.len() >= np * kt * 2048 && c.len() >= m * n);
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        c[..m * n].fill(0);
+        return;
+    }
     const KCT: usize = 8;
     const B_BYTES: usize = 1 << 20;
     let ncp_blk = (B_BYTES / (kt * 2048)).clamp(8, 16).min(np);

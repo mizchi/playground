@@ -703,6 +703,8 @@ fn main() {
         Some("kernel") => {
             // bench kernel <kt>: one micro-kernel call repeatedly on the same (cache-hot) panels.
             let kt = nums(1).first().copied().unwrap_or(8);
+            // The asm loop loads before it decrements the count: kt = 0 would run past B.
+            assert!(kt > 0, "kernel needs kt >= 1");
             let a = amx::Aligned::<i8>::zeroed((kt + 8) * 2048); // + slack for prefetches
             let b = amx::Aligned::<i8>::zeroed((kt + 8) * 2048);
             let mut c = amx::Aligned::<i32>::zeroed(32 * 32);

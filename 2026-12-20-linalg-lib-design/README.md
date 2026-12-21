@@ -101,9 +101,9 @@ Rust を選ぶ理由は次の 3 つ。
 1. **マイクロカーネルを手書きしない。** BLIS が「ISA × 精度 × タイル形状」ごとに書いているアセンブリを、Exo 2 のような scheduling 記述から生成する。Rust なら `build.rs` か proc-macro で生成する。LLM はテンプレートのパラメータ探索や新 ISA への移植の補助に使う。
 2. **レイアウトは型で持つ。** row-major / col-major / 転置 / ストライドを型と実行時値の両方で表し、「BLAS の column-major 前提」から解放する。そのうえで、互換 shim として cblas / LAPACKE の ABI を出す。
 3. **行列ユニット (AMX、SME、Tensor Core) を主経路として扱う。** SIMD FMA は fallback と見なす。タイルレジスタの形 (例: AMX の 16×64B) から逆算して packing フォーマットを決める。
-4. **精度を API に出す。** `gemm::<f64>().accuracy(Faithful)` のように「要求精度」を指定させ、実装側がネイティブ FP64、Ozaki、混合精度反復改良のどれを使うかを選ぶ。
+4. **精度を API に出す。** `gemm::<f64>().accuracy(Faithful)` のように「要求精度」を指定させ、実装側がネイティブ FP64 と Ozaki のどちらを使うか (Ozaki なら剰余の数 N も) を選ぶ。混合精度反復改良は行列積ではなく `AX = B` の解き方なので、GEMM ではなくソルバ (`solve` / `gesv`) 側の精度方針として同じように選ばせる。
 5. **LAPACK 層は 2 系統持つ。** CPU 単体では再帰アルゴリズム (シンプルで速い)、CPU と GPU の異種環境ではタイル DAG を使う。DAG のオーバーヘッドが効く小さい問題は、batched カーネルに逃がす。
-6. **検証を設計に組み込む。** 参照実装との一致だけでなく、後退誤差 `‖A - LU‖ / (‖A‖ u n)` を全経路で自動チェックする。Ozaki や混合精度のように「速いが壊れうる」経路の安全網になる。
+6. **検証を設計に組み込む。** 参照実装との一致だけでなく、後退誤差 `‖PA - LU‖ / (‖A‖ u n)` (P は行置換) を全経路で自動チェックする。`‖A‖ = 0` のときは比を使わず、`‖PA - LU‖ = 0` かどうかで判定する。Ozaki や混合精度のように「速いが壊れうる」経路の安全網になる。
 
 ## 次の実験候補 (このコンテナ: Xeon、AVX-512 + AMX あり、GPU なし)
 
@@ -116,7 +116,7 @@ Rust を選ぶ理由は次の 3 つ。
 ## 参考資料
 
 - NVIDIA CUDA Rust (cuda-oxide / cuTile Rust): <https://github.com/NVlabs/cuda-oxide>, <https://developer.nvidia.com/blog/introducing-cuda-rust-two-tracks-for-writing-gpu-kernels/>, <https://nvidia.github.io/cuda-rust/cutile/latest/>
-- CuTe DSL: <https://docs.nvidia.com/cutlass/media/docs/pythonDSL/overview.html>
+- CuTe DSL: <https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html>
 - CubeCL: <https://github.com/tracel-ai/cubecl>
 - BLIS: <https://github.com/flame/blis>, <https://www.cs.utexas.edu/users/flame/pubs/blis2_toms_rev2.pdf>
 - faer: <https://github.com/sarah-ek/faer-rs/blob/main/paper.md>

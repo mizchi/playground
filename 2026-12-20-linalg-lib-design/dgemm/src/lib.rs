@@ -43,7 +43,10 @@ pub struct Blocking {
 pub struct Config {
     pub kernel: &'static KernelDesc,
     pub blocking: Blocking,
-    /// 1 = sequential. >1 = parallel with at most this many threads.
+    /// 1 = sequential. >1 = parallel. With `Backend::Pool` at most this many
+    /// threads run. With `Backend::Rayon` it only sets how the work is split:
+    /// the tasks run on the current rayon pool, so to cap the threads call
+    /// from inside `rayon::ThreadPool::install` of a pool that size.
     pub threads: usize,
     pub backend: Backend,
     /// Problems with max(m, n, k) <= small_max (and column-major A and C) skip
@@ -107,7 +110,8 @@ pub struct MatMut<'a> {
 
 fn check_bounds(len: usize, rows: usize, cols: usize, rs: usize, cs: usize) {
     if rows > 0 && cols > 0 {
-        let last = (rows - 1) * rs + (cols - 1) * cs;
+        let last = (rows - 1).checked_mul(rs).and_then(|r| (cols - 1).checked_mul(cs).and_then(|c| r.checked_add(c)));
+        let last = last.expect("matrix view offset overflows usize");
         assert!(last < len, "matrix view out of bounds ({last} >= {len})");
     }
 }
@@ -146,8 +150,8 @@ impl<'a> MatMut<'a> {
         let injective = rows <= 1 && cols <= 1
             || rows <= 1 && cs >= 1
             || cols <= 1 && rs >= 1
-            || rs >= 1 && cs >= rows * rs
-            || cs >= 1 && rs >= cols * cs;
+            || rs >= 1 && rows.checked_mul(rs).is_some_and(|w| cs >= w)
+            || cs >= 1 && cols.checked_mul(cs).is_some_and(|w| rs >= w);
         assert!(injective, "MatMut layout aliases elements");
         Self { data, rows, cols, rs, cs }
     }
@@ -286,6 +290,8 @@ unsafe fn gemm_raw(
             }
         }
         let kd = cfg.kernel;
+        // Config::new accepts any descriptor; the CPU may lack its ISA.
+        assert!((kd.available)(), "kernel {} is not supported on this CPU", kd.name);
         let (mr, nr) = (kd.mr, kd.nr);
         let kc = cfg.blocking.kc.max(1);
         let nc = cfg.blocking.nc.next_multiple_of(nr);

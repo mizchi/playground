@@ -329,6 +329,34 @@ pub(crate) fn norm_exp(sq: f64) -> Option<i32> {
     if r == 0.0 { None } else { Some(ceil_log2(r)) }
 }
 
+/// Smallest sum of squares `norm_exp` is used on. Below it, squares of small
+/// entries may have underflowed (a line of 1e-200 sums to 0): each loses less
+/// than 2^-1074, at most k * 2^-1074 <= 2^-1057 in all, far inside the margin of
+/// `ceil_log2` above 2^-960. Above f64::MAX (entries of 1e200) the sum is infinite.
+pub(crate) const SQ_MIN: f64 = f64::from_bits((1023 - 960) << 52);
+
+pub(crate) fn sq_usable(sq: f64) -> bool {
+    sq.is_finite() && sq >= SQ_MIN
+}
+
+/// `norm_exp` for the direct path, also when the sum of squares under- or
+/// overflowed (`!sq_usable`): the line is then summed again scaled by
+/// 2^-floor(log2 max |x|), so the exponent is still an upper bound. None only
+/// for a zero line. (`auto` instead sends such inputs to native: see `line_from`.)
+pub(crate) fn line_exp(sq: f64, line: impl Iterator<Item = f64> + Clone) -> Option<i32> {
+    if sq_usable(sq) {
+        return norm_exp(sq);
+    }
+    let mx = line.clone().fold(0.0f64, |m, x| m.max(x.abs()));
+    if mx == 0.0 {
+        return None;
+    }
+    let s = (mx.to_bits() >> 52) as i32 - 1023; // floor(log2 mx) for normal mx, -1023 for subnormal
+    let inv = 2f64.powi(-s);
+    let q: f64 = line.map(|x| (x * inv) * (x * inv)).sum();
+    Some(ceil_log2(q.sqrt()) + s)
+}
+
 /// Sums of squares of rows i0 .. i0 + rows of a column-major A (k columns).
 /// (Vectorized across rows; the order of each row's sum is fixed, so the result
 /// does not depend on the vector width.)
@@ -588,7 +616,7 @@ impl Ozaki {
     }
 
     /// `dgemm` with precomputed row / column exponents (`norm_exp` of the sums of
-    /// squares; None for a zero line). The automatic path computes them for its
+    /// squares, `line_exp` without them; None for a zero line). The automatic path computes them for its
     /// error bound and hands them over, so the bound and the scaling agree by
     /// construction and the norm pass is not repeated.
     #[allow(clippy::too_many_arguments)]
@@ -620,8 +648,16 @@ impl Ozaki {
         if m == 0 || n == 0 {
             return Stats::default();
         }
+        if k == 0 {
+            // C = 0; A and B are empty and never read.
+            assert!(ldc >= m && c.len() >= ldc * (n - 1) + m);
+            for j in 0..n {
+                c[j * ldc..][..m].fill(0.0);
+            }
+            return Stats::default();
+        }
         assert!(lda >= m && ldb >= k && ldc >= m);
-        assert!(a.len() >= lda * (k.max(1) - 1) + m && b.len() >= ldb * (n - 1) + k && c.len() >= ldc * (n - 1) + m);
+        assert!(a.len() >= lda * (k - 1) + m && b.len() >= ldb * (n - 1) + k && c.len() >= ldc * (n - 1) + m);
         let t_start = Instant::now();
         let crt = Crt::new(cfg.moduli);
         let nm = crt.m.len();
@@ -665,7 +701,7 @@ impl Ozaki {
                         for i in 0..32 {
                             let ce = match exps {
                                 Some((ea, _)) => ea[rp * 32 + i],
-                                None => norm_exp(nrm[i]),
+                                None => line_exp(nrm[i], (0..k).map(|p| a[rp * 32 + i + p * lda])),
                             };
                             let s = ce.map_or(0, |c| crt.e - c);
                             scale[i] = pow2(s);
@@ -687,7 +723,7 @@ impl Ozaki {
                         for i in 0..rows {
                             let ce = match exps {
                                 Some((ea, _)) => ea[rp * 32 + i],
-                                None => norm_exp(nrm[i]),
+                                None => line_exp(nrm[i], (0..k).map(|p| a[rp * 32 + i + p * lda])),
                             };
                             let s = ce.map_or(0, |c| crt.e - c);
                             scale[i] = pow2(s);
@@ -714,7 +750,7 @@ impl Ozaki {
                             let col = &b[(cp * 32 + j) * ldb..][..k];
                             let ce = match exps {
                                 Some((_, eb)) => eb[cp * 32 + j],
-                                None => norm_exp(sum_sq(col)),
+                                None => line_exp(sum_sq(col), col.iter().copied()),
                             };
                             let s = ce.map_or(0, |c| crt.e - c);
                             scale[j] = pow2(s);
@@ -1246,8 +1282,9 @@ unsafe fn crt8<const P: usize, const E: usize>(res: *const u8, stride: usize, ta
         for p in (0..P - 1).rev() {
             c = _mm512_fmadd_pd(c, p40, _mm512_fnmadd_pd(q, _mm512_set1_pd(tab.m[p]), sp[p]));
         }
-        let scale = _mm512_mul_pd(_mm512_set1_pd(sa), unsafe { _mm512_loadu_pd(sb.add(8 * e)) });
-        unsafe { _mm512_storeu_pd(out.add(8 * e), _mm512_mul_pd(c, scale)) };
+        // (c * sa) * sb like the scalar tail: sa * sb alone can underflow (1e-150 inputs).
+        let c = _mm512_mul_pd(c, _mm512_set1_pd(sa));
+        unsafe { _mm512_storeu_pd(out.add(8 * e), _mm512_mul_pd(c, _mm512_loadu_pd(sb.add(8 * e)))) };
     }
 }
 
@@ -1326,8 +1363,9 @@ unsafe fn crt8_f64<const P: usize>(res: *const i8, stride: usize, tab: &CrtTab, 
     let small = _mm512_cmpeq_epi64_mask(hi, _mm512_srai_epi64::<63>(lo));
     let big = _mm512_fmadd_pd(_mm512_cvtepi64_pd(hi), _mm512_set1_pd(18446744073709551616.0), _mm512_cvtepu64_pd(lo));
     let c = _mm512_mask_blend_pd(small, big, _mm512_cvtepi64_pd(lo));
-    let scale = _mm512_mul_pd(_mm512_set1_pd(sa), unsafe { _mm512_loadu_pd(sb) });
-    unsafe { _mm512_storeu_pd(out, _mm512_mul_pd(c, scale)) };
+    // (c * sa) * sb like the scalar tail: sa * sb alone can underflow (1e-150 inputs).
+    let c = _mm512_mul_pd(c, _mm512_set1_pd(sa));
+    unsafe { _mm512_storeu_pd(out, _mm512_mul_pd(c, _mm512_loadu_pd(sb))) };
 }
 
 /// The previous `reduce` (conversion back to int32, `vpmovdb`, xor), kept for

@@ -10,6 +10,10 @@
 /// If `beta == 0`, C is not read.
 pub type KernelFn = unsafe fn(k: usize, alpha: f64, a: *const f64, b: *const f64, beta: f64, c: *mut f64, rsc: usize, csc: usize);
 
+/// Only the descriptors in `KERNELS` exist: `f` is trusted to write exactly an
+/// `mr x nr` tile, so a descriptor with other `mr`/`nr` must not be constructible
+/// from safe code (the private `sealed` field prevents struct literals and
+/// `..*kd` updates outside this crate).
 pub struct KernelDesc {
     pub name: &'static str,
     pub mr: usize,
@@ -18,7 +22,11 @@ pub struct KernelDesc {
     pub available: fn() -> bool,
     /// Default blocking (mc, kc, nc) for this kernel, tuned on the dev machine.
     pub blocking: (usize, usize, usize),
+    #[allow(dead_code)] // only its privacy matters
+    sealed: Sealed,
 }
+
+struct Sealed;
 
 pub const MAX_MR: usize = 32;
 
@@ -70,16 +78,16 @@ fn has_avx512() -> bool {
 /// All kernels, best first. `best()` returns the first available one.
 pub static KERNELS: &[KernelDesc] = &[
     #[cfg(target_arch = "x86_64")]
-    KernelDesc { name: "avx512_24x8", mr: 24, nr: 8, f: x86::avx512::<3, 8>, available: has_avx512, blocking: (192, 256, 4096) },
+    KernelDesc { name: "avx512_24x8", mr: 24, nr: 8, f: x86::avx512::<3, 8>, available: has_avx512, blocking: (192, 256, 4096), sealed: Sealed },
     #[cfg(target_arch = "x86_64")]
-    KernelDesc { name: "avx512_16x14", mr: 16, nr: 14, f: x86::avx512::<2, 14>, available: has_avx512, blocking: (192, 256, 4032) },
+    KernelDesc { name: "avx512_16x14", mr: 16, nr: 14, f: x86::avx512::<2, 14>, available: has_avx512, blocking: (192, 256, 4032), sealed: Sealed },
     #[cfg(target_arch = "x86_64")]
-    KernelDesc { name: "avx512_32x6", mr: 32, nr: 6, f: x86::avx512::<4, 6>, available: has_avx512, blocking: (192, 256, 4092) },
+    KernelDesc { name: "avx512_32x6", mr: 32, nr: 6, f: x86::avx512::<4, 6>, available: has_avx512, blocking: (192, 256, 4092), sealed: Sealed },
     #[cfg(target_arch = "x86_64")]
-    KernelDesc { name: "avx512_8x8", mr: 8, nr: 8, f: x86::avx512::<1, 8>, available: has_avx512, blocking: (192, 256, 4096) },
+    KernelDesc { name: "avx512_8x8", mr: 8, nr: 8, f: x86::avx512::<1, 8>, available: has_avx512, blocking: (192, 256, 4096), sealed: Sealed },
     #[cfg(target_arch = "x86_64")]
-    KernelDesc { name: "avx2_8x6", mr: 8, nr: 6, f: x86::avx2::<2, 6>, available: has_avx2, blocking: (96, 256, 4092) },
-    KernelDesc { name: "generic_8x4", mr: 8, nr: 4, f: generic::<8, 4>, available: always, blocking: (96, 256, 4096) },
+    KernelDesc { name: "avx2_8x6", mr: 8, nr: 6, f: x86::avx2::<2, 6>, available: has_avx2, blocking: (96, 256, 4092), sealed: Sealed },
+    KernelDesc { name: "generic_8x4", mr: 8, nr: 4, f: generic::<8, 4>, available: always, blocking: (96, 256, 4096), sealed: Sealed },
 ];
 
 pub fn best() -> &'static KernelDesc {
@@ -154,7 +162,8 @@ mod x86 {
             for _ in 0..k {
                 if PF_A > 0 {
                     for i in 0..MV {
-                        _mm_prefetch::<_MM_HINT_T0>(a.add(PF_A * 8 * MV + 8 * i) as *const i8);
+                        // wrapping_add: a prefetch hint may point past the packed buffer.
+                        _mm_prefetch::<_MM_HINT_T0>(a.wrapping_add(PF_A * 8 * MV + 8 * i) as *const i8);
                     }
                 }
                 let mut av = [_mm512_setzero_pd(); MV];
@@ -291,7 +300,8 @@ mod x86 {
                         acc[j][i] = _mm512_fmadd_pd(av[i], bj, acc[j][i]);
                     }
                 }
-                a = a.add(lda);
+                // wrapping_add: after the last p this points past A and is not read.
+                a = a.wrapping_add(lda);
             }
             let va = _mm512_set1_pd(alpha);
             let vb = _mm512_set1_pd(beta);

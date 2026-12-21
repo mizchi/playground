@@ -146,3 +146,46 @@ fn edges_and_strides() {
         }
     }
 }
+
+/// k = 0: C = 0 without reading A or B (both empty).
+#[test]
+fn empty_inner_dimension_clears_c() {
+    if !amx::available() {
+        return;
+    }
+    let (m, n) = (33, 40);
+    let mut c = vec![7.0; m * n];
+    Ozaki::new().dgemm(&Config::default(), m, n, 0, &[], m, &[], 1, &mut c, m);
+    assert!(c.iter().all(|&x| x == 0.0));
+}
+
+/// Lines whose sums of squares underflow (1e-150, 1e-200) or overflow (1e200)
+/// are still scaled by their norms, and the inverse scales are applied one at a
+/// time (sa * sb alone underflows for 1e-150 x 1e-150). The 40 columns cover the
+/// 8-wide CRT and its scalar tail.
+#[test]
+fn extreme_magnitudes_keep_their_accuracy() {
+    if !amx::available() {
+        return;
+    }
+    let mut rng = Rng(5);
+    let (m, n, k) = (37, 40, 70);
+    let base_a: Vec<f64> = (0..m * k).map(|_| rng.uniform()).collect();
+    let base_b: Vec<f64> = (0..k * n).map(|_| rng.uniform()).collect();
+    for (sa, sb) in [(1e-150, 1e-150), (1e-200, 1.0), (1e200, 1.0), (1.0, 1e200)] {
+        let a: Vec<f64> = base_a.iter().map(|x| x * sa).collect();
+        let b: Vec<f64> = base_b.iter().map(|x| x * sb).collect();
+        let c = run(&Config { moduli: 14, threads: 1, ..Default::default() }, m, n, k, &a, &b);
+        let (cw, _) = sampled_error(m, n, k, &a, &b, &c, m * n, 9);
+        let bound = 2.0f64.powi(-(Crt::new(14).e - 8));
+        assert!(cw <= bound, "scales ({sa:e}, {sb:e}): error {cw:e} > {bound:e}");
+    }
+}
+
+/// A NaN entry, or a nonzero entry where the product is exactly zero, is an error.
+#[test]
+fn sampled_error_rejects_nan_and_nonzero_zeros() {
+    assert_eq!(sampled_error(1, 1, 1, &[1.0], &[1.0], &[f64::NAN], 1, 0).0, f64::INFINITY);
+    assert_eq!(sampled_error(1, 1, 1, &[0.0], &[1.0], &[1.0], 1, 0).0, f64::INFINITY);
+    assert_eq!(sampled_error(1, 1, 1, &[0.0], &[1.0], &[0.0], 1, 0), (0.0, 0.0));
+}

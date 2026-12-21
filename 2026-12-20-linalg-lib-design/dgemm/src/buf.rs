@@ -33,10 +33,11 @@ impl AlignedBuf {
     pub(crate) fn get(&mut self, len: usize) -> *mut f64 {
         if len > self.cap {
             self.free();
-            let cap = len.next_multiple_of(512);
-            let align = align_for(cap * 8);
-            let cap = if align == HUGE { (cap * 8).next_multiple_of(HUGE) / 8 } else { cap };
-            let layout = Layout::from_size_align(cap * 8, align).unwrap();
+            let cap = len.checked_next_multiple_of(512).expect("packed buffer size overflows");
+            let bytes = cap.checked_mul(8).expect("packed buffer size overflows");
+            let align = align_for(bytes);
+            let cap = if align == HUGE { bytes.checked_next_multiple_of(HUGE).expect("packed buffer size overflows") / 8 } else { cap };
+            let layout = Layout::array::<f64>(cap).and_then(|l| l.align_to(align)).expect("packed buffer size overflows");
             let p = unsafe { alloc(layout) } as *mut f64;
             assert!(!p.is_null(), "allocation failed");
             #[cfg(target_os = "linux")]

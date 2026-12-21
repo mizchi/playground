@@ -425,3 +425,22 @@ fn the_previous_library_is_kept_within_sticky() {
         }
     }
 }
+
+/// A nonzero line whose sum of squares underflows (or overflows) has no usable
+/// norm exponent: the automatic path goes native instead of treating it as zero.
+#[test]
+fn unusable_line_norms_go_native() {
+    if !amx::available() {
+        return;
+    }
+    let mut auto = Auto::new();
+    let (m, n, k) = (1, 1, 64);
+    for x in [1e-200, 1e200] {
+        let (a, b) = (vec![x; m * k], vec![1.0; k * n]);
+        let mut c = vec![0.0; m * n];
+        let d = auto.dgemm(&no_cost(), m, n, k, &a, m, &b, k, &mut c, m);
+        assert!(matches!(d.path, Path::Native), "x={x:e}: {d:?}");
+        assert_eq!(d.reason, Reason::AccuracyOutOfReach);
+        assert!((c[0] - 64.0 * x).abs() <= 1e-14 * 64.0 * x, "x={x:e}: {}", c[0]);
+    }
+}

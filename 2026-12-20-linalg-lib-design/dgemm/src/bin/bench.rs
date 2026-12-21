@@ -76,6 +76,10 @@ fn faer_mm(n: usize, a: &[f64], b: &[f64], c: &mut [f64], par: faer::Par) {
 }
 
 fn max_rel_diff(x: &[f64], y: &[f64]) -> f64 {
+    // f64::max drops NaN, so a NaN output would otherwise count as no error.
+    if x.iter().chain(y).any(|v| !v.is_finite()) {
+        return f64::INFINITY;
+    }
     let scale = y.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
     x.iter().zip(y).fold(0.0f64, |m, (p, q)| m.max((p - q).abs())) / scale
 }
@@ -103,6 +107,10 @@ unsafe fn fma_loop(iters: usize) -> f64 {
 fn peak() {
     #[cfg(target_arch = "x86_64")]
     {
+        if !is_x86_feature_detected!("avx512f") {
+            println!("AVX-512 FP64 FMA peak: unavailable (no avx512f)");
+            return;
+        }
         let iters = 20_000_000;
         let flops_per_thread = iters as f64 * 24.0 * 8.0 * 2.0;
         let run = |threads: usize| {
@@ -125,7 +133,8 @@ fn bench_kernels(n: usize) {
     let mut c = vec![0.0; n * n];
     println!("| kernel | mr x nr | GFLOPS (n={n}, 1 thread) |\n|---|---|---|");
     for kd in kernels::KERNELS.iter().filter(|k| (k.available)()) {
-        let cfg = Config::new(kd);
+        // small_max(0): the direct path would bypass the kernel being measured.
+        let cfg = Config::new(kd).small_max(0);
         let g = measure(n, 1.0, || ours(&cfg, n, &a, &b, &mut c));
         println!("| {} | {}x{} | {g:.1} |", kd.name, kd.mr, kd.nr);
     }
@@ -147,7 +156,7 @@ fn tune(name: &str, n: usize) {
         let mc = mc.next_multiple_of(kd.mr);
         print!("| {mc} |");
         for kc in kcs {
-            let cfg = Config::new(kd).blocking(mc, kc, kd.blocking.2);
+            let cfg = Config::new(kd).blocking(mc, kc, kd.blocking.2).small_max(0);
             let g = measure(n, 0.5, || ours(&cfg, n, &a, &b, &mut c));
             print!(" {g:.1} |");
         }
@@ -260,6 +269,11 @@ fn forkjoin() {
     let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     println!("| backend | back-to-back (median us) | after 10 ms idle (median us) |\n|---|---|---|");
     for backend in [Backend::Pool, Backend::Rayon] {
+        // With one participant there is no parallel dispatch to time.
+        if !dgemm::noop_dispatch(backend, nt) {
+            println!("| {backend:?} | unavailable ({nt} thread) | unavailable |");
+            continue;
+        }
         let med = |gap: bool| {
             let mut t: Vec<f64> = (0..if gap { 50 } else { 2000 })
                 .map(|_| {
@@ -274,7 +288,6 @@ fn forkjoin() {
             t.sort_by(f64::total_cmp);
             t[t.len() / 2]
         };
-        dgemm::noop_dispatch(backend, nt);
         println!("| {backend:?} | {:.2} | {:.2} |", med(false), med(true));
     }
 }
@@ -291,7 +304,7 @@ fn main() {
             let v = nums(2);
             let kd = kernels::by_name(&args[1]).expect("kernel");
             let (n, reps) = (v[2], v[3]);
-            let cfg = Config::new(kd).blocking(v[0], v[1], kd.blocking.2);
+            let cfg = Config::new(kd).blocking(v[0], v[1], kd.blocking.2).small_max(0);
             let (a, b) = (rand_vec(n * n, 1), rand_vec(n * n, 2));
             let mut c = vec![0.0; n * n];
             ours(&cfg, n, &a, &b, &mut c);
@@ -314,7 +327,7 @@ fn main() {
             for kd in kernels::KERNELS.iter().filter(|k| (k.available)() && k.name.starts_with("avx512") && k.mr >= 16) {
                 for mc in [96usize, 192, 288, 384] {
                     for kc in [128, 192, 256, 384] {
-                        cfgs.push(Config::new(kd).blocking(mc.next_multiple_of(kd.mr), kc, kd.blocking.2));
+                        cfgs.push(Config::new(kd).blocking(mc.next_multiple_of(kd.mr), kc, kd.blocking.2).small_max(0));
                     }
                 }
             }

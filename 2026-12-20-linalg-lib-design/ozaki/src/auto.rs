@@ -592,6 +592,12 @@ impl Auto {
             }
         }
         let (ra, rb) = line_stats(m, n, k, a, lda, b, ldb, threads);
+        if ra.iter().chain(&rb).any(|l| l.unusable) {
+            // A line with 2-norm below 2^-480 (~1e-144) or above ~1e154: the norm
+            // exponents (and so the bound) are not known. (Treating an underflowed
+            // line as zero would let Ozaki truncate it to zero.)
+            return Decision { reason: Reason::AccuracyOutOfReach, t_bound: t0.elapsed().as_secs_f64(), ..native };
+        }
         if policy.cost_model && wide_range(&ra, &rb) {
             // Wide exponent range (beyond the probe's lines): the BF16 bound costs
             // twice the INT8 one and r is often small. A sharper estimate of r from
@@ -782,8 +788,11 @@ struct Bound {
 /// Per row / column data of the bound.
 #[derive(Clone, Copy, Default)]
 struct Line {
-    /// ||.||_2 <= 2^c, None for a zero line.
+    /// ||.||_2 <= 2^c, None for a zero line (or an unusable one).
     c: Option<i32>,
+    /// A nonzero line whose sum of squares under- or overflowed
+    /// (`ozaki::sq_usable`): its exponent is unknown, so `decide` goes native.
+    unusable: bool,
     /// ||.||_1 (rounded up by a relative margin).
     norm1: f64,
     /// 2^-u of the scalings 2^u of |x|: [0] for the INT8 bound (see `to_i7`),
@@ -889,12 +898,15 @@ unsafe fn stats_col(col: &[f64]) -> (f64, f64, f64, i64, i64) {
 
 /// Line data from its sums: squares, absolute values, max, binary exponents.
 fn line_from(k: usize, sq: f64, n1: f64, mx: f64, esum: i64, cnt: i64) -> Line {
+    if mx > 0.0 && !ozaki::sq_usable(sq) {
+        return Line { unusable: true, ..Line::default() };
+    }
     let Some(c) = ozaki::norm_exp(sq) else { return Line::default() };
     // esum: sum of biased exponents of the nonzero entries (subnormals count as 0,
     // which only shifts the spread that selects the bound).
     let mean = (esum as f64 / cnt.max(1) as f64).round() as i32 - 1023;
     let u = [6 - floor_log2(mx), -floor_log2(mx)];
-    Line { c: Some(c), norm1: n1 * (1.0 + 2.0 * k as f64 * U), unscale: u.map(|v| ozaki::pow2(-v)), spread: floor_log2(mx) - mean }
+    Line { c: Some(c), unusable: false, norm1: n1 * (1.0 + 2.0 * k as f64 * U), unscale: u.map(|v| ozaki::pow2(-v)), spread: floor_log2(mx) - mean }
 }
 
 /// min_ij L_ij / G_ij (see the module doc), rounded down; 0 if some L_ij = 0
@@ -1544,6 +1556,10 @@ mod tests {
     /// (fewer rows than the sample, k not a multiple of 8, leading dimensions).
     #[test]
     fn sampled_ratio_is_above_the_exact_one() {
+        // Line statistics and the probe use AVX-512 (every AMX host has it).
+        if !amx::available() {
+            return;
+        }
         let mut x = 0x2545f4914f6cdd1du64;
         let mut rnd = |phi: f64| {
             x ^= x << 13;
@@ -1568,6 +1584,10 @@ mod tests {
     /// range flag agrees with the line statistics on uniformly scaled inputs.
     #[test]
     fn probe_is_above_the_exact_ratio() {
+        // Line statistics and the probe use AVX-512 (every AMX host has it).
+        if !amx::available() {
+            return;
+        }
         let mut x = 0x9e3779b97f4a7c15u64;
         let mut rnd = |phi: f64| {
             x ^= x << 13;

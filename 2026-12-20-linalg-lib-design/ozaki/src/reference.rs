@@ -36,12 +36,13 @@ pub fn sampled_error(m: usize, n: usize, k: usize, a: &[f64], b: &[f64], c: &[f6
         let (i, j) = (next() % m, next() % n);
         let (exact, abs) = dot2(k, |p| a[i + p * m], |p| b[p + j * k]);
         let d = (c[i + j * m] - exact).abs();
-        if abs > 0.0 {
-            cw = cw.max(d / abs);
+        // f64::max drops NaN, so a NaN (e.g. unwritten) entry would count as exact;
+        // and a nonzero entry where the exact product is zero is an infinite error.
+        if d.is_nan() {
+            return (f64::INFINITY, f64::INFINITY);
         }
-        if exact != 0.0 {
-            rel = rel.max(d / exact.abs());
-        }
+        cw = cw.max(if abs > 0.0 { d / abs } else if d > 0.0 { f64::INFINITY } else { 0.0 });
+        rel = rel.max(if exact != 0.0 { d / exact.abs() } else if d > 0.0 { f64::INFINITY } else { 0.0 });
     }
     (cw, rel)
 }
