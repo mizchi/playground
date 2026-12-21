@@ -55,9 +55,13 @@ pub fn hpl_residual(n: usize, a: &[f64], lda: usize, x: &[f64], b: &[f64]) -> f6
         }
     }
     let rn = r.iter().fold(0.0f64, |m, v| if v.is_nan() { f64::INFINITY } else { m.max(v.abs()) });
+    // (f64::max skips NaN, so a NaN in x shows up only here.)
+    if !rn.is_finite() {
+        return f64::INFINITY;
+    }
     // Scale by the largest of ||A||, ||b||, ||r|| before forming the denominator
     // (it is homogeneous in them), so it neither overflows nor underflows.
-    let s = an.max(bn).max(if rn.is_finite() { rn } else { 0.0 });
+    let s = an.max(bn).max(rn);
     if s == 0.0 {
         return 0.0;
     }
@@ -103,6 +107,7 @@ pub fn factor_error(n: usize, a: &[f64], lda: usize, lu: &[f64], ldlu: usize, ip
     if !an.is_finite() || d.iter().any(|v| v.is_nan()) {
         return f64::INFINITY;
     }
-    // Divided in stages, as dget01, so n ||A||_1 eps cannot overflow or underflow.
-    ratio(norm_1(n, n, &d, n) / n as f64, an) / EPS
+    // Divided in stages, so n ||A||_1 eps cannot overflow or underflow; by ||A||_1
+    // first, so a subnormal error is not rounded away by the division by n.
+    ratio(norm_1(n, n, &d, n), an) / n as f64 / EPS
 }

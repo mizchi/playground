@@ -152,6 +152,12 @@ fn checks_handle_extreme_scales() {
     // Nonfinite solutions fail.
     assert_eq!(hpl_residual(1, &[1.0], 1, &[f64::INFINITY], &[0.0]), f64::INFINITY);
     assert_eq!(hpl_residual(2, &[1.0, 0.0, 0.0, 1.0], 2, &[f64::NAN, f64::INFINITY], &[0.0, 0.0]), f64::INFINITY);
+    // NaN in x with A = 0: the residual is NaN even though every norm is 0.
+    assert_eq!(hpl_residual(1, &[0.0], 1, &[f64::NAN], &[0.0]), f64::INFINITY);
+    // Wrong (zero) factors of a subnormal matrix: the error must not round to 0.
+    let tiny = f64::from_bits(1);
+    let e_tiny = factor_error(2, &[tiny, 0.0, 0.0, tiny], 2, &[0.0; 4], 2, &[0, 1], 1);
+    assert!((e_tiny / (0.5 / lu::check::EPS) - 1.0).abs() < 1e-12, "{e_tiny}");
     // Wrong (zero) factors of a huge matrix: the same ratio as at unit scale.
     let big = [1e308, 0.0, 0.0, 1e308];
     let unit = [1.0, 0.0, 0.0, 1.0];
