@@ -194,6 +194,18 @@ pub fn gemm(cfg: &Config, alpha: f64, a: MatRef, b: MatRef, beta: f64, c: MatMut
     }
 }
 
+/// C = alpha * A * B + beta * C on column-major blocks given by pointers and
+/// leading dimensions: for callers whose blocks are parts of one buffer (the
+/// blocks of an LU factorization), which safe views cannot express.
+///
+/// # Safety
+/// A (m x k, lda), B (k x n, ldb) and C (m x n, ldc) must be valid for reads
+/// (C also for writes), and C must not overlap A or B. A and B may overlap.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn gemm_col_major(cfg: &Config, m: usize, n: usize, k: usize, alpha: f64, a: *const f64, lda: usize, b: *const f64, ldb: usize, beta: f64, c: *mut f64, ldc: usize) {
+    unsafe { gemm_raw(cfg, m, n, k, alpha, a, 1, lda, b, 1, ldb, beta, c, 1, ldc) }
+}
+
 /// Reference triple loop (for tests and as the slowest baseline).
 pub fn gemm_naive(alpha: f64, a: MatRef, b: MatRef, beta: f64, c: MatMut) {
     let (m, n, k) = (c.rows, c.cols, a.cols);
