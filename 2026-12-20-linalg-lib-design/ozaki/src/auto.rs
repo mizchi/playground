@@ -274,6 +274,16 @@ struct Seen {
     retime: Option<Retime>,
 }
 
+/// A class pools the native timings of the classes of the same thread count
+/// within this many half octaves in each of m, n, k (see `Auto::evidence`).
+pub const NEIGHBOR_RADIUS: i32 = 2;
+/// The library of the previous native call is kept while its time per flop is
+/// within this factor of the fastest (see `Auto::native_pick`).
+pub const STICKY: f64 = 1.1;
+/// A retime runs another native library only if its time per flop is within
+/// this factor of the fastest.
+pub const RETIME_WITHIN: f64 = 1.3;
+
 /// What a retime runs: Ozaki, or one native library.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Retime {
@@ -295,6 +305,15 @@ pub struct Auto {
     natives: Vec<Arc<dyn NativeGemm>>,
     /// Native calls timed per shape class (see `native_gemm`).
     seen: HashMap<Class, Seen>,
+    /// Each shape class uses its own timings only, not its neighbours' (the
+    /// behaviour before `NEIGHBOR_RADIUS`; for comparison).
+    pub isolated_classes: bool,
+    /// The library of the last native call.
+    last_lib: Option<usize>,
+    /// Calls of `dgemm` so far that tried a native library (`native_pick`) and
+    /// that retimed the other path (`Reason::Retime`).
+    pub trial_calls: u64,
+    pub retime_calls: u64,
     /// Exponents from the last bound, handed to Ozaki.
     exps: Option<(Vec<Option<i32>>, Vec<Option<i32>>)>,
     /// Whether the last bound was the BF16 one (wide exponent range).
@@ -318,8 +337,10 @@ impl Auto {
     }
 
     /// Adds `f` to the native libraries. With several, each shape class (threads
-    /// and m, n, k to a half octave) tries every library `TRIES` times on
-    /// the caller's own calls, then keeps the fastest (see `native_gemm`).
+    /// and m, n, k to a half octave) tries every library `TRIES` times on the
+    /// caller's own calls, counting its neighbours' calls (`evidence`), then
+    /// keeps the fastest, or the previous call's library if within `STICKY`
+    /// (see `native_pick`).
     pub fn add_native(&mut self, f: Arc<dyn NativeGemm>) {
         self.natives.push(f);
         self.seen.clear();
@@ -346,37 +367,75 @@ impl Auto {
         self.seen.entry(class(threads, m, n, k)).or_insert_with(|| Seen { best: vec![f64::INFINITY; libs], calls: vec![0; libs], oz: f64::INFINITY, oz_calls: 0, total: 0, retime: None })
     }
 
+    /// Native timings for a class, per library (best seconds per flop, calls):
+    /// the class's own once it has `TRIES` calls of that library, else pooled
+    /// with every class of the same thread count within `NEIGHBOR_RADIUS` half
+    /// octaves in each dimension (sum of calls, best time). Trials cost most
+    /// where shapes drift: the trailing updates of a blocked LU fall into a new
+    /// class every few steps, and each class sees a few calls per factorization.
+    /// Deciding which libraries a class tries when it is created did not help
+    /// there: in the first pass no class had finished its trials when the next
+    /// one began.
+    fn evidence(&self, key: Class) -> (Vec<f64>, Vec<u32>) {
+        let libs = self.natives.len().max(1);
+        let own = self.seen.get(&key);
+        let mut best = own.map_or_else(|| vec![f64::INFINITY; libs], |s| s.best.clone());
+        let mut calls = own.map_or_else(|| vec![0; libs], |s| s.calls.clone());
+        if self.isolated_classes {
+            return (best, calls);
+        }
+        let mine: Vec<bool> = calls.iter().map(|&c| c >= TRIES).collect();
+        for (c, s) in &self.seen {
+            if *c == key || c.0 != key.0 || (0..3).any(|i| (c.1[i] - key.1[i]).abs() > NEIGHBOR_RADIUS) {
+                continue;
+            }
+            for i in (0..libs).filter(|&i| !mine[i]) {
+                best[i] = best[i].min(s.best[i]);
+                calls[i] = calls[i].saturating_add(s.calls[i]);
+            }
+        }
+        (best, calls)
+    }
+
     /// The library `native_gemm` uses next for this shape, and whether that call
     /// is still a trial: the least-tried library until each has had
     /// `TRIES` timed calls in the shape's class, then the fastest seen.
     pub fn native_pick(&self, threads: usize, m: usize, n: usize, k: usize) -> (usize, bool) {
         let libs = self.natives.len().max(1);
-        let Some(s) = self.seen.get(&class(threads, m, n, k)) else { return (0, libs > 1) };
+        let (best, calls) = self.evidence(class(threads, m, n, k));
         // Each library's trials run back to back: the first call after a switch
         // also pays for the previous library's threads (OpenBLAS's spin for about
         // 0.1 s after a call), the second one does not.
         if libs > 1 {
-            if let Some(i) = s.calls.iter().position(|&c| c > 0 && c < TRIES) {
+            let open = |i: usize| calls[i] < TRIES;
+            if let Some(i) = (0..libs).find(|&i| open(i) && calls[i] > 0) {
                 return (i, true);
             }
-            if let Some(i) = s.calls.iter().position(|&c| c == 0) {
+            if let Some(i) = (0..libs).find(|&i| open(i)) {
                 return (i, true);
             }
         }
-        let best = s.best.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1)).unwrap().0;
-        (best, false)
+        let fastest = best.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1)).unwrap().0;
+        // Switching costs the same spin on every switch, not only in the trials:
+        // in a blocked LU on 4 threads, neighbouring classes that settled on
+        // different libraries within noise of each other made consecutive calls
+        // alternate, and the factorization ran 1.34x the per-shape best.
+        match self.last_lib {
+            Some(l) if l < libs && best[l] <= STICKY * best[fastest] => (l, false),
+            _ => (fastest, false),
+        }
     }
 
     /// The native library this shape class has settled on, with its best time
     /// per flop, once every library has been tried there.
     pub fn native_choice(&self, threads: usize, m: usize, n: usize, k: usize) -> Option<(String, f64)> {
         let (i, trial) = self.native_pick(threads, m, n, k);
-        let s = self.seen.get(&class(threads, m, n, k))?;
-        if trial || s.calls.iter().any(|&c| c < TRIES) {
+        let (best, calls) = self.evidence(class(threads, m, n, k));
+        if trial || calls.iter().any(|&c| c < TRIES) {
             return None;
         }
         let name = self.natives.get(i).map_or_else(|| DgemmCrate.name(), |f| f.name());
-        Some((name, s.best[i]))
+        Some((name, best[i]))
     }
 
     /// Predicted native time: the best time per flop seen in the shape class once
@@ -430,6 +489,7 @@ impl Auto {
         let s = self.seen_mut(threads, m, n, k);
         s.best[lib] = s.best[lib].min(dt / flops);
         s.calls[lib] = s.calls[lib].saturating_add(1);
+        self.last_lib = Some(lib);
     }
 
     /// Measures each native library at n = 1024 on 1 and on `threads` threads
@@ -577,10 +637,11 @@ impl Auto {
     /// pair of calls could decide a class for good (2048 x 2048 x 8192 on 4
     /// threads settled on native at 0.89x of the best library that way). On the
     /// 8th and 9th, 16th and 17th, 32nd and 33rd, ... calls of a class the other
-    /// path runs instead (`Retime`): native when `decide` chose Ozaki; Ozaki when
-    /// its prediction is within 2x of native (computing the bound if `decide`
-    /// stopped before it); otherwise the least-timed of the other native
-    /// libraries. Two calls back to back, as in the trials (`native_pick`): a
+    /// path runs instead (`Retime`): native when `decide` chose Ozaki; once the
+    /// class has tried its libraries, Ozaki when it has been timed in the class
+    /// and its prediction plus the bound is within 1.5x of native (computing the
+    /// bound if `decide` stopped before it), otherwise the native library nearest
+    /// the fastest if within `RETIME_WITHIN` of it. Two calls back to back, as in the trials (`native_pick`): a
     /// single retime after the other path was slowed by that path's threads, and
     /// Ozaki never won its retime. That is at most 2 (log2(calls) - 2) calls on
     /// the slower path.
@@ -595,10 +656,26 @@ impl Auto {
             let target = if total.is_power_of_two() {
                 let (best, trial) = self.native_pick(threads, m, n, k);
                 let s = &self.seen[&class(threads, m, n, k)];
+                // Not while the class is still trying libraries: that split one
+                // library's back-to-back trials, and an Ozaki retime there cost 2-4
+                // native calls on small shapes. Ozaki only if timed calls made it
+                // lose (a loss on the model alone has no noisy timing to correct)
+                // and it, with the bound, could come within noise of native (the
+                // bound used to be left out: 256 x 256 x 16384 retimed an Ozaki
+                // that, bound included, took 2.6x).
+                let t_bound = self.model.bound(m, n, k, threads);
                 let target = match (d.path, d.predicted_ozaki) {
                     (Path::Ozaki { .. }, _) => Some(Retime::Lib(best)),
-                    (Path::Native, Some(t)) if t < 2.0 * d.predicted_native => Some(Retime::Ozaki),
-                    _ if self.natives.len() > 1 && !trial => (0..self.natives.len()).filter(|&i| i != best).min_by_key(|&i| s.calls[i]).map(Retime::Lib),
+                    _ if trial => None,
+                    (Path::Native, Some(t)) if s.oz_calls >= TRIES && t + t_bound < 1.5 * d.predicted_native => Some(Retime::Ozaki),
+                    // The library nearest the fastest, if within noise of it (a
+                    // retime of one 2x slower only paid for two slow calls and two
+                    // switches: in a blocked LU, where many classes each see a few
+                    // calls, retimes were 4-8 of every 31 calls).
+                    _ if self.natives.len() > 1 => {
+                        let (spf, _) = self.evidence(class(threads, m, n, k));
+                        (0..self.natives.len()).filter(|&i| i != best && spf[i] < RETIME_WITHIN * spf[best]).min_by(|&i, &j| spf[i].total_cmp(&spf[j])).map(Retime::Lib)
+                    }
                     _ => None,
                 };
                 self.seen_mut(threads, m, n, k).retime = target;
@@ -632,6 +709,7 @@ impl Auto {
                 _ => {}
             }
         }
+        self.retime_calls += (d.reason == Reason::Retime) as u64;
         match d.path {
             Path::Ozaki { moduli } => {
                 let cfg = Config { moduli, threads, ..Default::default() };
@@ -644,7 +722,11 @@ impl Auto {
                 s.oz_calls = s.oz_calls.saturating_add(1);
             }
             Path::Native => {
-                let lib = lib.unwrap_or_else(|| self.native_pick(threads, m, n, k).0);
+                let lib = lib.unwrap_or_else(|| {
+                    let (lib, trial) = self.native_pick(threads, m, n, k);
+                    self.trial_calls += trial as u64;
+                    lib
+                });
                 self.native_timed(lib, threads, m, n, k, a, lda, b, ldb, c, ldc);
             }
         }

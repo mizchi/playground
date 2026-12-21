@@ -2,6 +2,7 @@
 //! faer, the dgemm crate (native FP64) and the Ozaki-II emulation of this crate.
 //!
 //!   libs <threads> [sizes..] [--rounds R] [--budget SECONDS] [--phi PHI] [--explain]
+//!   libs <threads> --lu N:B [--left] [--passes P]
 //!
 //! A size is n (square, m = n = k) or MxNxK: C (m x n) = A (m x k) B (k x n).
 //!
@@ -59,6 +60,105 @@ fn best_of(budget: f64, mut f: impl FnMut()) -> f64 {
         reps += 1;
     }
     best
+}
+
+/// `--lu N:B`: the trailing updates of a blocked right-looking LU without pivoting,
+/// C (s x s) = A (s x B) B (B x s) for s = N - B, N - 2B, ..., B, every operand inside
+/// an N x N array (leading dimension N). With `--left`, the updates of a left-looking
+/// one instead: C (s x B) = A (s x jB) B (jB x B) for j = 1, 2, ... and s = N - jB
+/// (skinny, k growing as s shrinks). Each shape is called once per pass, the case
+/// where trying libraries per shape class costs most: the shapes drift and a class
+/// sees a few calls. Runs P passes per backend (fixed native libraries, auto + one
+/// library, auto + all with and without neighbouring classes narrowing the trials),
+/// each backend from a fresh `Auto`, and prints every pass's time. "Per-shape best" is
+/// the sum over the shapes of the fastest library's best time for that shape.
+#[allow(clippy::too_many_arguments)]
+fn lu_sequence(threads: usize, nn: usize, bs: usize, left: bool, passes: usize, natives: &[Arc<dyn NativeGemm>], one: &Arc<Cblas>, model_one: ozaki::auto::CostModel, model_all: ozaki::auto::CostModel) {
+    let shapes: Vec<Shape> = (1..)
+        .map(|j| (j, nn.saturating_sub(j * bs)))
+        .take_while(|&(_, s)| s > 0)
+        .map(|(j, s)| if left { Shape { m: s, n: bs, k: j * bs } } else { Shape { m: s, n: s, k: bs } })
+        .collect();
+    let gflop: f64 = shapes.iter().map(|s| s.gflop()).sum();
+    let kind = if left { "Left-looking LU updates" } else { "LU trailing updates" };
+    println!("\n{kind}, N = {nn}, B = {bs}: {} shapes ({} .. {}), {gflop:.1} GFLOP per pass, {threads} thread(s). Times in ms.\n", shapes.len(), shapes[0].label(), shapes[shapes.len() - 1].label());
+    let a = mat(nn * nn, 0.0, 1);
+    let b = mat(nn * nn, 0.0, 2);
+    let mut c = vec![0.0; nn * nn];
+    let policy = Policy { tol: Tol::NativeBound, threads, cost_model: true };
+    // The per-shape best: each library on each shape, best of a short budget.
+    let mut oracle = 0.0;
+    let mut winners = vec![];
+    for &Shape { m, n, k } in &shapes {
+        let (mut best, mut who) = (f64::INFINITY, String::new());
+        for f in natives {
+            std::thread::sleep(Duration::from_millis(100));
+            let t = best_of(0.1, || f.gemm(threads, m, n, k, &a, nn, &b, nn, &mut c, nn));
+            if t < best {
+                (best, who) = (t, f.name());
+            }
+        }
+        oracle += best;
+        winners.push(who);
+    }
+    println!("Fastest library per shape: {}\n", shapes.iter().zip(&winners).map(|(s, w)| format!("{}: {w}", s.label())).collect::<Vec<_>>().join(", "));
+    let header: Vec<String> = (1..=passes).map(|p| format!("pass {p}")).collect();
+    println!("| backend | {} | best pass / per-shape best | trial calls / retimes per pass |", header.join(" | "));
+    println!("|---|{}---|---|", "---|".repeat(passes));
+    let row = |name: String, times: Vec<f64>, counts: String| {
+        let best = times.iter().copied().fold(f64::INFINITY, f64::min);
+        println!("| {name} | {} | {:.2}x | {counts} |", times.iter().map(|t| format!("{:.1}", t * 1e3)).collect::<Vec<_>>().join(" | "), best / oracle);
+    };
+    let mut pass = |f: &mut dyn FnMut(Option<Shape>, &mut [f64])| -> Vec<f64> {
+        (0..passes)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(300));
+                let t = Instant::now();
+                for &s in &shapes {
+                    f(Some(s), &mut c);
+                }
+                let dt = t.elapsed().as_secs_f64();
+                f(None, &mut c);
+                dt
+            })
+            .collect()
+    };
+    for f in natives {
+        let times = pass(&mut |s, c| {
+            if let Some(Shape { m, n, k }) = s {
+                f.gemm(threads, m, n, k, &a, nn, &b, nn, c, nn)
+            }
+        });
+        row(f.name(), times, "-".into());
+    }
+    type Backend = (String, Vec<Arc<dyn NativeGemm>>, ozaki::auto::CostModel, bool);
+    let autos: [Backend; 3] = [
+        (format!("auto + {}", one.name), vec![one.clone() as Arc<dyn NativeGemm>], model_one, false),
+        ("auto + all".into(), natives.to_vec(), model_all, false),
+        ("auto + all, isolated classes".into(), natives.to_vec(), model_all, true),
+    ];
+    for (name, nat, model, isolated) in autos {
+        let mut auto = Auto::new();
+        for f in nat {
+            auto.add_native(f);
+        }
+        auto.model = model;
+        auto.isolated_classes = isolated;
+        // Called with None after each pass, to record that pass's counts.
+        let mut counts = vec![];
+        let mut last = (0, 0);
+        let times = pass(&mut |s, c| match s {
+            Some(Shape { m, n, k }) => {
+                auto.dgemm(&policy, m, n, k, &a, nn, &b, nn, c, nn);
+            }
+            None => {
+                counts.push(format!("{}/{}", auto.trial_calls - last.0, auto.retime_calls - last.1));
+                last = (auto.trial_calls, auto.retime_calls);
+            }
+        });
+        row(name, times, counts.join(", "));
+    }
+    println!("| per-shape best | {} | 1.00x | - |", vec![format!("{:.1}", oracle * 1e3); passes].join(" | "));
 }
 
 /// Calls of "Ozaki auto + all" per shape before it is timed with the others.
@@ -207,6 +307,7 @@ fn main() {
     let mut nums = vec![];
     let (mut rounds, mut budget, mut phi) = (2usize, 1.0f64, 0.0f64);
     let mut explain_only = false;
+    let (mut lu, mut passes, mut left) = (None, 4usize, false);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -214,11 +315,18 @@ fn main() {
             "--budget" => (budget, i) = (args[i + 1].parse().unwrap(), i + 1),
             "--phi" => (phi, i) = (args[i + 1].parse().unwrap(), i + 1),
             "--explain" => explain_only = true,
+            "--lu" => {
+                let (n, b) = args[i + 1].split_once(':').expect("--lu N:B");
+                lu = Some((n.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+                i += 1;
+            }
+            "--passes" => (passes, i) = (args[i + 1].parse().unwrap(), i + 1),
+            "--left" => left = true,
             s => nums.push(s.to_string()),
         }
         i += 1;
     }
-    let usage = "usage: libs <threads> [n | MxNxK ..] [--rounds R] [--budget S] [--phi P] [--explain]";
+    let usage = "usage: libs <threads> [n | MxNxK ..] [--rounds R] [--budget S] [--phi P] [--explain] | libs <threads> --lu N:B [--left] [--passes P]";
     let threads = nums.first().map_or(1, |s| s.parse().expect(usage));
     let sizes: Vec<Shape> = if nums.len() > 1 {
         nums[1..].iter().map(|s| Shape::parse(s).expect(usage)).collect()
@@ -276,6 +384,13 @@ fn main() {
     }
     let (g1, gt) = auto_all.calibrate_native(threads);
     println!("- cost model of \"Ozaki auto + all\" ({}): native {g1:.1} GFLOPS on 1 thread, {gt:.1} on {threads}, the fastest at n = 1024", auto_all.native_name());
+    if let Some((nn, bs)) = lu {
+        let mut natives: Vec<Arc<dyn NativeGemm>> = libs.iter().map(|l| l.clone() as Arc<dyn NativeGemm>).collect();
+        natives.push(Arc::new(Faer));
+        natives.push(Arc::new(DgemmCrate));
+        lu_sequence(threads, nn, bs, left, passes, &natives, &native_lib, auto_lib.model, auto_all.model);
+        return;
+    }
     println!("\nFP64 GEMM GFLOPS (2mnk / best time), {threads} thread(s), phi = {phi}, best of {rounds} round(s) x {budget} s.");
     println!("Error: max |C - C_dgemm| / (max row 1-norm of A x max column 1-norm of B).\n");
 
@@ -289,7 +404,9 @@ fn main() {
     println!("| n | {} | best library | auto paths | {auto_name} vs best library | auto + all vs best library |", names.join(" | "));
     println!("|---|{}---|---|---|---|", "---|".repeat(names.len()));
     let mut errs: Vec<(String, Vec<f64>)> = vec![];
-    let mut trials: Vec<(String, usize, f64, f64)> = vec![];
+    // Shape, calls, their time, best time afterwards, (trial calls, retimes).
+    type Settle = (String, usize, f64, f64, (u64, u64));
+    let mut trials: Vec<Settle> = vec![];
 
     let mut oz = Ozaki::new();
     for &sh in &sizes {
@@ -310,16 +427,19 @@ fn main() {
         // The first calls of "auto + all" on this shape, back to back, while it tries the
         // native candidates (and Ozaki), with the 8th and 16th calls retiming the other path.
         let (mut ntrial, mut t_trial) = (0, 0.0);
+        let counts0 = (auto_all.trial_calls, auto_all.retime_calls);
         std::thread::sleep(Duration::from_millis(300));
         while auto_all.shape_calls(threads, m, n, k) < SETTLE {
             let t = Instant::now();
+            let pick = auto_all.native_pick(threads, m, n, k).0;
             let d = auto_all.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c0, m);
             if std::env::var("DEBUG_SETTLE").is_ok() {
-                eprintln!("{} {:?} {:?} {:.1} ms, pred native {:.1} ozaki {:?} bound {:.1}", sh.label(), d.path, d.reason, t.elapsed().as_secs_f64() * 1e3, d.predicted_native * 1e3, d.predicted_ozaki.map(|x| x * 1e3), d.t_bound * 1e3);
+                eprintln!("{} {:?} {:?} lib {pick} {:.1} ms, pred native {:.1} ozaki {:?} bound {:.1}", sh.label(), d.path, d.reason, t.elapsed().as_secs_f64() * 1e3, d.predicted_native * 1e3, d.predicted_ozaki.map(|x| x * 1e3), d.t_bound * 1e3);
             }
             t_trial += t.elapsed().as_secs_f64();
             ntrial += 1;
         }
+        let settle_counts = (auto_all.trial_calls - counts0.0, auto_all.retime_calls - counts0.1);
         let nb = names.len();
         let mut best = vec![f64::INFINITY; nb];
         let mut e = vec![0.0; nb];
@@ -373,14 +493,14 @@ fn main() {
             gf[nb - 2] / bg,
             gf[nb - 1] / bg
         );
-        trials.push((sh.label(), ntrial, t_trial, best[nb - 1]));
+        trials.push((sh.label(), ntrial, t_trial, best[nb - 1], settle_counts));
         errs.push((sh.label(), e));
     }
     println!("\nThe first {SETTLE} calls of \"Ozaki auto + all\" on each shape, back to back: trying the native candidates and Ozaki, then retiming:\n");
-    println!("| n | calls | mean time (ms) | best time afterwards (ms) | extra time in all (calls of the best time) |\n|---|---|---|---|---|");
-    for (n, calls, t, b) in trials {
+    println!("| n | calls | trial calls / retimes | mean time (ms) | best time afterwards (ms) | extra time in all (calls of the best time) |\n|---|---|---|---|---|---|");
+    for (n, calls, t, b, (tr, rt)) in trials {
         let mean = if calls > 0 { format!("{:.1}", t / calls as f64 * 1e3) } else { "-".into() };
-        println!("| {n} | {calls} | {mean} | {:.1} | {:.1} |", b * 1e3, (t - calls as f64 * b) / b);
+        println!("| {n} | {calls} | {tr} / {rt} | {mean} | {:.1} | {:.1} |", b * 1e3, (t - calls as f64 * b) / b);
     }
     println!("\n| n | {} |\n|---|{}", names.join(" | "), "---|".repeat(names.len()));
     for (n, e) in errs {

@@ -297,19 +297,16 @@ fn native_library_is_chosen_per_shape() {
         assert_eq!(c, r);
         // Another thread count is another class.
         assert!(auto.native_pick(2, m, n, k).1);
-        // The 8th and 9th calls of the class run the other library, to time it again.
+        // The 8th and 9th calls would retime the other library, but it is far
+        // slower than `RETIME_WITHIN` allows: no retime, and it is not called.
         let calls = |l: &Sleepy| l.calls.load(Relaxed);
-        while auto.shape_calls(1, m, n, k) < 7 {
-            assert_ne!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
-        }
         let before = (calls(&small_k), calls(&large_k));
-        for _ in 0..2 {
-            assert_eq!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
+        while auto.shape_calls(1, m, n, k) < 12 {
+            assert_ne!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
             assert_eq!(c, r);
         }
         let slow_one = if fast == "slow on large k" { calls(&small_k) - before.0 } else { calls(&large_k) - before.1 };
-        assert_eq!(slow_one, 2);
-        assert_ne!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
+        assert_eq!(slow_one, 0);
         assert_eq!(auto.native_choice(1, m, n, k).unwrap().0, fast);
     }
 }
@@ -339,4 +336,92 @@ fn ozaki_prediction_follows_its_timings() {
     assert!(p > 0.0 && p.is_finite() && p != model, "{p} {model}");
     // Another shape class keeps the model.
     assert_eq!(auto.predicted_ozaki(14, 2 * m, n, k, 1), auto.model.ozaki(14, 2 * m, n, k, 1));
+}
+
+/// A class next to settled ones uses their timings: no trials of its own, and
+/// the neighbours' choice. With `isolated_classes`, it tries every library.
+#[test]
+fn neighbouring_classes_share_their_trials() {
+    use ozaki::auto::TRIES;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+    for isolated in [false, true] {
+        let small_k = Arc::new(Sleepy { name: "slow on small k", slow: |_, _, k| k < 64, calls: Default::default() });
+        let large_k = Arc::new(Sleepy { name: "slow on large k", slow: |_, _, k| k >= 64, calls: Default::default() });
+        let mut auto = Auto::new();
+        auto.isolated_classes = isolated;
+        auto.add_native(small_k.clone());
+        auto.add_native(large_k.clone());
+        let policy = Policy::default();
+        let (m, n) = (24, 20);
+        let run = |auto: &mut Auto, k: usize| {
+            let a = mat(m * k, 0.0, 1);
+            let b = mat(k * n, 0.0, 2);
+            let mut c = vec![0.0; m * n];
+            auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+        };
+        // k = 16 settles on "slow on large k" (the other sleeps).
+        while auto.native_pick(1, m, n, 16).1 {
+            run(&mut auto, 16);
+        }
+        assert_eq!(auto.native_choice(1, m, n, 16).unwrap().0, "slow on large k");
+        // k = 20 is one half octave away (k = 64 would be four).
+        let before = small_k.calls.load(Relaxed);
+        if isolated {
+            assert!(auto.native_pick(1, m, n, 20).1, "tries");
+        } else {
+            assert_eq!(auto.native_pick(1, m, n, 20), (1, false));
+            for _ in 0..TRIES {
+                run(&mut auto, 20);
+            }
+            assert_eq!(small_k.calls.load(Relaxed), before, "the slow library is not tried");
+            assert_eq!(auto.native_choice(1, m, n, 20).unwrap().0, "slow on large k");
+        }
+        // A class too far away tries both.
+        assert!(auto.native_pick(1, m, n, 64).1);
+    }
+}
+
+/// A native path that sleeps a fixed time.
+struct Fixed(&'static str, u64);
+impl ozaki::auto::NativeGemm for Fixed {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+    fn gemm(&self, threads: usize, m: usize, n: usize, k: usize, a: &[f64], lda: usize, b: &[f64], ldb: usize, c: &mut [f64], ldc: usize) {
+        std::thread::sleep(std::time::Duration::from_micros(self.1));
+        ozaki::auto::DgemmCrate.gemm(threads, m, n, k, a, lda, b, ldb, c, ldc);
+    }
+}
+
+/// After the trials, the library of the previous call is kept while it is
+/// within `STICKY` of the fastest, and dropped when it is further. The 8th and
+/// 9th calls retime the other library only within `RETIME_WITHIN`.
+#[test]
+fn the_previous_library_is_kept_within_sticky() {
+    use std::sync::Arc;
+    // 20 ms against 21 ms (5% apart): the last one tried, 21 ms, is kept, and
+    // the other is retimed. 20 ms against 40 ms: the faster one, no retime.
+    for (second, kept, retimed) in [(21_000, 1, true), (40_000, 0, false)] {
+        let mut auto = Auto::new();
+        auto.add_native(Arc::new(Fixed("first", 20_000)));
+        auto.add_native(Arc::new(Fixed("second", second)));
+        let (m, n, k) = (8, 8, 8);
+        let a = mat(m * k, 0.0, 1);
+        let b = mat(k * n, 0.0, 2);
+        let mut c = vec![0.0; m * n];
+        // A target Ozaki cannot meet: the sleeping libraries would otherwise make
+        // Ozaki look faster on this tiny product.
+        let policy = Policy { tol: Tol::Value(1e-30), ..Policy::default() };
+        while auto.native_pick(1, m, n, k).1 {
+            auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m);
+        }
+        assert_eq!(auto.native_pick(1, m, n, k), (kept, false), "second = {second} us");
+        while auto.shape_calls(1, m, n, k) < 7 {
+            assert_ne!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason, Reason::Retime);
+        }
+        for _ in 0..2 {
+            assert_eq!(auto.dgemm(&policy, m, n, k, &a, m, &b, k, &mut c, m).reason == Reason::Retime, retimed);
+        }
+    }
 }
