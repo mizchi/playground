@@ -110,6 +110,22 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// Blocking of the main loop for depth k: column pairs (32 columns) per B
+    /// block, and k-steps (64) per outer k block. The B block keeps the whole of
+    /// k unless even 8 column pairs would exceed `b_bytes`; then k is split, and
+    /// each further outer block reduces into the block's residues once more.
+    pub fn blocking(&self, k: usize) -> (usize, usize) {
+        let kt = k.div_ceil(64).max(1);
+        let kct = self.kc / 64;
+        let max_cp = (self.nb / 32).max(1);
+        let fit = self.b_bytes / (kt * 2048); // column pairs whose whole-k panels fit
+        let ncp_blk = fit.clamp(8.min(max_cp), max_cp);
+        let ko = if ncp_blk * kt * 2048 <= self.b_bytes { kt } else { (self.b_bytes / (ncp_blk * 2048) / kct * kct).max(kct) };
+        (ncp_blk, ko)
+    }
+}
+
 /// Wall time of the phases (prep, main, total) and CPU time inside the main
 /// phase summed over threads (gemm, fold, finalize), in seconds.
 #[derive(Clone, Copy, Debug, Default)]
@@ -731,11 +747,9 @@ impl Ozaki {
         // L2 (1 MiB): the streaming panels evicted them, and the panels of every
         // block came from memory (2x slower).
         let kct = cfg.kc / 64;
-        let max_cp = (cfg.nb / 32).max(1);
-        let fit = cfg.b_bytes / (kt * 2048); // column pairs whose whole-k panels fit
-        let ncp_blk = fit.clamp(8.min(max_cp), max_cp);
-        // k-steps per outer k block (all of k unless the B block would not fit).
-        let ko = if ncp_blk * kt * 2048 <= cfg.b_bytes { kt } else { (cfg.b_bytes / (ncp_blk * 2048) / kct * kct).max(kct) };
+        // Column pairs per B block, and k-steps per outer k block (all of k unless
+        // the B block would not fit).
+        let (ncp_blk, ko) = cfg.blocking(k);
         let mut mbp = (cfg.mb / 32).max(1);
         while threads > 1 && mp.div_ceil(mbp) * np.div_ceil(ncp_blk) < 2 * threads && mbp > 1 {
             mbp /= 2;

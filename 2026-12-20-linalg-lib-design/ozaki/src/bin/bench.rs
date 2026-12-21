@@ -609,6 +609,46 @@ fn tune(n: usize, threads: usize) {
     }
 }
 
+/// N=13 for one shape over block widths and B block sizes: time and its parts,
+/// with the blocking each configuration gets (columns per block, outer k blocks).
+fn shape_tune(m: usize, n: usize, k: usize, threads: usize) {
+    let a = mat(m * k, 0.0, 1);
+    let b = mat(k * n, 0.0, 2);
+    let mut c = vec![0.0; m * n];
+    let mut oz = Ozaki::new();
+    let flops = 2.0 * (m * n * k) as f64 / 1e9;
+    println!("{m}x{n}x{k}, {threads} thread(s), N=13. Parts in ms: prep (wall) / INT8 GEMM / reduce + CRT (main phase, split by CPU time).\n");
+    println!("| mb | nb | B block KiB | columns per block | outer k blocks | ms | GFLOPS | parts |\n|---|---|---|---|---|---|---|---|");
+    for mb in [512, 2048] {
+        for nb in [128, 256, 512] {
+            for bk in [1024, 1536] {
+                let cfg = Config { moduli: 13, threads, mb, nb, b_bytes: bk << 10, ..Default::default() };
+                let (ncp, ko) = cfg.blocking(k);
+                let mut st = ozaki::ozaki::Stats { total: f64::INFINITY, ..Default::default() };
+                oz.dgemm(&cfg, m, n, k, &a, m, &b, k, &mut c, m);
+                let start = Instant::now();
+                while start.elapsed().as_secs_f64() < 0.6 || st.total == f64::INFINITY {
+                    let s = oz.dgemm(&cfg, m, n, k, &a, m, &b, k, &mut c, m);
+                    if s.total < st.total {
+                        st = s;
+                    }
+                }
+                let cpu = st.gemm_cpu + st.fold_cpu + st.finalize_cpu;
+                println!(
+                    "| {mb} | {nb} | {bk} | {} | {} | {:.1} | {:.1} | {:.1} / {:.1} / {:.1} |",
+                    ncp * 32,
+                    k.div_ceil(64).div_ceil(ko),
+                    st.total * 1e3,
+                    flops / st.total,
+                    st.prep * 1e3,
+                    st.main * st.gemm_cpu / cpu * 1e3,
+                    st.main * (st.fold_cpu + st.finalize_cpu) / cpu * 1e3
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     assert!(amx::available(), "this benchmark needs AMX-INT8");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -843,11 +883,16 @@ fn main() {
             let t = best_of(1.0, || gemm = gemm.min(oz.dgemm(&cfg, n, n, n, &a, n, &b, n, &mut c, n).gemm_cpu));
             println!("n={n} threads={threads}: {:.1} GFLOPS, INT8 GEMM {:.2} TOPS per thread", 2.0 * (n as f64).powi(3) / t / 1e9, ops / gemm / 1e12);
         }
+        Some("shape-tune") => {
+            let v = nums(1);
+            assert!(v.len() >= 3, "shape-tune <m> <n> <k> [threads]");
+            shape_tune(v[0], v[1], v[2], v.get(3).copied().unwrap_or(1));
+        }
         Some("tune") => {
             let v = nums(1);
             tune(v.first().copied().unwrap_or(2048), v.get(1).copied().unwrap_or(1));
         }
-        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt [rows] [cols] | crt-store [rows] [cols] [blocks] | residues | reduce | fuse <threads> [sizes] | amx-overlap | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
+        _ => eprintln!("usage: bench amx-peak | i8gemm [sizes] | accuracy [n] [k] | compare <threads> [sizes] | tune <n> <threads> | shape-tune <m> <n> <k> [threads] | gemm-rate <n> <threads> | kernel <kt> | prep <n> | crt [rows] [cols] | crt-store [rows] [cols] [blocks] | residues | reduce | fuse <threads> [sizes] | amx-overlap | blockloop <nrp> <ncp> <kct> <chunks> [pf modes] | strip <mp> <ncp> <kt> <kct> | mem-lab | bw | auto [n] | auto-speed <threads> [sizes] | auto-r [n] | auto-model <threads> [sizes] | bound-time <n> [threads]"),
     }
 }
 

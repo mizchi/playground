@@ -179,10 +179,15 @@ impl CostModel {
     }
 
     pub fn ozaki(&self, nm: usize, m: usize, n: usize, k: usize, threads: usize) -> f64 {
+        self.ozaki_parts(nm, m, n, k, threads).iter().sum()
+    }
+
+    /// The parts of `ozaki`: prep, INT8 GEMM, reduce + CRT.
+    pub fn ozaki_parts(&self, nm: usize, m: usize, n: usize, k: usize, threads: usize) -> [f64; 3] {
         let (inp, out, ops) = ((m * k + k * n) as f64, (m * n) as f64, 2.0 * (m * n * k) as f64);
         let nm = nm as f64;
-        let t = inp * (self.prep_ns.0 + self.prep_ns.1 * nm) * 1e-9 + nm * ops / (self.int8_tops * 1e12) + out * (self.crt_ns.0 + self.crt_ns.1 * nm) * 1e-9;
-        t / self.par(threads)
+        let p = self.par(threads);
+        [inp * (self.prep_ns.0 + self.prep_ns.1 * nm) * 1e-9 / p, nm * ops / (self.int8_tops * 1e12) / p, out * (self.crt_ns.0 + self.crt_ns.1 * nm) * 1e-9 / p]
     }
 
     pub fn bound(&self, m: usize, n: usize, k: usize, threads: usize) -> f64 {
