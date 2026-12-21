@@ -187,14 +187,16 @@ fn main() {
             }
         }
         let flops = 2.0 / 3.0 * (n as f64).powi(3);
-        let ref_t = configs.iter().zip(&best).filter(|(c, _)| matches!(c.kind, Kind::Lapack(..))).map(|(_, b)| b.factor).fold(f64::INFINITY, f64::min);
+        let ref_t = configs.iter().zip(&best).filter(|(c, _)| matches!(c.kind, Kind::Lapack(..))).map(|(_, b)| b.factor).reduce(f64::min);
         println!("\n### n = {n}, lda = {lda}, {threads} thread(s), helper threads {helpers}, best of {rounds}\n");
         println!("| configuration | GFLOPS | factor (s) | fastest LAPACK / this | solve (ms) | HPL residual |{} leaves / swaps / trsm leaves / GEMM (s) |", if check_factor { " factor error |" } else { "" });
         println!("|---|---|---|---|---|---|{}---|", if check_factor { "---|" } else { "" });
         for (c, b) in configs.iter().zip(&best) {
             let br = b.times.map_or("".into(), |t| format!("{:.3} / {:.3} / {:.3} / {:.3}", t.leaves, t.swaps, t.trsm_leaves, t.gemm));
             let fe = if check_factor { format!(" {:.2} |", b.factor_error.unwrap_or(f64::NAN)) } else { String::new() };
-            println!("| {} | {:.1} | {:.3} | {:.2} | {:.2} | {:.3} |{fe} {br} |", c.name, flops / b.factor / 1e9, b.factor, ref_t / b.factor, b.solve * 1e3, b.residual);
+            // No LAPACK measured (filtered out by --only, or only BLIS loaded).
+            let rel = ref_t.map_or("-".into(), |r| format!("{:.2}", r / b.factor));
+            println!("| {} | {:.1} | {:.3} | {rel} | {:.2} | {:.3} |{fe} {br} |", c.name, flops / b.factor / 1e9, b.factor, b.solve * 1e3, b.residual);
         }
         for (c, b) in configs.iter().zip(&best) {
             if !b.report.is_empty() {

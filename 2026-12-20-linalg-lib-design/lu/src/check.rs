@@ -20,20 +20,48 @@ pub fn norm_1(m: usize, n: usize, a: &[f64], lda: usize) -> f64 {
     (0..n).map(|j| a[j * lda..][..m].iter().map(|x| x.abs()).sum::<f64>()).fold(0.0, f64::max)
 }
 
+/// `err / den`, where both come from finite data: 0 when both are 0 (an exact
+/// result), infinity when only `den` is 0 or `err` overflowed.
+fn ratio(err: f64, den: f64) -> f64 {
+    if !err.is_finite() {
+        f64::INFINITY
+    } else if den == 0.0 {
+        if err == 0.0 { 0.0 } else { f64::INFINITY }
+    } else {
+        err / den
+    }
+}
+
+fn max_abs(v: &[f64]) -> f64 {
+    v.iter().fold(0.0f64, |m, x| m.max(x.abs()))
+}
+
 /// HPL's scaled residual ||A x - b||_inf / (eps (||A||_inf ||x||_inf + ||b||_inf) n)
-/// (HPL accepts below 16). NaN anywhere gives infinity.
+/// (HPL accepts below 16). A nonfinite A, x, b or residual gives infinity.
 pub fn hpl_residual(n: usize, a: &[f64], lda: usize, x: &[f64], b: &[f64]) -> f64 {
-    let mut r: Vec<f64> = b[..n].iter().map(|v| -v).collect();
-    for j in 0..n {
-        let xj = x[j];
+    if n == 0 {
+        return 0.0;
+    }
+    let (x, b) = (&x[..n], &b[..n]);
+    let an = norm_inf(n, n, a, lda);
+    let (xn, bn) = (max_abs(x), max_abs(b));
+    if !(an.is_finite() && xn.is_finite() && bn.is_finite()) {
+        return f64::INFINITY;
+    }
+    let mut r: Vec<f64> = b.iter().map(|v| -v).collect();
+    for (j, &xj) in x.iter().enumerate() {
         for (ri, aij) in r.iter_mut().zip(&a[j * lda..][..n]) {
             *ri += aij * xj;
         }
     }
     let rn = r.iter().fold(0.0f64, |m, v| if v.is_nan() { f64::INFINITY } else { m.max(v.abs()) });
-    let xn = x[..n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let bn = b[..n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    rn / (EPS * (norm_inf(n, n, a, lda) * xn + bn) * n as f64)
+    // Scale by the largest of ||A||, ||b||, ||r|| before forming the denominator
+    // (it is homogeneous in them), so it neither overflows nor underflows.
+    let s = an.max(bn).max(if rn.is_finite() { rn } else { 0.0 });
+    if s == 0.0 {
+        return 0.0;
+    }
+    ratio(rn / s, (an / s) * xn + bn / s) / EPS / n as f64
 }
 
 /// LAPACK's factorization test (dget01): ||P A - L U||_1 / (n ||A||_1 eps), with
@@ -71,8 +99,10 @@ pub fn factor_error(n: usize, a: &[f64], lda: usize, lu: &[f64], ldlu: usize, ip
     }
     let cfg = dgemm::Config::auto().threads(threads);
     dgemm::gemm(&cfg, -1.0, dgemm::MatRef::col_major(&l, n, n, n), dgemm::MatRef::col_major(&u, n, n, n), 1.0, dgemm::MatMut::col_major(&mut d, n, n, n));
-    if d.iter().any(|v| v.is_nan()) {
+    let an = norm_1(n, n, a, lda);
+    if !an.is_finite() || d.iter().any(|v| v.is_nan()) {
         return f64::INFINITY;
     }
-    norm_1(n, n, &d, n) / (n as f64 * norm_1(n, n, a, lda) * EPS)
+    // Divided in stages, as dget01, so n ||A||_1 eps cannot overflow or underflow.
+    ratio(norm_1(n, n, &d, n) / n as f64, an) / EPS
 }

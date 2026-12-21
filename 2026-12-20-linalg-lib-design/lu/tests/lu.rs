@@ -125,3 +125,51 @@ fn ozaki_updates_are_backward_stable() {
         assert!(up.stats.oz_calls > 0, "{}", up.report());
     }
 }
+
+#[test]
+fn subnormal_pivots_solve() {
+    // 1 / 1e-310 overflows; the solve must divide instead.
+    for algo in [Algo::Recursive, Algo::Blocked(1)] {
+        let mut up = DgemmCrate::new(1);
+        let n = 3;
+        let a = vec![1e-310, 0.0, 0.0, 0.0, 1e-310, 0.0, 0.0, 0.0, 2.0];
+        let mut lu = a.clone();
+        let mut ipiv = vec![0; n];
+        assert_eq!(getrf(algo, &mut up, n, &mut lu, n, &mut ipiv).0, None);
+        let mut x = vec![1e-310, 2e-310, 6.0];
+        getrs(&mut up, n, 1, &lu, n, &ipiv, &mut x, n);
+        assert_eq!(x, [1.0, 2.0, 3.0], "{algo:?}");
+    }
+}
+
+#[test]
+fn checks_handle_extreme_scales() {
+    // Exact zero solutions and zero matrices: 0, not 0/0.
+    assert_eq!(hpl_residual(1, &[1.0], 1, &[0.0], &[0.0]), 0.0);
+    assert_eq!(factor_error(1, &[0.0], 1, &[0.0], 1, &[0], 1), 0.0);
+    // A zero matrix with nonzero factors fails.
+    assert_eq!(factor_error(1, &[0.0], 1, &[1.0], 1, &[0], 1), f64::INFINITY);
+    // Nonfinite solutions fail.
+    assert_eq!(hpl_residual(1, &[1.0], 1, &[f64::INFINITY], &[0.0]), f64::INFINITY);
+    assert_eq!(hpl_residual(2, &[1.0, 0.0, 0.0, 1.0], 2, &[f64::NAN, f64::INFINITY], &[0.0, 0.0]), f64::INFINITY);
+    // Wrong (zero) factors of a huge matrix: the same ratio as at unit scale.
+    let big = [1e308, 0.0, 0.0, 1e308];
+    let unit = [1.0, 0.0, 0.0, 1.0];
+    let e_big = factor_error(2, &big, 2, &[0.0; 4], 2, &[0, 1], 1);
+    let e_unit = factor_error(2, &unit, 2, &[0.0; 4], 2, &[0, 1], 1);
+    assert!((e_big / e_unit - 1.0).abs() < 1e-12, "{e_big} vs {e_unit}");
+    // Tiny data: the denominator must not underflow.
+    assert_eq!(hpl_residual(1, &[1e-310], 1, &[1.0], &[1e-310]), 0.0);
+    let r = hpl_residual(1, &[1e-310], 1, &[2.0], &[1e-310]);
+    let r_unit = hpl_residual(1, &[1.0], 1, &[2.0], &[1.0]);
+    assert!((r / r_unit - 1.0).abs() < 1e-12, "{r} vs {r_unit}");
+}
+
+#[test]
+#[should_panic(expected = "overflows")]
+fn huge_leading_dimension_is_rejected() {
+    let mut up = DgemmCrate::new(1);
+    let mut a = vec![1.0; 3];
+    let mut ipiv = vec![0; 3];
+    getrf(Algo::Recursive, &mut up, 3, &mut a, 1usize << 63, &mut ipiv);
+}

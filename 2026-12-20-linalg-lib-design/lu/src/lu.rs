@@ -75,6 +75,16 @@ fn split(n: usize, unit: usize) -> usize {
     if h >= unit { h / unit * unit } else { h.max(1) }
 }
 
+/// Elements a column-major rows x cols matrix with leading dimension `ld` spans
+/// (`ld * (cols - 1) + rows`; 0 when empty). Panics on overflow, so a huge `ld`
+/// cannot wrap around a slice-length check in front of unsafe code.
+pub(crate) fn span(rows: usize, cols: usize, ld: usize) -> usize {
+    if rows == 0 || cols == 0 {
+        return 0;
+    }
+    ld.checked_mul(cols - 1).and_then(|x| x.checked_add(rows)).expect("matrix size overflows usize")
+}
+
 /// P A = L U of the n x n column-major A (lda) in place: L unit lower (below the
 /// diagonal), U upper. `ipiv[i]` is the row swapped with row i at step i
 /// (0-based, as LAPACK's ipiv minus one). Returns the first column whose pivot is
@@ -85,7 +95,7 @@ pub fn getrf(algo: Algo, up: &mut dyn Update, n: usize, a: &mut [f64], lda: usiz
     if n == 0 {
         return (None, Times::default());
     }
-    assert!(a.len() >= lda * (n - 1) + n);
+    assert!(a.len() >= span(n, n, lda));
     let t0 = Instant::now();
     let threads = up.helper_threads();
     let mut cx = Ctx { up, threads, t: Times::default(), info: None };
@@ -104,11 +114,17 @@ pub fn getrf(algo: Algo, up: &mut dyn Update, n: usize, a: &mut [f64], lda: usiz
                     }
                     let t = Instant::now();
                     laswp(cx.threads, j0, p, lda, &ipiv[j0..j0 + jb], j0);
-                    laswp(cx.threads, n - j0 - jb, p.add((j0 + jb) * lda), lda, &ipiv[j0..j0 + jb], j0);
-                    cx.t.swaps += t.elapsed().as_secs_f64();
                     let r = n - j0 - jb;
-                    trsm_lower_unit(&mut cx, jb, r, d, lda, d.add(jb * lda), lda);
-                    cx.gemm(r, r, jb, d.add(jb), lda, d.add(jb * lda), lda, d.add(jb + jb * lda), lda);
+                    // The last panel has no trailing block, and pointers to it would
+                    // lie outside the matrix.
+                    if r > 0 {
+                        laswp(cx.threads, r, p.add((j0 + jb) * lda), lda, &ipiv[j0..j0 + jb], j0);
+                    }
+                    cx.t.swaps += t.elapsed().as_secs_f64();
+                    if r > 0 {
+                        trsm_lower_unit(&mut cx, jb, r, d, lda, d.add(jb * lda), lda);
+                        cx.gemm(r, r, jb, d.add(jb), lda, d.add(jb * lda), lda, d.add(jb + jb * lda), lda);
+                    }
                 }
             }
         }
@@ -311,8 +327,14 @@ unsafe fn subst<const UPPER: bool>(n: usize, ncols: usize, t: *const f64, ldt: u
         }
         if UPPER {
             for p in (0..n).rev() {
-                let d = 1.0 / tt(p, p);
-                let xp: [f64; L] = std::array::from_fn(|q| x[p][q] * d);
+                // As in getf2: the reciprocal of a subnormal pivot overflows.
+                let d = tt(p, p);
+                let xp: [f64; L] = if d.abs() >= f64::MIN_POSITIVE {
+                    let r = 1.0 / d;
+                    std::array::from_fn(|q| x[p][q] * r)
+                } else {
+                    std::array::from_fn(|q| x[p][q] / d)
+                };
                 x[p] = xp;
                 for (i, row) in x.iter_mut().enumerate().take(p) {
                     let u = tt(i, p);
@@ -350,7 +372,7 @@ pub fn getrs(up: &mut dyn Update, n: usize, nrhs: usize, lu: &[f64], lda: usize,
     if n == 0 || nrhs == 0 {
         return Times::default();
     }
-    assert!(lu.len() >= lda * (n - 1) + n && b.len() >= ldb * (nrhs - 1) + n);
+    assert!(lu.len() >= span(n, n, lda) && b.len() >= span(n, nrhs, ldb));
     assert!(ipiv[..n].iter().enumerate().all(|(i, &p)| p >= i && p < n), "ipiv is not from getrf");
     let t0 = Instant::now();
     let threads = up.helper_threads();

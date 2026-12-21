@@ -38,8 +38,12 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(300));
             let s0 = Instant::now();
             let d = auto.dgemm(&Policy { cost_model: false, ..policy }, m, n, k, &a, ld, &b, ld, &mut c, ld);
-            best.1 = best.1.min(s0.elapsed().as_secs_f64());
-            last = format!("{:?}, bound {:.1} ms", d.path, d.t_bound * 1e3);
+            let el = s0.elapsed().as_secs_f64();
+            // Keep the path and bound time of the fastest repetition.
+            if el < best.1 {
+                best.1 = el;
+                last = format!("{:?}, bound {:.1} ms", d.path, d.t_bound * 1e3);
+            }
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
         let gf = |s: f64| 2.0 * (m * n * k) as f64 / s / 1e9;

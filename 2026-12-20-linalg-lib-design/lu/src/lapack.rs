@@ -6,6 +6,7 @@
 #![allow(clippy::missing_transmute_annotations)]
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use crate::lu::span;
 
 const RTLD_NOW: c_int = 2;
 const RTLD_DEEPBIND: c_int = 8;
@@ -42,7 +43,7 @@ impl Lapack {
 
     /// LU of the n x n A in place; ipiv 1-based (LAPACK's). Returns LAPACK's info.
     pub fn getrf(&self, n: usize, a: &mut [f64], lda: usize, ipiv: &mut [i32]) -> i32 {
-        assert!(lda >= n.max(1) && ipiv.len() >= n && (n == 0 || a.len() >= lda * (n - 1) + n));
+        assert!(lda >= n.max(1) && ipiv.len() >= n && a.len() >= span(n, n, lda));
         let (n, lda) = (i32::try_from(n).unwrap(), i32::try_from(lda).unwrap());
         let mut info = 0;
         unsafe { (self.getrf)(&n, &n, a.as_mut_ptr(), &lda, ipiv.as_mut_ptr(), &mut info) };
@@ -53,7 +54,9 @@ impl Lapack {
     #[allow(clippy::too_many_arguments)]
     pub fn getrs(&self, n: usize, nrhs: usize, lu: &[f64], lda: usize, ipiv: &[i32], b: &mut [f64], ldb: usize) -> i32 {
         assert!(lda >= n.max(1) && ldb >= n.max(1) && ipiv.len() >= n);
-        assert!(n == 0 || nrhs == 0 || (lu.len() >= lda * (n - 1) + n && b.len() >= ldb * (nrhs - 1) + n));
+        assert!(n == 0 || nrhs == 0 || (lu.len() >= span(n, n, lda) && b.len() >= span(n, nrhs, ldb)));
+        // LAPACK swaps rows with these indices unchecked.
+        assert!(ipiv[..n].iter().all(|&p| p >= 1 && p as usize <= n), "ipiv is not from getrf");
         let i = |x: usize| i32::try_from(x).unwrap();
         let (n, nrhs, lda, ldb) = (i(n), i(nrhs), i(lda), i(ldb));
         let mut info = 0;
