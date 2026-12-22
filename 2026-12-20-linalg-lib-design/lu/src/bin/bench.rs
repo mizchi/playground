@@ -1,6 +1,12 @@
 //! LU + solve against LAPACK libraries and faer.
 //!
-//! bench <threads> <n>... [--rounds R] [--nb NB] [--only SUBSTR] [--factor-check]
+//! bench <threads> <n>... [--rounds R] [--nb NB] [--pad P] [--helpers H,...]
+//!       [--only SUBSTR] [--factor-check]
+//!
+//! `--helpers`: where the work around the GEMMs runs, `serial`, `scope:N` or
+//! `pool:N` (the dgemm crate's pool, with parallel panels); several give one
+//! configuration each (name suffix `[H]`). Default: each backend's own (`pool`
+//! for the dgemm crate, `serial` for the libraries).
 //!
 //! LIBS=kind:path,... as in ozaki's `libs` (openblas, mkl, blis; BLIS has no
 //! LAPACK, so only its GEMM is used). Each configuration factors a fresh copy of
@@ -10,7 +16,7 @@
 use lu::check::{factor_error, hpl_residual};
 use lu::lapack::Lapack;
 use lu::lu::{Algo, Times, getrf, getrs};
-use lu::update::{DgemmCrate, Lib, OzakiAuto, Update};
+use lu::update::{DgemmCrate, Helpers, Lib, OzakiAuto, Update};
 use ozaki::auto::Policy;
 use ozaki::cblas::Cblas;
 use std::sync::Arc;
@@ -55,7 +61,11 @@ fn main() {
     // Leading dimension n + pad (a power-of-two n as ld puts the rows of a block
     // in the same cache sets).
     let pad: usize = flag("--pad").map_or(0, |v| v.parse().unwrap());
-    let helpers: usize = flag("--helpers").map_or(1, |v| v.parse().unwrap());
+    // None: each backend's default.
+    let helper_modes: Vec<Option<Helpers>> = match flag("--helpers") {
+        Some(v) => v.split(',').map(|h| Some(Helpers::parse(h).unwrap_or_else(|| panic!("--helpers {h}")))).collect(),
+        None => vec![None],
+    };
     let only = flag("--only");
     let check_factor = args.iter().any(|a| a == "--factor-check");
     let mut nums = Vec::new();
@@ -99,21 +109,28 @@ fn main() {
             Algo::Recursive => "recursive".to_string(),
             Algo::Blocked(b) => format!("blocked {b}"),
         };
-        let lib = |l: &Arc<Cblas>| {
-            let mut x = Lib::new(l.clone(), threads);
-            x.helpers = helpers;
-            x
-        };
-        let mut dc = DgemmCrate::new(threads);
-        dc.helpers = helpers;
-        configs.push(Config { name: format!("ours {tag} + dgemm crate"), kind: Kind::Ours(algo, Box::new(dc)) });
-        for (l, _) in &libs {
-            configs.push(Config { name: format!("ours {tag} + {}", l.name), kind: Kind::Ours(algo, Box::new(lib(l))) });
-        }
-        if let Some(nat) = &native {
-            let policy = Policy { threads, ..Default::default() };
-            let up = OzakiAuto::new(nat.clone(), Box::new(lib(nat)), policy);
-            configs.push(Config { name: format!("ours {tag} + Ozaki auto ({})", nat.name), kind: Kind::Ours(algo, Box::new(up)) });
+        for &hm in &helper_modes {
+            let sfx = hm.map_or(String::new(), |h| format!(" [{h}]"));
+            let lib = |l: &Arc<Cblas>| {
+                let mut x = Lib::new(l.clone(), threads);
+                if let Some(h) = hm {
+                    x.helpers = h;
+                }
+                x
+            };
+            let mut dc = DgemmCrate::new(threads);
+            if let Some(h) = hm {
+                dc.helpers = h;
+            }
+            configs.push(Config { name: format!("ours {tag} + dgemm crate{sfx}"), kind: Kind::Ours(algo, Box::new(dc)) });
+            for (l, _) in &libs {
+                configs.push(Config { name: format!("ours {tag} + {}{sfx}", l.name), kind: Kind::Ours(algo, Box::new(lib(l))) });
+            }
+            if let Some(nat) = &native {
+                let policy = Policy { threads, ..Default::default() };
+                let up = OzakiAuto::new(nat.clone(), Box::new(lib(nat)), policy);
+                configs.push(Config { name: format!("ours {tag} + Ozaki auto ({}){sfx}", nat.name), kind: Kind::Ours(algo, Box::new(up)) });
+            }
         }
     }
     if let Some(o) = &only {
@@ -188,7 +205,8 @@ fn main() {
         }
         let flops = 2.0 / 3.0 * (n as f64).powi(3);
         let ref_t = configs.iter().zip(&best).filter(|(c, _)| matches!(c.kind, Kind::Lapack(..))).map(|(_, b)| b.factor).reduce(f64::min);
-        println!("\n### n = {n}, lda = {lda}, {threads} thread(s), helper threads {helpers}, best of {rounds}\n");
+        let hs = flag("--helpers").unwrap_or_else(|| "default".into());
+        println!("\n### n = {n}, lda = {lda}, {threads} thread(s), helpers {hs}, panel {:?}, best of {rounds}\n", lu::lu::Tuning::from_env());
         println!("| configuration | GFLOPS | factor (s) | fastest LAPACK / this | solve (ms) | HPL residual |{} leaves / swaps / trsm leaves / GEMM (s) |", if check_factor { " factor error |" } else { "" });
         println!("|---|---|---|---|---|---|{}---|", if check_factor { "---|" } else { "" });
         for (c, b) in configs.iter().zip(&best) {

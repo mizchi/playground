@@ -13,10 +13,19 @@
 //! Triangular solves are recursive too (`trsm_lower_unit`, `trsm_upper`): their
 //! O(n^3) part is GEMMs through the same `Update`, the leaves (at most `TRSM_BASE`
 //! rows) are small forward / backward substitutions. Panel leaves (at most
-//! `BASE` columns) are unblocked eliminations. Leaves and row swaps run on one
-//! thread; only the GEMMs are parallel.
+//! `BASE` columns) are unblocked eliminations.
+//!
+//! The work around the GEMMs runs on `Update::helpers()`. With `Helpers::Pool`
+//! (the dgemm crate's own pool, the threads its GEMMs run on) narrow nodes of
+//! the recursion (see `Tuning`)
+//! are factored in one parallel job, `panel_par`: the rows are split over the
+//! threads, each thread keeps its rows (in its L2) for the whole panel, the pivot
+//! search is a reduction between barriers, and the small updates inside the
+//! panel are done by each thread on its own rows.
 
-use crate::update::Update;
+use crate::update::{Helpers, Update};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 /// Widest panel leaf factored without recursion.
@@ -33,7 +42,9 @@ pub enum Algo {
 /// Where the time of a factorization went (seconds).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Times {
-    /// Unblocked panel leaves (pivot search, swaps inside the leaf, rank-1 updates).
+    /// Unblocked panel leaves (pivot search, swaps inside the leaf, rank-1
+    /// updates); with parallel panels, the whole panel jobs (their small swaps,
+    /// solves and GEMMs included).
     pub leaves: f64,
     /// Row swaps outside the leaves.
     pub swaps: f64,
@@ -42,6 +53,28 @@ pub struct Times {
     /// GEMMs (`Update::sub_mul`), of the triangular solves and of the Schur updates.
     pub gemm: f64,
     pub total: f64,
+    /// Panels factored by `panel_par` on more than one thread.
+    pub par_panels: usize,
+}
+
+/// When a node of the recursion is factored as one parallel panel (only with
+/// `Helpers::Pool`): at most `panel_width` columns and at least `panel_rows` rows.
+#[derive(Clone, Copy, Debug)]
+pub struct Tuning {
+    pub panel_width: usize,
+    pub panel_rows: usize,
+}
+
+impl Tuning {
+    /// `LU_PANEL` (default 64; 0 turns parallel panels off) and `LU_PANEL_ROWS`
+    /// (default 1024).
+    pub fn from_env() -> Self {
+        static V: OnceLock<Tuning> = OnceLock::new();
+        *V.get_or_init(|| {
+            let get = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+            Tuning { panel_width: get("LU_PANEL", 64), panel_rows: get("LU_PANEL_ROWS", 1024) }
+        })
+    }
 }
 
 /// Row swaps of at least this many elements in one call run on all threads.
@@ -51,7 +84,8 @@ const PAR_SUBST: usize = 1 << 17;
 
 struct Ctx<'a> {
     up: &'a mut dyn Update,
-    threads: usize,
+    h: Helpers,
+    tune: Tuning,
     t: Times,
     /// First exactly zero pivot (global column index).
     info: Option<usize>,
@@ -91,14 +125,19 @@ pub(crate) fn span(rows: usize, cols: usize, ld: usize) -> usize {
 /// exactly zero, if any (the factorization is completed anyway, as in LAPACK),
 /// and the time spent in each part.
 pub fn getrf(algo: Algo, up: &mut dyn Update, n: usize, a: &mut [f64], lda: usize, ipiv: &mut [usize]) -> (Option<usize>, Times) {
+    getrf_tuned(algo, up, Tuning::from_env(), n, a, lda, ipiv)
+}
+
+/// `getrf` with explicit parallel-panel thresholds.
+pub fn getrf_tuned(algo: Algo, up: &mut dyn Update, tune: Tuning, n: usize, a: &mut [f64], lda: usize, ipiv: &mut [usize]) -> (Option<usize>, Times) {
     assert!(lda >= n.max(1) && ipiv.len() >= n);
     if n == 0 {
         return (None, Times::default());
     }
     assert!(a.len() >= span(n, n, lda));
     let t0 = Instant::now();
-    let threads = up.helper_threads();
-    let mut cx = Ctx { up, threads, t: Times::default(), info: None };
+    let h = up.helpers();
+    let mut cx = Ctx { up, h, tune, t: Times::default(), info: None };
     let p = a.as_mut_ptr();
     unsafe {
         match algo {
@@ -113,12 +152,12 @@ pub fn getrf(algo: Algo, up: &mut dyn Update, n: usize, a: &mut [f64], lda: usiz
                         *x += j0;
                     }
                     let t = Instant::now();
-                    laswp(cx.threads, j0, p, lda, &ipiv[j0..j0 + jb], j0);
+                    laswp(cx.h, j0, p, lda, &ipiv[j0..j0 + jb], j0);
                     let r = n - j0 - jb;
                     // The last panel has no trailing block, and pointers to it would
                     // lie outside the matrix.
                     if r > 0 {
-                        laswp(cx.threads, r, p.add((j0 + jb) * lda), lda, &ipiv[j0..j0 + jb], j0);
+                        laswp(cx.h, r, p.add((j0 + jb) * lda), lda, &ipiv[j0..j0 + jb], j0);
                     }
                     cx.t.swaps += t.elapsed().as_secs_f64();
                     if r > 0 {
@@ -137,6 +176,16 @@ pub fn getrf(algo: Algo, up: &mut dyn Update, n: usize, a: &mut [f64], lda: usiz
 /// `col0`: global index of the block's first column (for the zero-pivot report).
 unsafe fn rgetrf(cx: &mut Ctx, m: usize, n: usize, a: *mut f64, lda: usize, ipiv: &mut [usize], col0: usize) {
     debug_assert!(m >= n);
+    if let Helpers::Pool(threads) = cx.h
+        && threads > 1
+        && n <= cx.tune.panel_width
+        && m >= cx.tune.panel_rows
+    {
+        let t = Instant::now();
+        unsafe { panel_par(cx, threads, m, n, a, lda, ipiv, col0) };
+        cx.t.leaves += t.elapsed().as_secs_f64();
+        return;
+    }
     if n <= BASE {
         let t = Instant::now();
         unsafe { getf2(cx, m, n, a, lda, ipiv, col0) };
@@ -148,7 +197,7 @@ unsafe fn rgetrf(cx: &mut Ctx, m: usize, n: usize, a: *mut f64, lda: usize, ipiv
     unsafe {
         rgetrf(cx, m, n1, a, lda, &mut ipiv[..n1], col0);
         let t = Instant::now();
-        laswp(cx.threads, n2, a.add(n1 * lda), lda, &ipiv[..n1], 0);
+        laswp(cx.h, n2, a.add(n1 * lda), lda, &ipiv[..n1], 0);
         cx.t.swaps += t.elapsed().as_secs_f64();
         let a12 = a.add(n1 * lda);
         trsm_lower_unit(cx, n1, n2, a, lda, a12, lda);
@@ -159,7 +208,7 @@ unsafe fn rgetrf(cx: &mut Ctx, m: usize, n: usize, a: *mut f64, lda: usize, ipiv
             *x += n1;
         }
         let t = Instant::now();
-        laswp(cx.threads, n1, a, lda, &ipiv[n1..n], n1);
+        laswp(cx.h, n1, a, lda, &ipiv[n1..n], n1);
         cx.t.swaps += t.elapsed().as_secs_f64();
     }
 }
@@ -211,6 +260,195 @@ unsafe fn getf2(cx: &mut Ctx, m: usize, w: usize, a: *mut f64, lda: usize, ipiv:
     }
 }
 
+/// Factors the m x n block at `a` (a narrow node of the recursion) in one job on
+/// `threads` threads of the dgemm pool. Same steps and pivots as `rgetrf` (the
+/// pivot search finds the first largest |a_ij| as idamax), up to the rounding
+/// of the GEMMs inside. Pivots are relative to the block.
+#[allow(clippy::too_many_arguments)]
+unsafe fn panel_par(cx: &mut Ctx, threads: usize, m: usize, n: usize, a: *mut f64, lda: usize, ipiv: &mut [usize], col0: usize) {
+    let slots = threads.min(dgemm::par::pool_size()).max(1);
+    let best: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
+    let row: Vec<AtomicUsize> = (0..slots).map(|_| AtomicUsize::new(0)).collect();
+    let info = AtomicUsize::new(usize::MAX);
+    let zero = AtomicBool::new(false);
+    // Sequential GEMMs: each thread updates its own rows.
+    let cfg = dgemm::Config::auto();
+    let (ap, pp) = (SendPtr(a), SendPtr(ipiv.as_mut_ptr()));
+    let np = dgemm::par::team(threads, |tid, np, bar| {
+        // Contiguous row ranges, starting on multiples of 8 rows (cache lines).
+        let bound = |t: usize| if t >= np { m } else { m * t / np / 8 * 8 };
+        let p = Panel { a: ap.get(), lda, m, ipiv: pp.get(), col0, tid, np, r0: bound(tid), r1: bound(tid + 1), bar, best: &best, row: &row, info: &info, zero: &zero, cfg: &cfg };
+        unsafe { p.rec(0, n) };
+    });
+    if np > 1 {
+        cx.t.par_panels += 1;
+    }
+    let i = info.into_inner();
+    if i != usize::MAX {
+        cx.info.get_or_insert(i);
+    }
+}
+
+/// One thread's part of a `panel_par` job. Rows `r0..r1` of the block are this
+/// thread's: it does all elementwise work on them. Steps that touch other rows
+/// (row swaps, the small triangular solve) are done by thread 0 between two
+/// barriers.
+struct Panel<'a> {
+    a: *mut f64,
+    lda: usize,
+    m: usize,
+    /// Pivots, as row indices of the whole block (written by thread 0).
+    ipiv: *mut usize,
+    col0: usize,
+    tid: usize,
+    np: usize,
+    r0: usize,
+    r1: usize,
+    bar: &'a dgemm::par::Barrier,
+    /// Each thread's pivot candidate for the current column: |a| (bits) and row.
+    best: &'a [AtomicU64],
+    row: &'a [AtomicUsize],
+    /// First zero pivot (global column), usize::MAX if none.
+    info: &'a AtomicUsize,
+    /// The current column's pivot is zero (set by thread 0).
+    zero: &'a AtomicBool,
+    cfg: &'a dgemm::Config,
+}
+
+impl Panel<'_> {
+    unsafe fn at(&self, i: usize, j: usize) -> *mut f64 {
+        unsafe { self.a.add(i + j * self.lda) }
+    }
+
+    /// This thread's rows among lo..m.
+    fn mine(&self, lo: usize) -> (usize, usize) {
+        (self.r0.max(lo), self.r1.max(lo))
+    }
+
+    /// Columns c0..c0+n (rows c0..m), as `rgetrf`. Every barrier is reached by all
+    /// threads: the control flow depends only on n and on the reduced pivots.
+    unsafe fn rec(&self, c0: usize, n: usize) {
+        if n <= BASE {
+            unsafe { self.leaf(c0, n) };
+            return;
+        }
+        let n1 = split(n, BASE);
+        let n2 = n - n1;
+        unsafe {
+            self.rec(c0, n1);
+            self.bar.wait();
+            if self.tid == 0 {
+                let piv = std::slice::from_raw_parts(self.ipiv.add(c0), n1);
+                laswp_seq(n2, self.at(0, c0 + n1), self.lda, piv, c0);
+                trsm_lower_unit_small(n1, n2, self.at(c0, c0), self.lda, self.at(c0, c0 + n1), self.lda);
+            }
+            self.bar.wait();
+            let (i0, i1) = self.mine(c0 + n1);
+            if i1 > i0 {
+                dgemm::gemm_col_major(self.cfg, i1 - i0, n2, n1, -1.0, self.at(i0, c0), self.lda, self.at(c0, c0 + n1), self.lda, 1.0, self.at(i0, c0 + n1), self.lda);
+            }
+            self.rec(c0 + n1, n2);
+            self.bar.wait();
+            if self.tid == 0 {
+                let piv = std::slice::from_raw_parts(self.ipiv.add(c0 + n1), n2);
+                laswp_seq(n1, self.at(0, c0), self.lda, piv, c0 + n1);
+            }
+            // Whatever reads these columns next starts with a barrier (the
+            // parent's next step, or the end of the job).
+        }
+    }
+
+    /// Unblocked elimination of columns c0..c0+w, as `getf2`: per column, a
+    /// pivot reduction and the swap (two barriers), then each thread scales and
+    /// updates its own rows.
+    unsafe fn leaf(&self, c0: usize, w: usize) {
+        unsafe {
+            for j in c0..(c0 + w).min(self.m) {
+                let cj = self.at(0, j);
+                // As `getf2`: start from |a_jj| (possibly NaN) and take the first
+                // row below it that is strictly larger. Here each thread offers the
+                // first maximum of its rows below j (NaN never wins), and thread 0
+                // compares the overall one with |a_jj| (read after the barrier:
+                // row j may be another thread's, still being updated before it).
+                let (i0, i1) = self.mine(j + 1);
+                let (mut best, mut p) = (-1.0f64, j);
+                for i in i0..i1 {
+                    let v = (*cj.add(i)).abs();
+                    if v > best {
+                        best = v;
+                        p = i;
+                    }
+                }
+                self.best[self.tid].store(best.to_bits(), Relaxed);
+                self.row[self.tid].store(p, Relaxed);
+                self.bar.wait();
+                if self.tid == 0 {
+                    // Threads hold increasing rows, so taking the first strictly
+                    // larger candidate keeps the first index of the maximum.
+                    let (mut below, mut p) = (-1.0f64, j);
+                    for t in 0..self.np {
+                        let b = f64::from_bits(self.best[t].load(Relaxed));
+                        if b > below {
+                            below = b;
+                            p = self.row[t].load(Relaxed);
+                        }
+                    }
+                    let diag = (*cj.add(j)).abs();
+                    let (best, p) = if below > diag { (below, p) } else { (diag, j) };
+                    let zero = diag == 0.0 && best == 0.0;
+                    *self.ipiv.add(j) = p;
+                    self.zero.store(zero, Relaxed);
+                    if zero {
+                        self.info.fetch_min(self.col0 + j, Relaxed);
+                    } else if p != j {
+                        for c in c0..c0 + w {
+                            std::ptr::swap(self.at(j, c), self.at(p, c));
+                        }
+                    }
+                }
+                self.bar.wait();
+                // Rewritten only after the next column's first barrier, which
+                // every thread reaches after this read.
+                if self.zero.load(Relaxed) {
+                    continue;
+                }
+                let piv = *cj.add(j);
+                let (i0, i1) = self.mine(j + 1);
+                if piv.abs() >= f64::MIN_POSITIVE {
+                    let r = 1.0 / piv;
+                    (i0..i1).for_each(|i| *cj.add(i) *= r);
+                } else {
+                    (i0..i1).for_each(|i| *cj.add(i) /= piv);
+                }
+                for c in j + 1..c0 + w {
+                    let cc = self.at(0, c);
+                    let u = *cc.add(j);
+                    if u != 0.0 {
+                        for i in i0..i1 {
+                            *cc.add(i) -= *cj.add(i) * u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// B = L^-1 B, L small unit lower (n x n), B n x ncols.
+unsafe fn trsm_lower_unit_small(n: usize, ncols: usize, l: *const f64, ldl: usize, b: *mut f64, ldb: usize) {
+    for c in 0..ncols {
+        let bc = unsafe { b.add(c * ldb) };
+        for p in 0..n {
+            let x = unsafe { *bc.add(p) };
+            if x != 0.0 {
+                for i in p + 1..n {
+                    unsafe { *bc.add(i) -= *l.add(i + p * ldl) * x };
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SendPtr<T>(*mut T);
 unsafe impl<T> Send for SendPtr<T> {}
@@ -222,29 +460,36 @@ impl<T> SendPtr<T> {
     }
 }
 
-/// f(c0, c1) over column ranges covering 0..ncols, on `parts` threads.
-fn par_cols(parts: usize, ncols: usize, f: impl Fn(usize, usize) + Sync) {
-    let parts = parts.min(ncols).max(1);
+/// f(c0, c1) over column ranges covering 0..ncols, on the helper threads.
+fn par_cols(h: Helpers, ncols: usize, f: impl Fn(usize, usize) + Sync) {
+    let parts = h.threads().min(ncols).max(1);
     if parts == 1 {
         f(0, ncols);
         return;
     }
-    let f = &f;
-    std::thread::scope(|s| {
-        for q in 1..parts {
-            s.spawn(move || f(ncols * q / parts, ncols * (q + 1) / parts));
+    match h {
+        Helpers::Pool(_) => {
+            dgemm::par::run(parts, |q, np| f(ncols * q / np, ncols * (q + 1) / np));
         }
-        f(0, ncols / parts);
-    });
+        _ => {
+            let f = &f;
+            std::thread::scope(|s| {
+                for q in 1..parts {
+                    s.spawn(move || f(ncols * q / parts, ncols * (q + 1) / parts));
+                }
+                f(0, ncols / parts);
+            });
+        }
+    }
 }
 
 /// Row swaps on `ncols` columns of the block at `a`: for i in order, rows
 /// `row0 + i` and `piv[i]` (indices relative to the block). Column by column, so
 /// each column is read once; large calls are split by columns over the threads.
-unsafe fn laswp(threads: usize, ncols: usize, a: *mut f64, lda: usize, piv: &[usize], row0: usize) {
-    let parts = if ncols * piv.len() >= PAR_SWAPS { threads } else { 1 };
+unsafe fn laswp(h: Helpers, ncols: usize, a: *mut f64, lda: usize, piv: &[usize], row0: usize) {
+    let h = if ncols * piv.len() >= PAR_SWAPS { h } else { Helpers::Serial };
     let a = SendPtr(a);
-    par_cols(parts, ncols, |c0, c1| unsafe { laswp_seq(c1 - c0, a.get().add(c0 * lda), lda, piv, row0) });
+    par_cols(h, ncols, |c0, c1| unsafe { laswp_seq(c1 - c0, a.get().add(c0 * lda), lda, piv, row0) });
 }
 
 unsafe fn laswp_seq(ncols: usize, a: *mut f64, lda: usize, piv: &[usize], row0: usize) {
@@ -266,7 +511,7 @@ unsafe fn trsm_lower_unit(cx: &mut Ctx, n1: usize, n2: usize, l: *const f64, ldl
     }
     if n1 <= TRSM_BASE {
         let t = Instant::now();
-        unsafe { subst_par::<false>(cx.threads, n1, n2, l, ldl, b, ldb) };
+        unsafe { subst_par::<false>(cx.h, n1, n2, l, ldl, b, ldb) };
         cx.t.trsm_leaves += t.elapsed().as_secs_f64();
         return;
     }
@@ -285,7 +530,7 @@ unsafe fn trsm_upper(cx: &mut Ctx, n1: usize, n2: usize, u: *const f64, ldu: usi
     }
     if n1 <= TRSM_BASE {
         let t = Instant::now();
-        unsafe { subst_par::<true>(cx.threads, n1, n2, u, ldu, b, ldb) };
+        unsafe { subst_par::<true>(cx.h, n1, n2, u, ldu, b, ldb) };
         cx.t.trsm_leaves += t.elapsed().as_secs_f64();
         return;
     }
@@ -297,12 +542,12 @@ unsafe fn trsm_upper(cx: &mut Ctx, n1: usize, n2: usize, u: *const f64, ldu: usi
     }
 }
 
-unsafe fn subst_par<const UPPER: bool>(threads: usize, n: usize, ncols: usize, t: *const f64, ldt: usize, b: *mut f64, ldb: usize) {
-    let parts = if n * n * ncols >= PAR_SUBST { threads } else { 1 };
+unsafe fn subst_par<const UPPER: bool>(h: Helpers, n: usize, ncols: usize, t: *const f64, ldt: usize, b: *mut f64, ldb: usize) {
+    let h = if n * n * ncols >= PAR_SUBST { h } else { Helpers::Serial };
     let (t, b) = (SendPtr(t as *mut f64), SendPtr(b));
     // Whole groups of 8 columns per thread.
     let groups = ncols.div_ceil(8);
-    par_cols(parts, groups, |g0, g1| unsafe {
+    par_cols(h, groups, |g0, g1| unsafe {
         let (c0, c1) = (g0 * 8, (g1 * 8).min(ncols));
         subst::<UPPER>(n, c1 - c0, t.get(), ldt, b.get().add(c0 * ldb), ldb)
     });
@@ -375,12 +620,12 @@ pub fn getrs(up: &mut dyn Update, n: usize, nrhs: usize, lu: &[f64], lda: usize,
     assert!(lu.len() >= span(n, n, lda) && b.len() >= span(n, nrhs, ldb));
     assert!(ipiv[..n].iter().enumerate().all(|(i, &p)| p >= i && p < n), "ipiv is not from getrf");
     let t0 = Instant::now();
-    let threads = up.helper_threads();
-    let mut cx = Ctx { up, threads, t: Times::default(), info: None };
+    let h = up.helpers();
+    let mut cx = Ctx { up, h, tune: Tuning::from_env(), t: Times::default(), info: None };
     let (l, bp) = (lu.as_ptr(), b.as_mut_ptr());
     unsafe {
         let t = Instant::now();
-        laswp(cx.threads, nrhs, bp, ldb, &ipiv[..n], 0);
+        laswp(cx.h, nrhs, bp, ldb, &ipiv[..n], 0);
         cx.t.swaps += t.elapsed().as_secs_f64();
         trsm_lower_unit(&mut cx, n, nrhs, l, lda, bp, ldb);
         trsm_upper(&mut cx, n, nrhs, l, lda, bp, ldb);
