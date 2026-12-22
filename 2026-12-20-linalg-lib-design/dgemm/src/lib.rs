@@ -17,6 +17,65 @@ pub mod kernels;
 mod pack;
 mod pool;
 
+/// The GEMM's own thread pool, for work around the GEMMs (row swaps, panel
+/// factorizations, ...). Running it here instead of on other threads keeps one
+/// set of threads: they are awake after a GEMM (they spin before parking) and
+/// nothing competes with them for the cores.
+pub mod par {
+    /// Runs `f(tid, np)` on `np = min(threads, pool size)` participants of the
+    /// GEMM pool (the caller is tid 0) and returns `np` once all are done. If that
+    /// is 1, or the pool is busy (called from inside a job or concurrently with a
+    /// GEMM), runs `f(0, 1)` on the caller and returns 1. `np` is fixed before `f`
+    /// starts, so `f` can split work by it and use a [`Barrier`] of `np`.
+    pub fn run<F: Fn(usize, usize) + Sync>(threads: usize, f: F) -> usize {
+        match super::pool::global().lease(threads) {
+            Some(lease) => {
+                let np = lease.participants();
+                lease.run(f);
+                np
+            }
+            None => {
+                f(0, 1);
+                1
+            }
+        }
+    }
+
+    /// [`run`] with a [`Barrier`] for exactly the participants that run (1 when
+    /// the pool was busy): `f(tid, np, barrier)`.
+    pub fn team<F: Fn(usize, usize, &Barrier) + Sync>(threads: usize, f: F) -> usize {
+        match super::pool::global().lease(threads) {
+            Some(lease) => {
+                let np = lease.participants();
+                let barrier = Barrier::new(np);
+                lease.run(|tid, np| f(tid, np, &barrier));
+                np
+            }
+            None => {
+                f(0, 1, &Barrier::new(1));
+                1
+            }
+        }
+    }
+
+    /// Participants including the caller (`DGEMM_THREADS`, else the CPU count).
+    pub fn pool_size() -> usize {
+        super::pool::global().size()
+    }
+
+    /// Spin barrier for the `np` participants of one [`run`].
+    pub struct Barrier(super::pool::Barrier);
+
+    impl Barrier {
+        pub fn new(np: usize) -> Self {
+            Self(super::pool::Barrier::new(np))
+        }
+        pub fn wait(&self) {
+            self.0.wait()
+        }
+    }
+}
+
 use buf::AlignedBuf;
 use kernels::{KernelDesc, MAX_MR, MAX_NR};
 use rayon::prelude::*;

@@ -1,8 +1,12 @@
 use lu::check::{factor_error, hpl_residual};
-use lu::lu::{Algo, getrf, getrs};
-use lu::update::{DgemmCrate, OzakiAuto, Update};
+use lu::lu::{Algo, Tuning, getrf, getrf_tuned, getrs};
+use lu::update::{DgemmCrate, Helpers, OzakiAuto, Update};
 use ozaki::auto::Policy;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Tests whose work runs on the dgemm pool take this: a job finding the pool busy
+/// runs on one thread, so concurrent tests would not test the parallel paths.
+static POOL: Mutex<()> = Mutex::new(());
 
 struct Rng(u64);
 impl Rng {
@@ -18,11 +22,20 @@ fn random(len: usize, seed: u64) -> Vec<f64> {
 }
 
 /// Factor, check P A = L U, solve two right-hand sides and check the residuals.
-fn check(up: &mut dyn Update, algo: Algo, n: usize, lda: usize, seed: u64) {
+/// Returns the pivots.
+fn check(up: &mut dyn Update, algo: Algo, n: usize, lda: usize, seed: u64) -> Vec<usize> {
+    check_tuned(up, algo, Tuning::from_env(), n, lda, seed)
+}
+
+fn check_tuned(up: &mut dyn Update, algo: Algo, tune: Tuning, n: usize, lda: usize, seed: u64) -> Vec<usize> {
+    check_times(up, algo, tune, n, lda, seed).0
+}
+
+fn check_times(up: &mut dyn Update, algo: Algo, tune: Tuning, n: usize, lda: usize, seed: u64) -> (Vec<usize>, lu::lu::Times) {
     let a = random(lda * n, seed);
     let mut lu = a.clone();
     let mut ipiv = vec![0; n];
-    let (info, _) = getrf(algo, up, n, &mut lu, lda, &mut ipiv);
+    let (info, times) = getrf_tuned(algo, up, tune, n, &mut lu, lda, &mut ipiv);
     assert_eq!(info, None, "{algo:?} n={n}");
     // Garbage between the rows of the leading dimension must be left alone.
     for j in 0..n {
@@ -38,10 +51,46 @@ fn check(up: &mut dyn Update, algo: Algo, n: usize, lda: usize, seed: u64) {
         let h = hpl_residual(n, &a, lda, &x[r * ldb..], &b[r * ldb..]);
         assert!(h < 16.0, "{algo:?} n={n} rhs {r}: residual {h}");
     }
+    (ipiv, times)
+}
+
+/// Panels factored in parallel on the dgemm pool (thresholds lowered so small
+/// n reach them, down to fewer rows than threads): backward stable, and the same
+/// pivots as the serial recursion.
+#[test]
+fn parallel_panels() {
+    let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut par = DgemmCrate::new(4);
+    assert_eq!(par.helpers, Helpers::Pool(4));
+    let mut serial = DgemmCrate::new(1);
+    for (n, seed) in [1, 3, 9, 17, 40, 100, 300].into_iter().zip(20..) {
+        for width in [8, 16, 64] {
+            let tune = Tuning { panel_width: width, panel_rows: 1 };
+            for algo in [Algo::Recursive, Algo::Blocked(32)] {
+                let (p, t) = check_times(&mut par, algo, tune, n, n + 3, seed);
+                // (The pool has min(4, CPUs) threads; a 1-CPU machine has no parallel panels.)
+                if dgemm::par::pool_size() > 1 && n > 1 {
+                    assert!(t.par_panels > 0, "{algo:?} n={n} width={width}: no panel ran in parallel");
+                }
+                let q = check_tuned(&mut serial, algo, tune, n, n + 3, seed);
+                assert_eq!(p, q, "{algo:?} n={n} width={width}: pivots differ");
+            }
+        }
+    }
+    // A zero column inside a parallel panel.
+    let n = 40;
+    let mut a = random(n * n, 9);
+    for i in 0..n {
+        a[i + 13 * n] = 0.0;
+    }
+    let mut ipiv = vec![0; n];
+    let (info, _) = getrf_tuned(Algo::Recursive, &mut par, Tuning { panel_width: 64, panel_rows: 1 }, n, &mut a, n, &mut ipiv);
+    assert_eq!(info, Some(13));
 }
 
 #[test]
 fn factor_and_solve() {
+    let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let mut up = DgemmCrate::new(2);
     for (n, seed) in [1, 2, 3, 7, 8, 9, 16, 17, 31, 64, 100, 257].into_iter().zip(1..) {
         for algo in [Algo::Recursive, Algo::Blocked(32), Algo::Blocked(1), Algo::Blocked(1000)] {

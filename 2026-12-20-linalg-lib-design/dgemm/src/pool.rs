@@ -120,6 +120,10 @@ impl Pool {
         }
     }
 
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
     /// Reserves the pool for one job with `min(threads, size)` participants.
     /// Returns `None` if that is 1 or the pool is busy (a concurrent or nested
     /// call): the caller then runs sequentially. The participant count is known

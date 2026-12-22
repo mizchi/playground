@@ -9,7 +9,7 @@
 |---|---|
 | `src/kernels.rs` | マイクロカーネル。ISA ごとに const generics のテンプレートを 1 つ書き、タイル形状 (`MV`×8 行 × `NR` 列) を型引数で量産する。AVX-512 で 4 形状、AVX2 で 1 形状、portable で 1 形状。加えて小行列用の packing なしカーネル (`avx512_direct`、端数行は AVX-512 マスクで処理) |
 | `src/lib.rs` | 5 重ループ、2 次元タスク分割の並列化 (backend は専用プールか rayon)、小行列の直接経路、ストライド付きビュー API (`MatRef` / `MatMut`、転置や行優先も値で表す) |
-| `src/pool.rs` | GEMM 専用の常駐スレッドプール。呼び出し 1 回につき dispatch 1 回、内部のフェーズはスピンバリアで区切る。ワーカーは呼び出し後しばらくスピンしてから眠る |
+| `src/pool.rs` | GEMM 専用の常駐スレッドプール。呼び出し 1 回につき dispatch 1 回、内部のフェーズはスピンバリアで区切る。ワーカーは呼び出し後しばらくスピンしてから眠る。`dgemm::par` (`run`、`team`、`Barrier`) で外にも出していて、`../lu` が行交換やパネル分解を同じスレッドで動かす |
 | `src/pack.rs` | A / B の packing |
 | `src/buf.rs` | 64B 整列の packing バッファ。2 MiB 以上は `MADV_HUGEPAGE` を指定 |
 | `src/bin/bench.rs` | ベンチマーク (`peak` / `kernels` / `sweep` / `one` / `compare` / `forkjoin`) |

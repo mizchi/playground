@@ -9,16 +9,59 @@ use ozaki::cblas::Cblas;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Threads for the work around the GEMMs: large row swaps, substitution leaves
+/// and (with `Pool`) the panel factorizations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Helpers {
+    /// The calling thread only.
+    Serial,
+    /// Scoped threads spawned for each large call (`std::thread::scope`).
+    Scope(usize),
+    /// The dgemm crate's pool (`dgemm::par`): the threads its GEMMs run on. Panels
+    /// are factored in parallel (rows split over the threads, see `lu.rs`).
+    Pool(usize),
+}
+
+impl Helpers {
+    pub fn threads(self) -> usize {
+        match self {
+            Helpers::Serial => 1,
+            Helpers::Scope(t) | Helpers::Pool(t) => t.max(1),
+        }
+    }
+
+    /// `serial`, `scope:N` or `pool:N`.
+    pub fn parse(s: &str) -> Option<Self> {
+        let n = |v: &str| v.parse().ok();
+        match s.split_once(':') {
+            None if s == "serial" => Some(Helpers::Serial),
+            Some(("scope", v)) => n(v).map(Helpers::Scope),
+            Some(("pool", v)) => n(v).map(Helpers::Pool),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Helpers {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Helpers::Serial => write!(f, "serial"),
+            Helpers::Scope(t) => write!(f, "scope:{t}"),
+            Helpers::Pool(t) => write!(f, "pool:{t}"),
+        }
+    }
+}
+
 /// C -= A * B, column-major.
 pub trait Update {
     fn name(&self) -> String;
     fn threads(&self) -> usize;
-    /// Threads for the work around the GEMMs (large row swaps and substitution
-    /// leaves). Spawning them while the GEMM library's own threads still spin
-    /// after a call slows both down (4 threads, MKL with GNU OpenMP active wait:
-    /// n = 8192 took 2.4x as long), so the default is 1.
-    fn helper_threads(&self) -> usize {
-        1
+    /// Threads for the work around the GEMMs. Other threads than the GEMM
+    /// library's compete with its threads while they still spin after a call
+    /// (4 threads, MKL with GNU OpenMP active wait, scoped helpers: n = 8192 took
+    /// 2.4x as long), so the default is `Serial`; the dgemm crate shares its pool.
+    fn helpers(&self) -> Helpers {
+        Helpers::Serial
     }
     /// # Safety
     /// A (m x k, lda), B (k x n, ldb) and C (m x n, ldc) must be valid; C must not
@@ -36,12 +79,15 @@ pub trait Update {
 /// The dgemm crate of this experiment.
 pub struct DgemmCrate {
     cfg: dgemm::Config,
-    pub helpers: usize,
+    pub helpers: Helpers,
 }
 
 impl DgemmCrate {
+    /// GEMMs on `threads` threads of the dgemm pool, and the work around them on
+    /// the same pool.
     pub fn new(threads: usize) -> Self {
-        Self { cfg: dgemm::Config::auto().threads(threads), helpers: 1 }
+        let helpers = if threads > 1 { Helpers::Pool(threads) } else { Helpers::Serial };
+        Self { cfg: dgemm::Config::auto().threads(threads), helpers }
     }
 }
 
@@ -52,7 +98,7 @@ impl Update for DgemmCrate {
     fn threads(&self) -> usize {
         self.cfg.threads
     }
-    fn helper_threads(&self) -> usize {
+    fn helpers(&self) -> Helpers {
         self.helpers
     }
     unsafe fn sub_mul(&mut self, m: usize, n: usize, k: usize, a: *const f64, lda: usize, b: *const f64, ldb: usize, c: *mut f64, ldc: usize) {
@@ -64,12 +110,12 @@ impl Update for DgemmCrate {
 pub struct Lib {
     pub lib: Arc<Cblas>,
     threads: usize,
-    pub helpers: usize,
+    pub helpers: Helpers,
 }
 
 impl Lib {
     pub fn new(lib: Arc<Cblas>, threads: usize) -> Self {
-        Self { lib, threads, helpers: 1 }
+        Self { lib, threads, helpers: Helpers::Serial }
     }
 }
 
@@ -80,7 +126,7 @@ impl Update for Lib {
     fn threads(&self) -> usize {
         self.threads
     }
-    fn helper_threads(&self) -> usize {
+    fn helpers(&self) -> Helpers {
         self.helpers
     }
     unsafe fn sub_mul(&mut self, m: usize, n: usize, k: usize, a: *const f64, lda: usize, b: *const f64, ldb: usize, c: *mut f64, ldc: usize) {
@@ -138,8 +184,8 @@ impl Update for OzakiAuto {
     fn threads(&self) -> usize {
         self.policy.threads.max(1)
     }
-    fn helper_threads(&self) -> usize {
-        self.fallback.helper_threads()
+    fn helpers(&self) -> Helpers {
+        self.fallback.helpers()
     }
     unsafe fn sub_mul(&mut self, m: usize, n: usize, k: usize, a: *const f64, lda: usize, b: *const f64, ldb: usize, c: *mut f64, ldc: usize) {
         if m == 0 || n == 0 || k == 0 {
