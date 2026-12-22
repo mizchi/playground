@@ -13,7 +13,7 @@ use std::any::Any;
 use std::cell::UnsafeCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Job signature: `(participant id, number of participants)`.
@@ -84,7 +84,11 @@ impl Pool {
                 let job = unsafe { &**self.job.get() };
                 if let Err(e) = catch_unwind(AssertUnwindSafe(|| job(tid, np))) {
                     self.panicked.store(true, Relaxed);
-                    *self.panic_payload.lock().unwrap() = Some(e);
+                    // Keep the first real panic, not a peer's `BarrierPoisoned`.
+                    let mut slot = self.panic_payload.lock().unwrap_or_else(|p| p.into_inner());
+                    if slot.as_ref().is_none_or(|old| old.is::<BarrierPoisoned>()) {
+                        *slot = Some(e);
+                    }
                 }
             }
             self.pending.fetch_sub(1, Release);
@@ -133,7 +137,13 @@ impl Pool {
         if np <= 1 {
             return None;
         }
-        let guard = self.dispatch.try_lock().ok()?;
+        let guard = match self.dispatch.try_lock() {
+            Ok(g) => g,
+            // A job that panicked unwound through its lease. `run` waited for
+            // every worker and cleared the panic state first, so the pool is idle.
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
         Some(Lease { pool: self, np, _guard: guard })
     }
 }
@@ -169,26 +179,43 @@ impl Lease<'_> {
         while pool.pending.load(Acquire) != 0 {
             std::hint::spin_loop();
         }
-        if let Err(e) = mine {
-            resume_unwind(e);
-        }
-        if pool.panicked.swap(false, Relaxed) {
-            let e = pool.panic_payload.lock().unwrap().take();
-            resume_unwind(e.unwrap_or_else(|| Box::new("dgemm worker panicked")));
+        // Clear the workers' panic state in every case, so the next job starts clean.
+        let theirs = if pool.panicked.swap(false, Relaxed) {
+            Some(pool.panic_payload.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or_else(|| Box::new("dgemm worker panicked")))
+        } else {
+            None
+        };
+        // Re-raise the first real panic: a participant released from a poisoned
+        // barrier only reports that a peer panicked.
+        match (mine, theirs) {
+            (Err(m), Some(t)) if m.is::<BarrierPoisoned>() => resume_unwind(t),
+            (Err(m), _) => resume_unwind(m),
+            (Ok(()), Some(t)) => resume_unwind(t),
+            (Ok(()), None) => {}
         }
     }
 }
+
+/// Panic payload of a participant released from a poisoned [`Barrier`].
+pub(crate) struct BarrierPoisoned;
 
 /// Sense-free spin barrier for the participants of one job.
 pub(crate) struct Barrier {
     n: usize,
     count: AtomicUsize,
     generation: AtomicUsize,
+    poisoned: AtomicBool,
 }
 
 impl Barrier {
     pub(crate) fn new(n: usize) -> Self {
-        Self { n, count: AtomicUsize::new(0), generation: AtomicUsize::new(0) }
+        Self { n, count: AtomicUsize::new(0), generation: AtomicUsize::new(0), poisoned: AtomicBool::new(false) }
+    }
+
+    /// A participant is unwinding and will not arrive: release the waiters (they
+    /// unwind with `BarrierPoisoned`), so the job ends and its panic is re-raised.
+    pub(crate) fn poison(&self) {
+        self.poisoned.store(true, Release);
     }
 
     pub(crate) fn wait(&self) {
@@ -202,6 +229,9 @@ impl Barrier {
         } else {
             let mut spins = 0u32;
             while self.generation.load(Acquire) == g {
+                if self.poisoned.load(Acquire) {
+                    resume_unwind(Box::new(BarrierPoisoned));
+                }
                 std::hint::spin_loop();
                 spins = spins.wrapping_add(1);
                 // On an oversubscribed VM a participant may be descheduled.

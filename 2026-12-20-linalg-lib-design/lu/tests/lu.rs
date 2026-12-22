@@ -61,7 +61,11 @@ fn check_times(up: &mut dyn Update, algo: Algo, tune: Tuning, n: usize, lda: usi
 fn parallel_panels() {
     let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let mut par = DgemmCrate::new(4);
-    assert_eq!(par.helpers, Helpers::Pool(4));
+    // The default with the pool backend; set it anyway (`DGEMM_BACKEND=rayon`).
+    if dgemm::Config::auto().backend == dgemm::Backend::Pool {
+        assert_eq!(par.helpers, Helpers::Pool(4));
+    }
+    par.helpers = Helpers::Pool(4);
     let mut serial = DgemmCrate::new(1);
     for (n, seed) in [1, 3, 9, 17, 40, 100, 300].into_iter().zip(20..) {
         for width in [8, 16, 64] {
@@ -86,6 +90,33 @@ fn parallel_panels() {
     let mut ipiv = vec![0; n];
     let (info, _) = getrf_tuned(Algo::Recursive, &mut par, Tuning { panel_width: 64, panel_rows: 1 }, n, &mut a, n, &mut ipiv);
     assert_eq!(info, Some(13));
+}
+
+/// NaNs: the parallel panel picks the same pivots and reports the same `info` as
+/// the serial leaf (a NaN diagonal stays the pivot and is not a zero pivot).
+#[test]
+fn parallel_panels_nan_as_serial() {
+    let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let nan = f64::NAN;
+    let mut cases: Vec<(usize, Vec<f64>)> = vec![(1, vec![nan]), (2, vec![nan, 1.0, 0.0, 1.0]), (2, vec![0.0, nan, 1.0, 1.0])];
+    let n = 40;
+    for (r, c) in [(5, 5), (30, 5), (0, 0)] {
+        let mut a = random(n * n, 30);
+        a[r + c * n] = nan;
+        cases.push((n, a));
+    }
+    let tune = Tuning { panel_width: 64, panel_rows: 1 };
+    for (k, (n, a)) in cases.into_iter().enumerate() {
+        let run = |up: &mut DgemmCrate| {
+            let mut lu = a.clone();
+            let mut ipiv = vec![0; n];
+            let (info, _) = getrf_tuned(Algo::Recursive, up, tune, n, &mut lu, n, &mut ipiv);
+            (info, ipiv)
+        };
+        let mut par = DgemmCrate::new(4);
+        par.helpers = Helpers::Pool(4);
+        assert_eq!(run(&mut par), run(&mut DgemmCrate::new(1)), "case {k}");
+    }
 }
 
 #[test]
@@ -166,6 +197,8 @@ fn ozaki_updates_are_backward_stable() {
     if !ozaki::amx::available() {
         return;
     }
+    // Its calibration and updates use the dgemm pool too.
+    let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let policy = Policy { threads: 2, cost_model: false, ..Default::default() };
     let mut up = OzakiAuto::new(Arc::new(ozaki::auto::DgemmCrate), Box::new(DgemmCrate::new(2)), policy);
     for (n, algo) in [(64, Algo::Recursive), (200, Algo::Recursive), (200, Algo::Blocked(64))] {

@@ -42,13 +42,18 @@ pub mod par {
     }
 
     /// [`run`] with a [`Barrier`] for exactly the participants that run (1 when
-    /// the pool was busy): `f(tid, np, barrier)`.
+    /// the pool was busy): `f(tid, np, barrier)`. If a participant panics, the
+    /// barrier is poisoned so the others stop waiting, and the panic is re-raised
+    /// on the caller; the pool stays usable.
     pub fn team<F: Fn(usize, usize, &Barrier) + Sync>(threads: usize, f: F) -> usize {
         match super::pool::global().lease(threads) {
             Some(lease) => {
                 let np = lease.participants();
                 let barrier = Barrier::new(np);
-                lease.run(|tid, np| f(tid, np, &barrier));
+                lease.run(|tid, np| {
+                    let _poison = PoisonOnUnwind(&barrier);
+                    f(tid, np, &barrier)
+                });
                 np
             }
             None => {
@@ -63,7 +68,18 @@ pub mod par {
         super::pool::global().size()
     }
 
-    /// Spin barrier for the `np` participants of one [`run`].
+    struct PoisonOnUnwind<'a>(&'a Barrier);
+
+    impl Drop for PoisonOnUnwind<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.0.poison();
+            }
+        }
+    }
+
+    /// Spin barrier for the `np` participants of one [`run`]. Every participant
+    /// must reach the same sequence of waits.
     pub struct Barrier(super::pool::Barrier);
 
     impl Barrier {

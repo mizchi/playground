@@ -25,7 +25,7 @@
 
 use crate::update::{Helpers, Update};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 /// Widest panel leaf factored without recursion.
@@ -270,13 +270,14 @@ unsafe fn panel_par(cx: &mut Ctx, threads: usize, m: usize, n: usize, a: *mut f6
     let best: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
     let row: Vec<AtomicUsize> = (0..slots).map(|_| AtomicUsize::new(0)).collect();
     let info = AtomicUsize::new(usize::MAX);
+    let zero = AtomicBool::new(false);
     // Sequential GEMMs: each thread updates its own rows.
     let cfg = dgemm::Config::auto();
     let (ap, pp) = (SendPtr(a), SendPtr(ipiv.as_mut_ptr()));
     let np = dgemm::par::team(threads, |tid, np, bar| {
         // Contiguous row ranges, starting on multiples of 8 rows (cache lines).
         let bound = |t: usize| if t >= np { m } else { m * t / np / 8 * 8 };
-        let p = Panel { a: ap.get(), lda, m, ipiv: pp.get(), col0, tid, np, r0: bound(tid), r1: bound(tid + 1), bar, best: &best, row: &row, info: &info, cfg: &cfg };
+        let p = Panel { a: ap.get(), lda, m, ipiv: pp.get(), col0, tid, np, r0: bound(tid), r1: bound(tid + 1), bar, best: &best, row: &row, info: &info, zero: &zero, cfg: &cfg };
         unsafe { p.rec(0, n) };
     });
     if np > 1 {
@@ -309,6 +310,8 @@ struct Panel<'a> {
     row: &'a [AtomicUsize],
     /// First zero pivot (global column), usize::MAX if none.
     info: &'a AtomicUsize,
+    /// The current column's pivot is zero (set by thread 0).
+    zero: &'a AtomicBool,
     cfg: &'a dgemm::Config,
 }
 
@@ -362,7 +365,12 @@ impl Panel<'_> {
         unsafe {
             for j in c0..(c0 + w).min(self.m) {
                 let cj = self.at(0, j);
-                let (i0, i1) = self.mine(j);
+                // As `getf2`: start from |a_jj| (possibly NaN) and take the first
+                // row below it that is strictly larger. Here each thread offers the
+                // first maximum of its rows below j (NaN never wins), and thread 0
+                // compares the overall one with |a_jj| (read after the barrier:
+                // row j may be another thread's, still being updated before it).
+                let (i0, i1) = self.mine(j + 1);
                 let (mut best, mut p) = (-1.0f64, j);
                 for i in i0..i1 {
                     let v = (*cj.add(i)).abs();
@@ -374,20 +382,22 @@ impl Panel<'_> {
                 self.best[self.tid].store(best.to_bits(), Relaxed);
                 self.row[self.tid].store(p, Relaxed);
                 self.bar.wait();
-                // Threads hold increasing rows, so taking the first strictly
-                // larger candidate keeps the first index of the maximum. The
-                // thread holding row j comes first among non-empty ranges.
-                let (mut best, mut p) = (-1.0f64, j);
-                for t in 0..self.np {
-                    let b = f64::from_bits(self.best[t].load(Relaxed));
-                    if b > best {
-                        best = b;
-                        p = self.row[t].load(Relaxed);
-                    }
-                }
-                let zero = best <= 0.0;
                 if self.tid == 0 {
+                    // Threads hold increasing rows, so taking the first strictly
+                    // larger candidate keeps the first index of the maximum.
+                    let (mut below, mut p) = (-1.0f64, j);
+                    for t in 0..self.np {
+                        let b = f64::from_bits(self.best[t].load(Relaxed));
+                        if b > below {
+                            below = b;
+                            p = self.row[t].load(Relaxed);
+                        }
+                    }
+                    let diag = (*cj.add(j)).abs();
+                    let (best, p) = if below > diag { (below, p) } else { (diag, j) };
+                    let zero = diag == 0.0 && best == 0.0;
                     *self.ipiv.add(j) = p;
+                    self.zero.store(zero, Relaxed);
                     if zero {
                         self.info.fetch_min(self.col0 + j, Relaxed);
                     } else if p != j {
@@ -397,7 +407,9 @@ impl Panel<'_> {
                     }
                 }
                 self.bar.wait();
-                if zero {
+                // Rewritten only after the next column's first barrier, which
+                // every thread reaches after this read.
+                if self.zero.load(Relaxed) {
                     continue;
                 }
                 let piv = *cj.add(j);

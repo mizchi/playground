@@ -83,11 +83,13 @@ pub struct DgemmCrate {
 }
 
 impl DgemmCrate {
-    /// GEMMs on `threads` threads of the dgemm pool, and the work around them on
-    /// the same pool.
+    /// GEMMs on `threads` threads, and with the pool backend (the default) the
+    /// work around them on the same pool. With `DGEMM_BACKEND=rayon` the GEMMs run
+    /// on rayon, so the helpers stay serial rather than start a second runtime.
     pub fn new(threads: usize) -> Self {
-        let helpers = if threads > 1 { Helpers::Pool(threads) } else { Helpers::Serial };
-        Self { cfg: dgemm::Config::auto().threads(threads), helpers }
+        let cfg = dgemm::Config::auto().threads(threads);
+        let helpers = if cfg.threads > 1 && cfg.backend == dgemm::Backend::Pool { Helpers::Pool(cfg.threads) } else { Helpers::Serial };
+        Self { cfg, helpers }
     }
 }
 
